@@ -50,9 +50,10 @@ role cannot use.
 | `users.write`, `settings.write`, `retention.write` | | | | | ✓ |
 
 Administrative resolution of an issue additionally requires the IT Manager or Administrator
-role. Notes: `evidence.read` is defined but assurance evidence endpoints currently require
-only `read`; every signed-in user can read assurance detail and the list of user display
-names.
+role. Notes: assurance evidence detail (`/api/assurance/{id}`) and collection run detail
+(`/api/runs/{id}`) require `evidence.read`, which the Viewer role does not have; the assurance
+summary table is visible to every signed-in user, as is the list of user display names
+(needed to assign issues).
 
 ## Sessions and CSRF
 
@@ -81,8 +82,8 @@ nginx (`deploy/nginx/opsiq.conf`) adds HSTS, `Permissions-Policy`,
 `style-src 'unsafe-inline'` is present because the charting library sets inline styles; scripts
 are strictly same-origin. Fonts and all assets are self-hosted. TLS 1.2/1.3 only.
 
-The interactive API documentation at `/api/docs` loads its UI assets from a public CDN, which
-the nginx CSP blocks; use `docs/openapi.json` with your own tooling, or see
+The interactive API documentation (`/api/docs`) loads its UI assets from a public CDN and is
+therefore disabled in production; use `docs/openapi.json` with your own tooling, or see
 [api.md](api.md).
 
 ## Outbound controls (SSRF and read-only enforcement)

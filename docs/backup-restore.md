@@ -40,9 +40,9 @@ schema), restarts the services and runs:
 * `python -m app.cli verify-audit` - audit hash chain
 * `python -m app.cli verify-snapshots` - daily snapshot integrity hashes
 
-Both exit non-zero on failure. Note that `verify-audit` reports a break at the first surviving
-record once retention has removed older audit rows; on a database younger than the audit
-retention period it should report `ok`.
+Both exit non-zero on failure. The audit chain is verified from the oldest *retained* record
+onwards (records older than the audit retention period are removed by the retention job, and
+the oldest survivor then anchors the chain).
 
 **Restoring to a new host:** install as in [installation.md](installation.md) but copy the
 original `secrets/` (at minimum `credential_keys`) and `.env` before `docker compose up`, start

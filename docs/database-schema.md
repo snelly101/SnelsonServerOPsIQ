@@ -105,8 +105,9 @@ definition default.
 `check_results` and `metric_observations` are `PARTITION BY RANGE` on their timestamp, one
 partition per month named `<table>_YYYY_MM`. The migration creates the previous month through
 three months ahead; the scheduler (`retention.ensure_partitions`, every 12 hours, and
-`app.cli seed`) keeps three months ahead. If the scheduler is down for more than three months,
-inserts for a month without a partition will fail until `python -m app.cli seed` is run.
+`app.cli seed`) keeps three months ahead. As a safety net every
+collection worker also ensures the partitions exist once per day before collecting, so a long
+scheduler outage cannot make history inserts fail.
 
 ## Append-only tables and integrity
 
@@ -122,9 +123,10 @@ Triggers created in the migration (`opsiq_append_only`) reject `UPDATE`, `DELETE
   hash. `python -m app.cli verify-snapshots`.
 
 Limits to be aware of: a database superuser or the table owner can disable triggers. The hash
-chain then detects modification of retained rows, but once retention has deleted the oldest
-rows `verify-audit` will report the first surviving row as a break (its predecessor is gone).
-There is no external anchoring of the chain head.
+chain then detects modification of retained rows. Verification starts at the oldest retained
+row, whose `prev_sha256` is taken as the anchor, so removal of the oldest rows (which is what
+retention legitimately does) is not itself detectable. There is no external anchoring of the
+chain head; export `GET /api/audit/verify` results or ship audit rows to a SIEM if that is required.
 
 ## Retention classes
 

@@ -60,8 +60,8 @@ services:
       interval: 10s
       timeout: 5s
       retries: 10
+    user: "999:999"            # the image's redis user; no root, no capabilities needed
     cap_drop: [ALL]
-    cap_add: [SETGID, SETUID]
     security_opt: ["no-new-privileges:true"]
 
   migrate:

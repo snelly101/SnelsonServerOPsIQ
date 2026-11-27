@@ -2,8 +2,9 @@
 
 All endpoints are under `/api` and return JSON (CSV/PDF where stated). The machine-readable
 contract is [openapi.json](openapi.json) (also served at `/api/openapi.json`). An interactive
-viewer is at `/api/docs`; in production the nginx Content Security Policy blocks the CDN assets
-that viewer loads, so use the JSON with your own tooling there. Regenerate the committed file
+viewer is served at `/api/docs` in development only: it loads its assets from a public CDN, which
+the production Content Security Policy forbids, so it is disabled when `OPSIQ_ENVIRONMENT=production`.
+Use the JSON with your own tooling there. Regenerate the committed file
 after API changes (see [development.md](development.md)).
 
 ## Authentication model

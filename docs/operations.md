@@ -63,11 +63,11 @@ justification, or an exclusion is recorded.
 **Scheduler heartbeat missing.** `docker compose ps scheduler`, then its logs. Exactly one
 scheduler must run. On restart, everything that fell due is dispatched on the next tick.
 
-**Workers.** Application Health lists worker heartbeats (Redis keys with a 3-minute lifetime,
-written when a worker starts a collection and by the scheduler process on each tick). An idle
-collection worker therefore may not be listed between runs, and the scheduler container itself
-appears in the list - confirm collection workers with `docker compose ps worker` and a growing
-`collect` queue depth is the real signal that none is consuming.
+**Workers.** Application Health sends a live broadcast ping and lists the workers that answer
+together with the queues they consume. `workers` is *error* when no worker consuming the
+`collect` queue answers within 1.5 seconds - collection is then not running. The scheduler is
+reported separately from its own tick heartbeat (a Redis key with a 3-minute lifetime). A
+steadily growing `collect` queue depth means workers are alive but cannot keep up.
 
 **Abandoned runs.** A worker died mid-run (OOM, host restart, deploy). Harmless to data. If
 frequent, check memory limits and `OPSIQ_WORKER_CONCURRENCY`.

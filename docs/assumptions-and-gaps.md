@@ -124,7 +124,7 @@ route presence; SSL VPN is a session count; licence status values are partly gue
   pass rate* for that area (healthy ÷ assessed checks, with not-assessed counts), not vendor
   session success rates.
 * **Daily report**: the PDF is a tabular summary (reportlab), not a designed document. The
-  e-mail/Teams notification carries headline figures and a link, not the PDF. Reports are
+  e-mail notification attaches that PDF; the Teams notification carries headline figures and a link. Reports are
   frozen at generation; the engineer review is stored separately.
 * **Policy scope "asset group"** uses manually assigned asset group labels; there are no
   dynamic groups.
@@ -133,8 +133,8 @@ route presence; SSL VPN is a session count; licence status values are partly gue
   records missing; window-snapshot alert categories (Entra risk detections, Trend Workbench)
   can leave an aged-out open item as *unknown*.
 * **Operational day** boundaries use `OPSIQ_TIMEZONE` (default Europe/London).
-* **Settings** `m365` (relevant services) and `branding` can be stored but are not read by the
-  backend; relevant Microsoft 365 services are configured on the integration instance.
+* **Relevant Microsoft 365 services** are configured on the Microsoft 365 integration instance,
+  not in System Settings.
 * **Entra groups overage** is not handled at sign-in; users disabled in Entra keep an existing
   OpsIQ session until it expires.
 * **Single organisation, single host.** No multi-tenancy, no high-availability topology.
