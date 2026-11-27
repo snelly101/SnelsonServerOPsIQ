@@ -27,6 +27,8 @@ def _set_cookie(resp: Response, sid: str) -> None:
 def auth_config():
     cfg = get_settings()
     return {"sso_enabled": bool(cfg.entra_tenant_id and cfg.entra_client_id),
+            "local_auth_enabled": cfg.local_auth_enabled,
+            "min_password_length": cfg.local_auth_min_password_length,
             "dev_auth_enabled": cfg.dev_auth_enabled and not cfg.is_production, "version": APP_VERSION,
             "environment": cfg.environment}
 
@@ -78,6 +80,48 @@ def dev_login(body: DevLogin, response: Response, db: Session = Depends(get_db))
     return {"csrf_token": csrf}
 
 
+class LocalLogin(BaseModel):
+    email: str = Field(max_length=320)
+    password: str = Field(max_length=256)
+
+
+@router.post("/auth/local-login")
+def local_login(body: LocalLogin, response: Response, db: Session = Depends(get_db)):
+    """Local account sign-in. 404 unless OPSIQ_LOCAL_AUTH_ENABLED=true."""
+    user = security.local_login(db, body.email, body.password)
+    db.commit()
+    sid, csrf = security.create_session(user)
+    _set_cookie(response, sid)
+    return {"csrf_token": csrf, "must_change_password": user.must_change_password}
+
+
+class ChangePassword(BaseModel):
+    current_password: str = Field(max_length=256)
+    new_password: str = Field(max_length=256)
+
+
+@router.post("/auth/change-password")
+def change_password(body: ChangePassword, request: Request, response: Response,
+                    user: User = Depends(security.current_user), db: Session = Depends(get_db)):
+    if user.auth_source != "local":
+        raise HTTPException(400, "This account signs in with Microsoft Entra ID; change the password there")
+    if not security.verify_password(body.current_password, user.password_hash):
+        audit.record(db, security.actor(user), "auth.password_change_failed", "user", user.id)
+        db.commit()
+        raise HTTPException(403, "Current password is incorrect")
+    if body.new_password == body.current_password:
+        raise HTTPException(422, "The new password must be different from the current one")
+    security.check_password_policy(body.new_password, user.email)
+    security.set_password(user, body.new_password, must_change=False)
+    audit.record(db, security.actor(user), "auth.password_changed", "user", user.id)
+    db.commit()
+    # every older session of this account is now invalid; issue a fresh one for this browser
+    security.destroy_session(request.cookies.get(security.cookie_name()))
+    sid, csrf = security.create_session(user)
+    _set_cookie(response, sid)
+    return {"csrf_token": csrf}
+
+
 @router.post("/auth/logout")
 def logout(request: Request, response: Response, user: User = Depends(security.current_user), db: Session = Depends(get_db)):
     security.destroy_session(request.cookies.get(security.cookie_name()))
@@ -88,7 +132,7 @@ def logout(request: Request, response: Response, user: User = Depends(security.c
 
 @router.get("/auth/me")
 def me(request: Request, user: User = Depends(security.current_user)):
-    return {**row(user, "id", "email", "display_name", "role", "preferences"),
+    return {**row(user, "id", "email", "display_name", "role", "preferences", "auth_source", "must_change_password"),
             "permissions": sorted(security.PERMISSIONS.get(user.role, set())), "csrf_token": request.state.csrf}
 
 

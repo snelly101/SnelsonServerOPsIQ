@@ -7,7 +7,7 @@ import { Field, Input, Select } from "@/components/ui/input";
 import { Badge, Card, CardHeader, PageHeader, RelativeTime } from "@/components/ui/misc";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { api } from "@/lib/api";
-import { useAuth } from "@/lib/auth";
+import { useAuth, useAuthConfig } from "@/lib/auth";
 import { ConfirmDialog, OpStatus, QueryBody, SimpleTable, useAct } from "./shared";
 
 export const ROLE_LABELS: Record<string, string> = { administrator: "Administrator", it_manager: "IT Manager", engineer: "Engineer", auditor: "Auditor", viewer: "Viewer" };
@@ -45,10 +45,24 @@ export function Users() {
   const [add, setAdd] = useState<any>(null);
   const [del, setDel] = useState<any>(null);
   const [deact, setDeact] = useState<any>(null);
+  const cfg = useAuthConfig();
+  const localOn = !!cfg.data?.local_auth_enabled;
+  const [newLocal, setNewLocal] = useState<any>(null);
+  const [reset, setReset] = useState<any>(null);
+  const [issued, setIssued] = useState<{ email: string; password: string } | null>(null);
+  const issue = async (fn: () => Promise<any>, email: string, msg: string) => {
+    const res = await act.run(fn, msg, ["/users"]);
+    if (res?.temporary_password) setIssued({ email, password: res.temporary_password });
+    return !!res;
+  };
   const patch = (u: any, body: any, msg: string) => act.run(() => api.patch(`/users/${u.id}`, body), msg, ["/users"]);
   return (
     <>
-      <PageHeader title="Users & Roles" description="Sign-in is through Microsoft Entra ID only; there are no local passwords. Roles normally come from Entra app roles or mapped security groups at each sign-in. A manual override pins a user's role until it is released." />
+      <PageHeader title="Users & Roles"
+        description={localOn
+          ? "Local OpsIQ accounts are enabled on this server (OPSIQ_LOCAL_AUTH_ENABLED). Entra ID users get their role from app roles or mapped security groups at each sign-in; local accounts have the role set here."
+          : "Sign-in is through Microsoft Entra ID only; local passwords are disabled on this server. Roles normally come from Entra app roles or mapped security groups at each sign-in. A manual override pins a user's role until it is released."}
+        actions={localOn ? <Button onClick={() => setNewLocal({ email: "", display_name: "", role: "engineer" })}><Plus />Add local account</Button> : undefined} />
       <Tabs defaultValue="users">
         <TabsList><TabsTrigger value="users">Users</TabsTrigger><TabsTrigger value="mappings">Entra role mappings</TabsTrigger><TabsTrigger value="roles">Roles and permissions</TabsTrigger></TabsList>
         <TabsContent value="users">
@@ -62,14 +76,20 @@ export function Users() {
                       onChange={(e) => patch(u, { role: e.target.value, role_source: "override" }, `${u.display_name} is now ${ROLE_LABELS[e.target.value]} (manual override, audited)`)}>
                       {ROLES.map((r) => <option key={r} value={r}>{ROLE_LABELS[r]}</option>)}
                     </Select>) },
-                  { header: "Role source", cell: (u) => u.role_source === "override"
+                  { header: "Role source", cell: (u) => u.auth_source === "local"
+                    ? <span className="inline-flex items-center gap-1.5"><Badge>local account</Badge>{u.locked && <Badge tone="outline" className="border-warn/40 text-warn">locked</Badge>}{u.must_change_password && <span className="text-xs text-fg-muted">temporary password</span>}</span>
+                    : u.role_source === "override"
                     ? <span className="inline-flex items-center gap-2"><Badge tone="accent">manual override</Badge><button type="button" className="text-xs text-accent hover:underline disabled:opacity-50" disabled={act.busy} onClick={() => patch(u, { role_source: "entra" }, "Override released — the role follows Entra from the next sign-in")}>Follow Entra</button></span>
                     : <span className="text-xs text-fg-muted">Entra ID (updated at sign-in)</span> },
                   { header: "Last sign-in", cell: (u) => <RelativeTime value={u.last_login_at} /> },
                   { header: "Status", cell: (u) => u.is_active ? <OpStatus status="ok" label="Active" /> : <OpStatus status="unknown" label="Deactivated" /> },
-                  { header: "", align: "right", cell: (u) => u.id !== me.id && (u.is_active
-                    ? <Button size="sm" onClick={() => setDeact(u)}>Deactivate</Button>
-                    : <Button size="sm" disabled={act.busy} onClick={() => patch(u, { is_active: true }, `${u.display_name} reactivated`)}>Reactivate</Button>) },
+                  { header: "", align: "right", cell: (u) => u.id !== me.id && (
+                    <span className="inline-flex gap-1.5">
+                      {localOn && u.auth_source === "local" && u.is_active && <Button size="sm" onClick={() => setReset(u)}>Reset password</Button>}
+                      {u.is_active
+                        ? <Button size="sm" onClick={() => setDeact(u)}>Deactivate</Button>
+                        : <Button size="sm" disabled={act.busy} onClick={() => patch(u, { is_active: true }, `${u.display_name} reactivated`)}>Reactivate</Button>}
+                    </span>) },
                 ]} />
             )}</QueryBody>
           </Card>
@@ -123,13 +143,36 @@ export function Users() {
           </div>
         </Dialog>
       )}
+      {newLocal && (
+        <Dialog open onOpenChange={() => setNewLocal(null)} title="Add local account"
+          footer={<><Button onClick={() => setNewLocal(null)}>Cancel</Button><Button variant="primary" loading={act.busy} disabled={!/^[^@\s]+@[^@\s]+$/.test(newLocal.email.trim())}
+            onClick={async () => { const ok = await issue(() => api.post("/users", { ...newLocal, email: newLocal.email.trim() }), newLocal.email.trim().toLowerCase(), "Local account created (audited)"); if (ok) setNewLocal(null); }}>Create account</Button></>}>
+          <div className="space-y-3">
+            <p className="text-sm text-fg-muted">The account gets a one-time password that must be changed at first sign-in. Prefer Entra ID sign-in where possible: local accounts are not covered by your tenant's MFA or Conditional Access.</p>
+            <Field label="E-mail address (used as the sign-in name)" required>{(i) => <Input id={i} type="email" value={newLocal.email} onChange={(e) => setNewLocal({ ...newLocal, email: e.target.value })} />}</Field>
+            <Field label="Display name">{(i) => <Input id={i} value={newLocal.display_name} onChange={(e) => setNewLocal({ ...newLocal, display_name: e.target.value })} />}</Field>
+            <Field label="Role" required>{(i) => <Select id={i} value={newLocal.role} onChange={(e) => setNewLocal({ ...newLocal, role: e.target.value })}>{ROLES.map((r) => <option key={r} value={r}>{ROLE_LABELS[r]}</option>)}</Select>}</Field>
+          </div>
+        </Dialog>
+      )}
+      <ConfirmDialog open={!!reset} onOpenChange={() => setReset(null)} title={`Reset password for ${reset?.display_name}?`} confirmLabel="Reset password" busy={act.busy}
+        onConfirm={async () => { await issue(() => api.post(`/users/${reset.id}/reset-password`), reset.email, "Password reset (audited)"); setReset(null); }}>
+        <p>A new one-time password is issued, the account is unlocked, and the user's current sessions are ended.</p>
+      </ConfirmDialog>
+      {issued && (
+        <Dialog open onOpenChange={() => setIssued(null)} title="One-time password"
+          footer={<><Button onClick={() => void navigator.clipboard?.writeText(issued.password)}>Copy</Button><Button variant="primary" onClick={() => setIssued(null)}>Done</Button></>}>
+          <p className="text-sm text-fg-muted">Give this to <span className="font-medium text-fg">{issued.email}</span> through a secure channel. It is shown once, is not stored in readable form, and must be changed at first sign-in.</p>
+          <code className="mt-3 block select-all rounded border border-border bg-muted/50 px-3 py-2 font-mono text-sm break-all">{issued.password}</code>
+        </Dialog>
+      )}
       <ConfirmDialog open={!!del} onOpenChange={() => setDel(null)} title="Delete role mapping?" danger confirmLabel="Delete" busy={act.busy}
         onConfirm={async () => { await act.run(() => api.del(`/role-mappings/${del.id}`), "Mapping deleted", ["/role-mappings"]); setDel(null); }}>
         <p>Users who rely only on this mapping lose their role at their next sign-in.</p>
       </ConfirmDialog>
       <ConfirmDialog open={!!deact} onOpenChange={() => setDeact(null)} title={`Deactivate ${deact?.display_name}?`} danger confirmLabel="Deactivate" busy={act.busy}
         onConfirm={async () => { await patch(deact, { is_active: false }, `${deact.display_name} deactivated`); setDeact(null); }}>
-        <p>The user is refused at their next request, even with a valid Entra sign-in. Their history and audit records are kept.</p>
+        <p>The user is refused at their next request, even with a valid sign-in. Their history and audit records are kept.</p>
       </ConfirmDialog>
     </>
   );

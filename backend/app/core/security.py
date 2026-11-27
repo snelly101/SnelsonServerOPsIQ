@@ -60,7 +60,7 @@ def cookie_name() -> str:
 def create_session(user: User) -> tuple[str, str]:
     cfg = get_settings()
     sid, csrf = secrets.token_urlsafe(48), secrets.token_urlsafe(32)
-    now = int(time.time())
+    now = time.time()  # sub-second: compared with password_changed_at to end older sessions
     rds().setex(f"opsiq:sess:{hashlib.sha256(sid.encode()).hexdigest()}", cfg.session_idle_minutes * 60,
                 json.dumps({"user_id": str(user.id), "csrf": csrf, "created": now}))
     return sid, csrf
@@ -87,6 +87,9 @@ def destroy_session(sid: str | None) -> None:
         rds().delete(f"opsiq:sess:{hashlib.sha256(sid.encode()).hexdigest()}")
 
 
+PASSWORD_CHANGE_PATHS = ("/api/auth/me", "/api/auth/logout", "/api/auth/change-password")
+
+
 def current_user(request: Request, db: Session = Depends(get_db)) -> User:
     data = load_session(request.cookies.get(cookie_name()))
     if data is None:
@@ -94,10 +97,18 @@ def current_user(request: Request, db: Session = Depends(get_db)) -> User:
     user = db.get(User, uuid.UUID(data["user_id"]))
     if user is None or not user.is_active:
         raise HTTPException(401, "Account is disabled")
+    if user.auth_source == "local":
+        if not get_settings().local_auth_enabled:
+            raise HTTPException(401, "Local accounts are disabled")
+        # a password change or reset invalidates every older session of that account
+        if user.password_changed_at and data["created"] < user.password_changed_at.timestamp():
+            raise HTTPException(401, "Session ended by a password change")
     if request.method not in ("GET", "HEAD", "OPTIONS"):
         sent = request.headers.get("x-csrf-token", "")
         if not secrets.compare_digest(sent, data["csrf"]):
             raise HTTPException(403, "CSRF token missing or invalid")
+    if user.must_change_password and request.url.path not in PASSWORD_CHANGE_PATHS:
+        raise HTTPException(403, "password_change_required")
     request.state.user = user
     request.state.csrf = data["csrf"]
     return user
@@ -117,6 +128,114 @@ def require(permission: str):
 
 def actor(user: User) -> audit.Actor:
     return audit.Actor(user.id, user.display_name or user.email)
+
+
+# ----------------------------------------------------------------------------- local accounts
+_SCRYPT = {"n": 2**15, "r": 8, "p": 1}
+_DUMMY_HASH = ""
+
+
+def hash_password(password: str) -> str:
+    salt = secrets.token_bytes(16)
+    dk = hashlib.scrypt(password.encode(), salt=salt, dklen=32, maxmem=128 * 1024 * 1024, **_SCRYPT)
+    b64 = lambda b: base64.b64encode(b).decode()  # noqa: E731
+    return f"scrypt${_SCRYPT['n']}${_SCRYPT['r']}${_SCRYPT['p']}${b64(salt)}${b64(dk)}"
+
+
+def verify_password(password: str, stored: str | None) -> bool:
+    try:
+        scheme, n, r, p, salt, dk = (stored or "").split("$")
+        if scheme != "scrypt":
+            return False
+        expected = base64.b64decode(dk)
+        got = hashlib.scrypt(password.encode(), salt=base64.b64decode(salt), n=int(n), r=int(r), p=int(p),
+                             dklen=len(expected), maxmem=128 * 1024 * 1024)
+    except (ValueError, TypeError):
+        return False
+    return secrets.compare_digest(got, expected)
+
+
+def check_password_policy(password: str, email: str = "") -> None:
+    cfg = get_settings()
+    if len(password) < cfg.local_auth_min_password_length:
+        raise HTTPException(422, f"Password must be at least {cfg.local_auth_min_password_length} characters")
+    if len(password) > 256:
+        raise HTTPException(422, "Password is too long")
+    if len(set(password)) < 5:
+        raise HTTPException(422, "Password is too repetitive")
+    local_part = email.split("@")[0].lower()
+    if len(local_part) >= 4 and local_part in password.lower():
+        raise HTTPException(422, "Password must not contain your user name")
+
+
+def generate_temporary_password() -> str:
+    return secrets.token_urlsafe(15)  # 20 characters, ~120 bits
+
+
+def local_oid(email: str) -> str:
+    return f"local:{email.strip().lower()}"
+
+
+def set_password(user: User, password: str, must_change: bool) -> None:
+    user.password_hash = hash_password(password)
+    user.password_changed_at = utcnow()
+    user.must_change_password = must_change
+    user.failed_logins, user.locked_until = 0, None
+
+
+def create_local_user(db: Session, email: str, display_name: str, role: str, by: audit.Actor) -> tuple[User, str]:
+    """Create a local account with a one-time temporary password (returned once, never stored in clear)."""
+    if not get_settings().local_auth_enabled:
+        raise HTTPException(400, "Local accounts are disabled (OPSIQ_LOCAL_AUTH_ENABLED)")
+    email = email.strip().lower()
+    if role not in ROLES:
+        raise HTTPException(422, "unknown role")
+    if db.execute(select(User).where(User.entra_oid == local_oid(email))).scalar_one_or_none():
+        raise HTTPException(409, "a local account with this e-mail address already exists")
+    temp = generate_temporary_password()
+    user = User(entra_oid=local_oid(email), email=email, display_name=display_name.strip() or email.split("@")[0],
+                role=role, role_source="override", auth_source="local")
+    set_password(user, temp, must_change=True)
+    db.add(user)
+    db.flush()
+    audit.record(db, by, "user.local_account_created", "user", user.id, None, {"email": email, "role": role})
+    return user, temp
+
+
+def local_login(db: Session, email: str, password: str) -> User:
+    """Uniform failure response and timing whether or not the account exists; lockout after repeated failures."""
+    global _DUMMY_HASH
+    cfg = get_settings()
+    if not cfg.local_auth_enabled:
+        raise HTTPException(404, "Not found")
+    failure = HTTPException(401, "Invalid e-mail address or password, or the account is temporarily locked")
+    user = db.execute(select(User).where(User.entra_oid == local_oid(email), User.auth_source == "local")).scalar_one_or_none()
+    now = utcnow()
+    if user is None or not user.is_active or not user.password_hash:
+        _DUMMY_HASH = _DUMMY_HASH or hash_password("timing-equaliser")
+        verify_password(password, _DUMMY_HASH)
+        audit.record(db, audit.Actor(None, "anonymous", "service"), "auth.local_sign_in_failed", "user", "", None,
+                     {"reason": "unknown or inactive account"})
+        db.commit()
+        raise failure
+    if user.locked_until and user.locked_until > now:
+        audit.record(db, actor(user), "auth.local_sign_in_failed", "user", user.id, None, {"reason": "locked"})
+        db.commit()
+        raise failure
+    if not verify_password(password, user.password_hash):
+        user.failed_logins += 1
+        detail: dict[str, Any] = {"reason": "wrong password", "failed_logins": user.failed_logins}
+        if user.failed_logins >= cfg.local_auth_max_failures:
+            from datetime import timedelta
+            user.locked_until = now + timedelta(minutes=cfg.local_auth_lockout_minutes)
+            user.failed_logins = 0
+            detail["locked_until"] = user.locked_until.isoformat()
+        audit.record(db, actor(user), "auth.local_sign_in_failed", "user", user.id, None, detail)
+        db.commit()
+        raise failure
+    user.failed_logins, user.locked_until, user.last_login_at = 0, None, now
+    audit.record(db, actor(user), "auth.sign_in", "user", user.id, None, {"role": user.role, "method": "local"})
+    return user
 
 
 # ----------------------------------------------------------------------------- OIDC

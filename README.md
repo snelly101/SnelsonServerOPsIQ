@@ -136,6 +136,7 @@ Per-capability detail: [docs/capability-matrix.md](docs/capability-matrix.md).
 | Database schema, retention, growth | [docs/database-schema.md](docs/database-schema.md) |
 | Installation | [docs/installation.md](docs/installation.md) |
 | Entra ID SSO app registration | [docs/entra-app-registration.md](docs/entra-app-registration.md) |
+| Local accounts (opt-in, e.g. before Entra is ready) | [docs/local-accounts.md](docs/local-accounts.md) |
 | Security configuration | [docs/security.md](docs/security.md) |
 | Credential and key rotation | [docs/credential-rotation.md](docs/credential-rotation.md) |
 | Backup and restore | [docs/backup-restore.md](docs/backup-restore.md) |

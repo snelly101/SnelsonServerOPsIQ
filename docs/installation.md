@@ -75,6 +75,9 @@ example missing Entra settings, short session secret, non-HTTPS public URL).
 
 ## 4. First sign-in
 
+If the Entra app registration is not ready yet, you can start with local accounts instead:
+see [local-accounts.md](local-accounts.md) and switch to Entra later.
+
 1. Assign yourself the `administrator` app role in Entra (or map a group) - access is
    **denied by default** for tenant users with no role.
 2. Browse to `OPSIQ_PUBLIC_URL` and sign in with Microsoft.

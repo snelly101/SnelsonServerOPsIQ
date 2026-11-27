@@ -22,7 +22,12 @@ its weaknesses. Treat the host as a tier-0 management system.
   (`backend/app/core/security.py`). The ID token's RS256 signature (tenant JWKS), issuer,
   audience, `tid` and nonce are validated. Only `OPSIQ_ENTRA_TENANT_ID` is accepted.
 * MFA and Conditional Access are enforced by Entra, not OpsIQ.
-* No local passwords. `POST /api/auth/dev-login` exists for development and tests only: it
+* Local passwords are **off by default**. They can be enabled explicitly with
+  `OPSIQ_LOCAL_AUTH_ENABLED=true` (scrypt hashes, forced change of one-time passwords, lockout
+  after 5 failures, uniform failure responses, sessions ended on password change/reset); see
+  [local-accounts.md](local-accounts.md). Local accounts are outside your tenant's MFA and
+  Conditional Access - a residual risk to accept consciously.
+* `POST /api/auth/dev-login` exists for development and tests only: it
   returns 404 unless `OPSIQ_DEV_AUTH_ENABLED=true` **and** the environment is not production,
   and the application refuses to start in production with it enabled.
 * Start-up validation (`Settings.validate_for_runtime`) also requires a ≥32-character session

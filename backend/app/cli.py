@@ -15,6 +15,12 @@ def main() -> None:
     sub.add_parser("verify-audit", help="verify the audit log hash chain")
     sub.add_parser("verify-snapshots", help="verify integrity hashes of all daily snapshots")
     sub.add_parser("check-config", help="validate runtime configuration")
+    lu = sub.add_parser("create-local-user", help="create a local account (needs OPSIQ_LOCAL_AUTH_ENABLED=true); prints a one-time password")
+    lu.add_argument("--email", required=True)
+    lu.add_argument("--role", default="administrator", choices=["administrator", "it_manager", "engineer", "auditor", "viewer"])
+    lu.add_argument("--name", default="")
+    rp = sub.add_parser("reset-local-password", help="issue a new one-time password for a local account and unlock it")
+    rp.add_argument("--email", required=True)
     args = p.parse_args()
 
     from app.core.config import get_settings
@@ -26,6 +32,31 @@ def main() -> None:
     elif args.cmd == "check-config":
         get_settings().validate_for_runtime()
         print("configuration ok")
+    elif args.cmd in ("create-local-user", "reset-local-password"):
+        from fastapi import HTTPException
+        from sqlalchemy import select
+
+        from app.core import audit, security
+        from app.models import User
+        by = audit.Actor(None, "cli", "service")
+        try:
+            with session_scope() as s:
+                if args.cmd == "create-local-user":
+                    user, temp = security.create_local_user(s, args.email, args.name, args.role, by)
+                else:
+                    if not get_settings().local_auth_enabled:
+                        raise HTTPException(400, "Local accounts are disabled (OPSIQ_LOCAL_AUTH_ENABLED)")
+                    user = s.execute(select(User).where(User.entra_oid == security.local_oid(args.email))).scalar_one_or_none()
+                    if user is None:
+                        raise HTTPException(404, "no local account with that e-mail address")
+                    temp = security.generate_temporary_password()
+                    security.set_password(user, temp, must_change=True)
+                    audit.record(s, by, "user.password_reset", "user", user.id)
+                print(f"account: {user.email}  role: {user.role}")
+                print(f"one-time password: {temp}")
+                print("It must be changed at first sign-in and is not stored or shown again.")
+        except HTTPException as e:
+            sys.exit(f"error: {e.detail}")
     elif args.cmd == "seed":
         from app.engines import bootstrap
         with session_scope() as s:

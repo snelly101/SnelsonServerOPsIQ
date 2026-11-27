@@ -1,4 +1,4 @@
-import { ChevronsLeft, ChevronsRight, CircleUser, DatabaseZap, FlaskConical, LogOut, Menu, Monitor, Moon, Search, Sun, TriangleAlert } from "lucide-react";
+import { ChevronsLeft, ChevronsRight, CircleUser, DatabaseZap, FlaskConical, KeyRound, LogOut, Menu, Monitor, Moon, Search, Sun, TriangleAlert } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { Link, NavLink, useLocation } from "react-router-dom";
 import { useAuth, useAuthConfig } from "@/lib/auth";
@@ -11,6 +11,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
 import { RelativeTime, Skeleton } from "../ui/misc";
 import { AssuranceBadge, StatusBadge } from "../ui/status";
 import { Tooltip } from "../ui/tooltip";
+import { ChangePasswordDialog } from "@/pages/ChangePassword";
 import { CommandPalette } from "./CommandPalette";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { Logo } from "./Logo";
@@ -89,6 +90,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const collapsed = Boolean(me.preferences?.sidebarCollapsed);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [passwordOpen, setPasswordOpen] = useState(false);
   const loc = useLocation();
   useEffect(() => setMobileOpen(false), [loc.pathname]);
   useEffect(() => {
@@ -164,6 +166,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                   <div className="mt-1 text-2xs text-fg-subtle">Role: <span className="font-medium text-fg-muted">{titleCase(me.role)}</span></div>
                 </div>
                 <DropdownMenuSeparator />
+                {me.auth_source === "local" && <DropdownMenuItem onSelect={() => setPasswordOpen(true)}><KeyRound /> Change password</DropdownMenuItem>}
                 <DropdownMenuItem onSelect={() => void signOut()}><LogOut /> Sign out</DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
@@ -174,6 +177,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         </main>
       </div>
       <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} />
+      {passwordOpen && <ChangePasswordDialog open onOpenChange={setPasswordOpen} />}
     </div>
   );
 }

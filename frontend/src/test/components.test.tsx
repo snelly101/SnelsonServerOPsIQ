@@ -35,7 +35,7 @@ function Loc() {
 
 describe("DataTable", () => {
   afterEach(() => vi.unstubAllGlobals());
-  const me = { id: "u", email: "e@example.test", display_name: "E", role: "engineer", preferences: {}, permissions: ["read"], csrf_token: "t" };
+  const me = { id: "u", email: "e@example.test", display_name: "E", role: "engineer", preferences: {}, permissions: ["read"], csrf_token: "t", auth_source: "entra" as const, must_change_password: false };
 
   function setup(initial: string, items: any[] = [{ id: "1", name: "alpha" }], total = 120) {
     const fetchMock = vi.fn(async (url: string) =>

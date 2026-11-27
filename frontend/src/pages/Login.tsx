@@ -16,6 +16,28 @@ export function Login() {
   const [role, setRole] = useState("administrator");
   const [error, setError] = useState<Error | null>(null);
   const [busy, setBusy] = useState(false);
+  const [localEmail, setLocalEmail] = useState("");
+  const [localPassword, setLocalPassword] = useState("");
+  const [localError, setLocalError] = useState<Error | null>(null);
+  const [localBusy, setLocalBusy] = useState(false);
+
+  const localLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLocalBusy(true);
+    setLocalError(null);
+    try {
+      const r = await api.post<{ csrf_token: string }>("/auth/local-login", { email: localEmail, password: localPassword });
+      setCsrfToken(r.csrf_token);
+      setLocalPassword("");
+      await qc.invalidateQueries({ queryKey: ["me"] });
+    } catch (err) {
+      const status = (err as { status?: number }).status;
+      setLocalError(status === 401 ? new Error("Invalid e-mail address or password, or the account is temporarily locked.")
+        : status === 429 ? new Error("Too many attempts. Wait a minute and try again.") : (err as Error));
+    } finally {
+      setLocalBusy(false);
+    }
+  };
   const params = new URLSearchParams(window.location.search);
   const next = window.location.pathname === "/login" ? "/" : window.location.pathname + window.location.search;
 
@@ -48,7 +70,9 @@ export function Login() {
         <div className="w-full max-w-sm">
           <div className="lg:hidden mb-8 rounded-md bg-sidebar p-4"><Logo /></div>
           <h1 className="text-lg font-semibold">Sign in</h1>
-          <p className="mt-1 text-sm text-fg-muted">Access is restricted to your organisation's Microsoft Entra ID tenant.</p>
+          <p className="mt-1 text-sm text-fg-muted">{cfg.data?.sso_enabled || !cfg.data?.local_auth_enabled
+            ? "Access is restricted to your organisation's Microsoft Entra ID tenant."
+            : "Sign in with your OpsIQ account."}</p>
           {params.get("error") && <p role="alert" className="mt-3 rounded border border-warn/30 bg-warn-soft px-2.5 py-1.5 text-xs text-warn">Sign-in was cancelled or could not be completed. Please try again.</p>}
           {cfg.isError && <ErrorNote className="mt-3" error={new Error("Cannot reach the OpsIQ server.")} />}
           <div className="mt-5">
@@ -58,10 +82,20 @@ export function Login() {
                 <svg viewBox="0 0 21 21" className="size-4" aria-hidden><path fill="#f25022" d="M1 1h9v9H1z" /><path fill="#7fba00" d="M11 1h9v9h-9z" /><path fill="#00a4ef" d="M1 11h9v9H1z" /><path fill="#ffb900" d="M11 11h9v9h-9z" /></svg>
                 Sign in with Microsoft
               </a>
-            ) : cfg.data ? (
+            ) : cfg.data && !cfg.data.local_auth_enabled ? (
               <p className="rounded border border-border bg-muted/50 px-3 py-2 text-xs text-fg-muted">Microsoft Entra ID sign-in has not been configured on this server. See the Entra application registration guide.</p>
             ) : null}
           </div>
+          {cfg.data?.local_auth_enabled && (
+            <form onSubmit={localLogin} className={cfg.data.sso_enabled ? "mt-6 border-t border-border pt-5 space-y-3" : "space-y-3"}>
+              {cfg.data.sso_enabled && <p className="text-xs font-medium text-fg-muted">Or use a local OpsIQ account</p>}
+              <Field label="E-mail address">{(id) => <Input id={id} type="email" autoComplete="username" required value={localEmail} onChange={(e) => setLocalEmail(e.target.value)} />}</Field>
+              <Field label="Password">{(id) => <Input id={id} type="password" autoComplete="current-password" required value={localPassword} onChange={(e) => setLocalPassword(e.target.value)} />}</Field>
+              <ErrorNote error={localError} />
+              <Button type="submit" variant={cfg.data.sso_enabled ? "outline" : "primary"} loading={localBusy} className="w-full justify-center">Sign in</Button>
+              <p className="text-2xs text-fg-subtle">Forgotten password or locked out? Ask an OpsIQ administrator to reset it.</p>
+            </form>
+          )}
           {cfg.data?.dev_auth_enabled && (
             <form onSubmit={devLogin} className="mt-6 rounded-md border border-dashed border-warn/50 p-3 space-y-3">
               <p className="text-xs font-medium text-warn">Development sign-in (disabled in production)</p>

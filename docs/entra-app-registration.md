@@ -69,7 +69,7 @@ roles, or the "groups assigned to the application" option for the groups claim.
 ## Conditional Access and MFA
 
 Enforce MFA, compliant-device or location requirements with a Conditional Access policy that
-targets this enterprise application. OpsIQ has no local passwords and performs no MFA itself.
+targets this enterprise application. OpsIQ performs no MFA itself, and optional local accounts ([local-accounts.md](local-accounts.md), off by default) are not covered by Conditional Access.
 OpsIQ sessions last up to `OPSIQ_SESSION_TTL_MINUTES` (default 8 h) with an idle timeout
 (default 60 min); disabling a user in Entra prevents new sign-ins but does not end an existing
 OpsIQ session - deactivate the user in Users & Roles as well if that matters.

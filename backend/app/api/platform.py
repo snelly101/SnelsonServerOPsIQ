@@ -318,7 +318,10 @@ def audit_verify(user: User = Depends(require("audit.read")), db: Session = Depe
 @router.get("/users", tags=["users"])
 def users(user: User = Depends(read), db: Session = Depends(get_db)):
     full = security.has(user, "users.write")
-    return [row(u, "id", "display_name", "role", "is_active", *(("email", "role_source", "last_login_at") if full else ()))
+    now = utcnow()
+    return [row(u, "id", "display_name", "role", "is_active",
+                *(("email", "role_source", "last_login_at", "auth_source", "must_change_password") if full else ()),
+                **({"locked": bool(u.locked_until and u.locked_until > now)} if full else {}))
             for u in db.execute(select(User).order_by(User.display_name)).scalars()]
 
 
@@ -342,6 +345,33 @@ def patch_user(user_id: uuid.UUID, body: UserPatch, user: User = Depends(require
         target.is_active = body.is_active
     audit.record(db, actor(user), "user.role_change", "user", target.id, before, row(target, "role", "role_source", "is_active"))
     return row(target, "id", "email", "display_name", "role", "role_source", "is_active")
+
+
+class LocalUserIn(BaseModel):
+    email: str = Field(min_length=3, max_length=320, pattern=r"^[^@\s]+@[^@\s]+$")
+    display_name: str = Field("", max_length=256)
+    role: Literal["administrator", "it_manager", "engineer", "auditor", "viewer"]
+
+
+@router.post("/users", tags=["users"])
+def create_local_user(body: LocalUserIn, user: User = Depends(require("users.write")), db: Session = Depends(get_db)):
+    """Create a local account. The temporary password is returned once and must be changed at first sign-in."""
+    new, temp = security.create_local_user(db, body.email, body.display_name, body.role, actor(user))
+    return {**row(new, "id", "email", "display_name", "role", "auth_source"), "temporary_password": temp}
+
+
+@router.post("/users/{user_id}/reset-password", tags=["users"])
+def reset_password(user_id: uuid.UUID, user: User = Depends(require("users.write")), db: Session = Depends(get_db)):
+    """Issue a new temporary password, unlock the account and end its existing sessions."""
+    target = get_or_404(db, User, user_id, "user")
+    if target.auth_source != "local":
+        raise HTTPException(400, "This account signs in with Microsoft Entra ID and has no local password")
+    if not get_settings().local_auth_enabled:
+        raise HTTPException(400, "Local accounts are disabled (OPSIQ_LOCAL_AUTH_ENABLED)")
+    temp = security.generate_temporary_password()
+    security.set_password(target, temp, must_change=True)
+    audit.record(db, actor(user), "user.password_reset", "user", target.id)
+    return {"id": str(target.id), "temporary_password": temp}
 
 
 class MappingIn(BaseModel):

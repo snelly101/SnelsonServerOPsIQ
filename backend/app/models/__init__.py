@@ -64,6 +64,13 @@ class User(Base):
     display_name: Mapped[str] = mapped_column(String(256))
     role: Mapped[str] = mapped_column(String(32))
     role_source: Mapped[str] = mapped_column(String(32), default="entra")  # entra | override
+    # Local accounts (opt-in, OPSIQ_LOCAL_AUTH_ENABLED). Entra users never have a password hash.
+    auth_source: Mapped[str] = mapped_column(String(8), default="entra", server_default="entra")  # entra | local
+    password_hash: Mapped[str | None] = mapped_column(Text)
+    password_changed_at: Mapped[datetime | None] = mapped_column(TS)
+    must_change_password: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    failed_logins: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    locked_until: Mapped[datetime | None] = mapped_column(TS)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     preferences: Mapped[dict] = _json()
     last_login_at: Mapped[datetime | None] = mapped_column(TS)

@@ -49,6 +49,13 @@ class Settings(BaseSettings):
     # Role granted to tenant users with no mapped app role/group. Empty = deny sign in.
     default_role: str = ""
 
+    # Local username/password accounts. Off by default; an explicit opt-in for running before
+    # (or without) Entra ID. Local accounts are refused again as soon as this is switched off.
+    local_auth_enabled: bool = False
+    local_auth_max_failures: int = 5
+    local_auth_lockout_minutes: int = 15
+    local_auth_min_password_length: int = 12
+
     # Development-only sign in without Entra. Refused when environment == production.
     dev_auth_enabled: bool = False
 
@@ -105,8 +112,12 @@ class Settings(BaseSettings):
         if self.is_production:
             if self.dev_auth_enabled:
                 problems.append("OPSIQ_DEV_AUTH_ENABLED is not permitted in production")
-            if not (self.entra_tenant_id and self.entra_client_id and self.entra_client_secret):
-                problems.append("Entra ID SSO (tenant id, client id, client secret) must be configured")
+            entra = self.entra_tenant_id and self.entra_client_id and self.entra_client_secret
+            if not entra and not self.local_auth_enabled:
+                problems.append("Configure Entra ID SSO (tenant id, client id, client secret) or set "
+                                "OPSIQ_LOCAL_AUTH_ENABLED=true to use local accounts")
+            if (self.entra_tenant_id or self.entra_client_id) and not entra:
+                problems.append("Entra ID SSO is partially configured: tenant id, client id and client secret are all required")
             if not self.public_url.startswith("https://"):
                 problems.append("OPSIQ_PUBLIC_URL must be https in production")
         if problems:
