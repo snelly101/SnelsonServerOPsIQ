@@ -9,7 +9,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field, ValidationError
-from sqlalchemy import func, or_, select, text
+from sqlalchemy import Float, String, case, cast, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.api.common import Page, apply_sort, attr_expr, get_or_404, like, paginate, row
@@ -318,7 +318,7 @@ def _record_query(request: Request, integration_type: str, instance_id, kind: st
         t = like(q)
         stmt = stmt.where(or_(func.lower(SourceRecord.name).like(t, escape="\\"),
                               func.lower(SourceRecord.source_id).like(t, escape="\\"),
-                              func.lower(func.cast(SourceRecord.identifiers, text("text"))).like(t, escape="\\")))
+                              func.lower(cast(SourceRecord.identifiers, String)).like(t, escape="\\")))
     # attribute filters: f.<path>=value | f.<path>__ne / __contains / __gt / __lt / __null=true|false
     for key, val in request.query_params.multi_items():
         if not key.startswith("f."):
@@ -337,7 +337,8 @@ def _record_query(request: Request, integration_type: str, instance_id, kind: st
                 num = float(val)
             except ValueError as e:
                 raise HTTPException(400, f"{key}: numeric value required") from e
-            col = func.cast(func.nullif(expr, ""), text("double precision"))
+            # only cast values that are numeric; anything else is treated as "no value"
+            col = case((expr.op("~")(r"^-?[0-9]+(\.[0-9]+)?$"), cast(expr, Float)), else_=None)
             stmt = stmt.where({"gt": col > num, "lt": col < num, "gte": col >= num, "lte": col <= num}[op])
         elif op == "null":
             stmt = stmt.where(expr.is_(None) if val.lower() == "true" else expr.is_not(None))

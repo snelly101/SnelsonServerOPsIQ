@@ -1,0 +1,136 @@
+import { useQuery } from "@tanstack/react-query";
+import { Check, Minus, Plus, Trash2 } from "lucide-react";
+import { useState } from "react";
+import { Button } from "@/components/ui/button";
+import { Dialog } from "@/components/ui/dialog";
+import { Field, Input, Select } from "@/components/ui/input";
+import { Badge, Card, CardHeader, PageHeader, RelativeTime } from "@/components/ui/misc";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { api } from "@/lib/api";
+import { useAuth } from "@/lib/auth";
+import { ConfirmDialog, OpStatus, QueryBody, SimpleTable, useAct } from "./shared";
+
+export const ROLE_LABELS: Record<string, string> = { administrator: "Administrator", it_manager: "IT Manager", engineer: "Engineer", auditor: "Auditor", viewer: "Viewer" };
+const ROLE_DESC: Record<string, string> = {
+  administrator: "Full application administration: integrations, credentials, policies, settings and user management.",
+  it_manager: "Operational oversight: reports, issue assignment, daily review and approved policy management.",
+  engineer: "Investigates issues, assigns them, records helpdesk tickets and notes, correlates assets and completes daily reviews.",
+  auditor: "Read-only access to historical checks, assurance evidence, reports and audit records.",
+  viewer: "Read-only access to dashboards and operational information.",
+};
+// Mirrors backend/app/core/security.py (PERMISSIONS). The backend is authoritative and enforces every request.
+const PERMS: [string, string, string[]][] = [
+  ["read", "View dashboards, checks, issues, assets and reports", ["administrator", "it_manager", "engineer", "auditor", "viewer"]],
+  ["audit.read", "View audit history and verify its integrity", ["administrator", "it_manager", "auditor"]],
+  ["issues.write", "Acknowledge, assign, note, link tickets, accept risk", ["administrator", "it_manager", "engineer"]],
+  ["reviews.write", "Start and sign off the daily review", ["administrator", "it_manager", "engineer"]],
+  ["assets.correlate", "Confirm, reject, merge, split and link asset records", ["administrator", "it_manager", "engineer"]],
+  ["collect.trigger", "Trigger an immediate collection", ["administrator", "it_manager", "engineer"]],
+  ["policies.write", "Edit checks, thresholds, exclusions and maintenance windows", ["administrator", "it_manager"]],
+  ["reports.manage", "Generate reports, manage schedules, record corrections", ["administrator", "it_manager"]],
+  ["notifications.write", "Manage notification channels and rules", ["administrator", "it_manager"]],
+  ["correlation.rules", "Edit asset matching rules and attribute precedence", ["administrator", "it_manager"]],
+  ["integrations.write", "Create and configure integrations, rotate credentials", ["administrator"]],
+  ["users.write", "Manage users and role mappings", ["administrator"]],
+  ["settings.write", "Change system settings", ["administrator"]],
+  ["retention.write", "Change data retention policies", ["administrator"]],
+];
+const ROLES = Object.keys(ROLE_LABELS);
+
+export function Users() {
+  const { me } = useAuth();
+  const users = useQuery<any[]>({ queryKey: ["/users"], queryFn: () => api.get("/users") });
+  const maps = useQuery<any[]>({ queryKey: ["/role-mappings"], queryFn: () => api.get("/role-mappings") });
+  const act = useAct();
+  const [add, setAdd] = useState<any>(null);
+  const [del, setDel] = useState<any>(null);
+  const [deact, setDeact] = useState<any>(null);
+  const patch = (u: any, body: any, msg: string) => act.run(() => api.patch(`/users/${u.id}`, body), msg, ["/users"]);
+  return (
+    <>
+      <PageHeader title="Users & Roles" description="Sign-in is through Microsoft Entra ID only; there are no local passwords. Roles normally come from Entra app roles or mapped security groups at each sign-in. A manual override pins a user's role until it is released." />
+      <Tabs defaultValue="users">
+        <TabsList><TabsTrigger value="users">Users</TabsTrigger><TabsTrigger value="mappings">Entra role mappings</TabsTrigger><TabsTrigger value="roles">Roles and permissions</TabsTrigger></TabsList>
+        <TabsContent value="users">
+          <Card>
+            <QueryBody q={users}>{() => (
+              <SimpleTable<any> rows={users.data!} rowKey={(u) => u.id} empty="No users have signed in yet."
+                cols={[
+                  { header: "User", cell: (u) => <><span className="font-medium">{u.display_name}</span>{u.id === me.id && <Badge className="ml-1.5">you</Badge>}<span className="block text-xs text-fg-muted">{u.email}</span></> },
+                  { header: "Role", cell: (u) => (
+                    <Select aria-label={`Role for ${u.display_name}`} className="h-7 w-40 text-xs" value={u.role} disabled={act.busy || u.id === me.id} title={u.id === me.id ? "You cannot change your own role" : undefined}
+                      onChange={(e) => patch(u, { role: e.target.value, role_source: "override" }, `${u.display_name} is now ${ROLE_LABELS[e.target.value]} (manual override, audited)`)}>
+                      {ROLES.map((r) => <option key={r} value={r}>{ROLE_LABELS[r]}</option>)}
+                    </Select>) },
+                  { header: "Role source", cell: (u) => u.role_source === "override"
+                    ? <span className="inline-flex items-center gap-2"><Badge tone="accent">manual override</Badge><button type="button" className="text-xs text-accent hover:underline disabled:opacity-50" disabled={act.busy} onClick={() => patch(u, { role_source: "entra" }, "Override released — the role follows Entra from the next sign-in")}>Follow Entra</button></span>
+                    : <span className="text-xs text-fg-muted">Entra ID (updated at sign-in)</span> },
+                  { header: "Last sign-in", cell: (u) => <RelativeTime value={u.last_login_at} /> },
+                  { header: "Status", cell: (u) => u.is_active ? <OpStatus status="ok" label="Active" /> : <OpStatus status="unknown" label="Deactivated" /> },
+                  { header: "", align: "right", cell: (u) => u.id !== me.id && (u.is_active
+                    ? <Button size="sm" onClick={() => setDeact(u)}>Deactivate</Button>
+                    : <Button size="sm" disabled={act.busy} onClick={() => patch(u, { is_active: true }, `${u.display_name} reactivated`)}>Reactivate</Button>) },
+                ]} />
+            )}</QueryBody>
+          </Card>
+        </TabsContent>
+        <TabsContent value="mappings">
+          <Card>
+            <CardHeader title="Entra app roles and security groups → OpsIQ roles" description="App roles named exactly administrator, it_manager, engineer, auditor or viewer need no mapping. When a user matches several, the highest role applies. Users matching none are denied unless a default role is configured on the server."
+              actions={<Button size="sm" onClick={() => setAdd({ claim_type: "group", claim_value: "", role: "engineer", description: "" })}><Plus />Add mapping</Button>} />
+            <QueryBody q={maps}>{() => (
+              <SimpleTable<any> rows={maps.data!} rowKey={(m) => m.id} empty="No mappings are defined here. Mappings from the server's environment configuration (OPSIQ_ENTRA_ROLE_MAP), if any, still apply and are not listed."
+                cols={[
+                  { header: "Claim", cell: (m) => (m.claim_type === "group" ? "Security group (object ID)" : "App role value") },
+                  { header: "Value", cell: (m) => <code className="font-mono text-xs break-all">{m.claim_value}</code> },
+                  { header: "Grants role", cell: (m) => <Badge tone="accent">{ROLE_LABELS[m.role] ?? m.role}</Badge> },
+                  { header: "Description", cell: (m) => m.description || <span className="text-fg-subtle">—</span> },
+                  { header: "", align: "right", cell: (m) => <Button size="icon" variant="ghost" aria-label="Delete mapping" onClick={() => setDel(m)}><Trash2 /></Button> },
+                ]} />
+            )}</QueryBody>
+          </Card>
+          <p className="mt-2 text-xs text-fg-muted">Users in very many groups may receive no group list in their sign-in token (Entra “groups overage”). Prefer app roles, or configure the app registration to emit only groups assigned to the application.</p>
+        </TabsContent>
+        <TabsContent value="roles">
+          <Card>
+            <CardHeader title="What each role can do" description="Authorisation is enforced by the backend on every request; hiding a menu item is never the control." />
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead><tr className="border-b text-left"><th className="label px-3 py-1.5 font-medium">Permission</th>{ROLES.map((r) => <th key={r} className="label px-3 py-1.5 font-medium text-center whitespace-nowrap">{ROLE_LABELS[r]}</th>)}</tr></thead>
+                <tbody>
+                  {PERMS.map(([p, desc, roles]) => (
+                    <tr key={p} className="border-b last:border-b-0">
+                      <td className="px-3 py-1.5">{desc}<code className="ml-2 font-mono text-2xs text-fg-subtle">{p}</code></td>
+                      {ROLES.map((r) => <td key={r} className="px-3 py-1.5 text-center">{roles.includes(r) ? <><Check className="inline size-4 text-ok" aria-hidden /><span className="sr-only">Allowed</span></> : <><Minus className="inline size-4 text-fg-subtle" aria-hidden /><span className="sr-only">Not allowed</span></>}</td>)}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <dl className="border-t p-3.5 space-y-1.5 text-sm">{ROLES.map((r) => <div key={r} className="flex gap-3"><dt className="w-32 shrink-0 font-medium">{ROLE_LABELS[r]}</dt><dd className="text-fg-muted">{ROLE_DESC[r]}</dd></div>)}
+              <p className="pt-1 text-xs text-fg-subtle">Administrative resolution of an issue additionally requires the IT Manager or Administrator role.</p></dl>
+          </Card>
+        </TabsContent>
+      </Tabs>
+      {add && (
+        <Dialog open onOpenChange={() => setAdd(null)} title="Add role mapping"
+          footer={<><Button onClick={() => setAdd(null)}>Cancel</Button><Button variant="primary" loading={act.busy} disabled={!add.claim_value.trim()} onClick={async () => { const ok = await act.run(() => api.post("/role-mappings", { ...add, claim_value: add.claim_value.trim() }), "Mapping added (audited). It applies at each user's next sign-in.", ["/role-mappings"]); if (ok) setAdd(null); }}>Add</Button></>}>
+          <div className="space-y-3">
+            <Field label="Claim type" required>{(i) => <Select id={i} value={add.claim_type} onChange={(e) => setAdd({ ...add, claim_type: e.target.value })}><option value="group">Entra security group (object ID)</option><option value="app_role">App role value</option></Select>}</Field>
+            <Field label={add.claim_type === "group" ? "Group object ID" : "App role value"} required>{(i) => <Input id={i} className="font-mono" value={add.claim_value} onChange={(e) => setAdd({ ...add, claim_value: e.target.value })} />}</Field>
+            <Field label="OpsIQ role" required>{(i) => <Select id={i} value={add.role} onChange={(e) => setAdd({ ...add, role: e.target.value })}>{ROLES.map((r) => <option key={r} value={r}>{ROLE_LABELS[r]}</option>)}</Select>}</Field>
+            <Field label="Description">{(i) => <Input id={i} value={add.description} onChange={(e) => setAdd({ ...add, description: e.target.value })} />}</Field>
+          </div>
+        </Dialog>
+      )}
+      <ConfirmDialog open={!!del} onOpenChange={() => setDel(null)} title="Delete role mapping?" danger confirmLabel="Delete" busy={act.busy}
+        onConfirm={async () => { await act.run(() => api.del(`/role-mappings/${del.id}`), "Mapping deleted", ["/role-mappings"]); setDel(null); }}>
+        <p>Users who rely only on this mapping lose their role at their next sign-in.</p>
+      </ConfirmDialog>
+      <ConfirmDialog open={!!deact} onOpenChange={() => setDeact(null)} title={`Deactivate ${deact?.display_name}?`} danger confirmLabel="Deactivate" busy={act.busy}
+        onConfirm={async () => { await patch(deact, { is_active: false }, `${deact.display_name} deactivated`); setDeact(null); }}>
+        <p>The user is refused at their next request, even with a valid Entra sign-in. Their history and audit records are kept.</p>
+      </ConfirmDialog>
+    </>
+  );
+}

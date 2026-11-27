@@ -143,8 +143,10 @@ def apply_evaluation(s: Session, ev, now: datetime) -> dict[str, int]:
             issue.severity = f.severity
             if escalated:
                 notifications.on_issue_event(s, issue, "issue_new", now)
-        issue.last_detected_at = now
-        issue.detection_count += 1
+        if (issue.evidence or {}).get("run_id") != evidence["run_id"]:
+            # count detections per collection, not per periodic re-evaluation of the same data
+            issue.last_detected_at = now
+            issue.detection_count += 1
         issue.evidence, issue.asset_id, issue.in_maintenance = evidence, rec.asset_id, f.in_maintenance
         issue.title = _title(ev, f)
         stats["updated"] += 1

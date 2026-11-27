@@ -418,6 +418,16 @@ def set_precedence(attribute: str, body: PrecedenceIn, user: User = Depends(rule
             "note": "applies as each asset is next refreshed by collection or correlation"}
 
 
+@router.delete("/correlation/precedence/{attribute}", tags=["correlation"])
+def reset_precedence(attribute: str, user: User = Depends(rules_perm), db: Session = Depends(get_db)):
+    """Return an attribute to the built-in default precedence."""
+    p = db.get(AttributePrecedence, attribute)
+    if p is not None:
+        audit.record(db, actor(user), "attribute_precedence.reset", "attribute_precedence", attribute, {"sources": p.sources}, None)
+        db.delete(p)
+    return {"attribute": attribute, "sources": correlation.DEFAULT_PRECEDENCE.get(attribute, []), "customised": False}
+
+
 @router.get("/inventory/changes", tags=["assets"])
 def inventory_changes(page: Page = Depends(), change_type: str = "", integration_type: str = "", days: int = Query(7, ge=1, le=1100),
                       inventory_only: bool = True, user: User = Depends(read), db: Session = Depends(get_db)):

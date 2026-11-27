@@ -5333,6 +5333,45 @@
       }
      }
     }
+   },
+   "delete": {
+    "tags": [
+     "correlation"
+    ],
+    "summary": "Reset Precedence",
+    "description": "Return an attribute to the built-in default precedence.",
+    "operationId": "reset_precedence_api_correlation_precedence__attribute__delete",
+    "parameters": [
+     {
+      "name": "attribute",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Attribute"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
    }
   },
   "/api/inventory/changes": {

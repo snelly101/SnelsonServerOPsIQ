@@ -23,7 +23,7 @@ A plain list of what is assumed, missing or unproven as of this version. The gen
   attribute is `None` and the related check shows **unknown**, not healthy. Expect a tuning
   pass per connector during commissioning.
 * Entra ID single sign-on has not been exercised against a real tenant.
-* Docker images were not built or run; the Compose file is syntax-validated only.
+* The Compose stack was built and run in the authoring environment (images built through a proxy, self-signed certificate, placeholder Entra IDs). It has not been deployed on the target Ubuntu host; the real Entra sign-in round trip, SMTP and Teams delivery are untested against live services.
 * No performance test at 25,000 assets and no security test has been carried out.
 
 ## Not implemented
@@ -141,10 +141,30 @@ route presence; SSL VPN is a session count; licence status values are partly gue
 
 ## Frontend
 
-The React application is being built on top of the API. Consult `frontend/README.md` for the
-pages and components that exist at any given commit; navigation entries that are not yet
-implemented are labelled as such in the application. Everything the UI shows comes from the
-API - there is no mock data in the application.
+Every item in the navigation tree is implemented (see `frontend/README.md` for the page and
+component inventory). Everything the UI shows comes from the API - there is no mock data in the
+application. Known limitations:
+
+* All 40 routes were loaded against the API in both themes with no console or API errors, and
+  the main workflows were exercised in a browser (acknowledge, bulk ticket linking, split and
+  revert of asset matches, rule dry-run, creating and removing rules, channels, windows,
+  overrides and exclusions). **Not clicked through:** accept-risk, suppress and administrative
+  resolve submissions; merge, link-elsewhere and exclude-from-matching; the ambiguous-candidate
+  confirm dialog; saved views and CSV/PDF downloads in a browser; the Microsoft sign-in redirect.
+  The corresponding API operations are covered by backend tests.
+* Domain page column and filter definitions are written against the attribute names the
+  connectors emit in their tests. Enum filter options are hand-listed, so a value a live system
+  returns outside those lists is reachable only through search. Expect to adjust these once
+  connectors run against real platforms.
+* The VMware hierarchy view groups by `host_moref` / `cluster_moref` attributes.
+* Past-day Daily Checks show the frozen snapshot (counts and states), not live issue links.
+* Trend charts for backup / compliance / protection are *check pass rates* for that area, not
+  vendor job or device success percentages, and are labelled as such.
+* The role → permission explainer on Users & Roles mirrors `backend/app/core/security.py` by
+  hand; role mappings supplied through `OPSIQ_ENTRA_ROLE_MAP` are not listed in the UI.
+* Maintenance windows scoped to individual assets take asset IDs as text (no picker).
+* Tables are paginated server-side (maximum 500 rows per page) rather than virtualised.
+* The JavaScript bundle is not code-split by route (about 290 kB gzipped in total).
 
 ## Outstanding dependencies before go-live
 

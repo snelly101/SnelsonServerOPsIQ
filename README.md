@@ -116,15 +116,15 @@ cd ../frontend && npm run typecheck && npm test -- --run && npm run build
 
 | Phase | Scope | State |
 |---|---|---|
-| 1 Core foundation | Data model + migration, API, Entra OIDC SSO, roles, integration framework, scheduler, credential encryption, Compose files | **Done in code.** SSO flow has not been exercised against a real tenant. Docker images could not be built where this was written (no Docker daemon); the Compose file is `docker compose config`-validated only. |
-| 1 Frontend | Design system, navigation, pages | **In progress.** See `frontend/README.md` for what exists. |
+| 1 Core foundation | Data model + migration, API, Entra OIDC SSO, roles, integration framework, scheduler, credential encryption, Compose files | **Done.** The Compose stack was built and run end to end (all containers healthy; TLS, security headers/CSP, SPA routing, API proxying, rate limiting and the Entra sign-in redirect verified through nginx). The SSO flow itself has not been exercised against a real tenant. |
+| 1 Frontend | Design system, navigation, all pages in the navigation tree | **Done.** Every route renders against the API in light and dark themes with no console/API errors (checked with labelled demonstration data). Not every dialog/write flow was clicked through - see `docs/assumptions-and-gaps.md`. |
 | 2 Operational engines | Checks, issues, ticket references, policies, maintenance windows, exclusions, audit, assurance, daily checks/review, daily report (snapshot, PDF, CSV), notifications | **Done**, tested with a scriptable fake connector. E-mail/Teams delivery tested with stub transports only. |
 | 3 VMware, Veeam, NinjaOne | Connectors + default checks | **Implemented, not live-validated.** Mocked tests only; most vendor documentation was unreachable when written. |
 | 4 Intune, Entra ID, Microsoft 365, Trend Vision One | Connectors + default checks | **Implemented, not live-validated.** Graph v1.0 endpoints were checked against Microsoft's published docs source; Trend was not verified online. |
 | 5 WatchGuard, Fortinet | Connectors + default checks | **Implemented, not live-validated**, with significant gaps (WatchGuard: inventory only). **SNMPv3 and syslog collectors are not implemented.** |
 | – Veeam PowerShell collector | Restore verification etc. | **Not implemented.** |
-| 6 Unified inventory | Canonical assets, rule engine, suggestions, merge/split/revert, dry-run, attribute precedence, coverage checks | **Done** (backend). Rule builder UI depends on frontend progress. |
-| 7 Production readiness | Performance testing at 25k assets, security testing, live integration validation | **Not done.** Retention, partitioning, backup scripts, CI scans and hardening settings exist; none has been load- or penetration-tested. |
+| 6 Unified inventory | Canonical assets, rule engine, suggestions, merge/split/revert, dry-run, attribute precedence, coverage checks | **Done**, including the visual rule builder with dry-run preview. |
+| 7 Production readiness | Performance, security, live validation | **Partial.** Scale-tested at 25,000 assets / 50,000 source records ([docs/performance.md](docs/performance.md)); security controls have automated tests and a dependency audit, but there has been no penetration test and no 100-concurrent-user load test. **No connector has been validated against a live system** - that is the main outstanding work. |
 
 Per-capability detail: [docs/capability-matrix.md](docs/capability-matrix.md).
 

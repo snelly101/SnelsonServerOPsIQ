@@ -1,0 +1,84 @@
+import { useQuery } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
+import { Button } from "@/components/ui/button";
+import { Field, Input } from "@/components/ui/input";
+import { Card, CardHeader, PageHeader } from "@/components/ui/misc";
+import { api } from "@/lib/api";
+import { useAuth } from "@/lib/auth";
+import { useMeta } from "@/lib/queries";
+import { OpStatus, QueryBody, ReadOnlyNote, useAct } from "./shared";
+
+const DEFAULT_PATTERN = "^[A-Za-z0-9][A-Za-z0-9\\-_/#]{1,62}$";
+
+export function Settings() {
+  const { can } = useAuth();
+  const edit = can("settings.write");
+  const q = useQuery<any>({ queryKey: ["/settings"], queryFn: () => api.get("/settings") });
+  const meta = useMeta();
+  const act = useAct();
+  const [hd, setHd] = useState({ number_pattern: "", url_template: "" });
+  const [sample, setSample] = useState("INC-104233");
+  const [thr, setThr] = useState("0.85");
+  const [hour, setHour] = useState("14");
+  useEffect(() => {
+    if (!q.data) return;
+    setHd({ number_pattern: q.data.helpdesk?.value?.number_pattern ?? "", url_template: q.data.helpdesk?.value?.url_template ?? "" });
+    setThr(String(q.data.correlation?.value?.auto_link_threshold ?? 0.85));
+    setHour(String(q.data.daily_review?.value?.reminder_hour ?? 14));
+  }, [q.data]);
+  let re: RegExp | null = null;
+  let reErr = "";
+  try { re = new RegExp(hd.number_pattern || DEFAULT_PATTERN); } catch (e) { reErr = (e as Error).message; }
+  const tplBad = !!hd.url_template && !/^https?:\/\//i.test(hd.url_template);
+  const matches = re ? re.test(sample.trim()) : false;
+  const put = (key: string, value: Record<string, unknown>, msg: string) => act.run(() => api.put(`/settings/${key}`, { value: { ...(q.data?.[key]?.value ?? {}), ...value } }), msg, ["/settings"]);
+  const t = Number(thr), h = Number(hour);
+  return (
+    <>
+      <PageHeader title="System Settings" description="Application-wide behaviour. Deployment settings such as the Entra tenant, outbound network policy and SMTP server are part of the server's environment configuration and are not editable here." />
+      {!edit && <ReadOnlyNote permission="settings.write" what="system settings" />}
+      <QueryBody q={q}>{() => (
+        <div className="grid gap-3 xl:grid-cols-2">
+          <Card>
+            <CardHeader title="Helpdesk ticket references" description="OpsIQ records references to tickets engineers log in the existing helpdesk. It never creates tickets, and a ticket reference never resolves an issue." />
+            <div className="p-3.5 space-y-3">
+              <Field label="Ticket number format (regular expression)" hint={`Leave blank for the default: ${DEFAULT_PATTERN}`} error={reErr ? `Invalid expression: ${reErr}` : undefined}>{(i) =>
+                <Input id={i} className="font-mono" disabled={!edit} placeholder={DEFAULT_PATTERN} value={hd.number_pattern} onChange={(e) => setHd({ ...hd, number_pattern: e.target.value })} />}</Field>
+              <Field label="Ticket URL template" hint="Optional. {number} is replaced by the ticket number, e.g. https://helpdesk.example.com/tickets/{number}" error={tplBad ? "Must start with https:// or http://" : undefined}>{(i) =>
+                <Input id={i} className="font-mono" disabled={!edit} value={hd.url_template} onChange={(e) => setHd({ ...hd, url_template: e.target.value })} />}</Field>
+              <div className="rounded border border-border bg-muted/40 p-2.5">
+                <Field label="Live preview — try a ticket number">{(i) => <Input id={i} className="font-mono w-56" value={sample} onChange={(e) => setSample(e.target.value)} />}</Field>
+                <div className="mt-2 text-xs space-y-1" aria-live="polite">
+                  <div>{reErr ? <OpStatus status="error" label="Format expression is invalid" /> : matches ? <OpStatus status="ok" label="Accepted by the format" /> : <OpStatus status="warning" label="Would be rejected by the format" />}</div>
+                  <div className="text-fg-muted">Link: {hd.url_template && !tplBad ? <code className="font-mono break-all text-fg">{hd.url_template.replace("{number}", sample.trim())}</code> : "none (engineers can still paste a URL per ticket)"}</div>
+                </div>
+              </div>
+              {edit && <div className="flex justify-end"><Button variant="primary" loading={act.busy} disabled={!!reErr || tplBad} onClick={() => put("helpdesk", { number_pattern: hd.number_pattern || DEFAULT_PATTERN, url_template: hd.url_template }, "Helpdesk settings saved")}>Save</Button></div>}
+            </div>
+          </Card>
+          <div className="space-y-3">
+            <Card>
+              <CardHeader title="Asset correlation" description="A rule links records automatically only when its confidence reaches this threshold; below it, the match is suggested to an engineer instead." />
+              <div className="p-3.5 space-y-3">
+                <Field label={`Auto-link confidence threshold: ${isNaN(t) ? "—" : t.toFixed(2)}`} hint="0.50 – 0.99. Higher is more cautious. Applies to matches made from now on; existing links are unchanged.">{(i) =>
+                  <input id={i} type="range" min={0.5} max={0.99} step={0.01} disabled={!edit} className="w-full accent-[hsl(var(--accent))]" value={thr} onChange={(e) => setThr(e.target.value)} />}</Field>
+                {edit && <div className="flex justify-end"><Button variant="primary" loading={act.busy} onClick={() => put("correlation", { auto_link_threshold: t }, "Correlation threshold saved")}>Save</Button></div>}
+              </div>
+            </Card>
+            <Card>
+              <CardHeader title="Daily review reminder" description={`If the daily review has not been signed off by this hour (${meta.data?.timezone ?? "operational timezone"}), the “Daily review not completed” notification event fires.`} />
+              <div className="p-3.5 space-y-3">
+                <Field label="Reminder hour (0–23)" error={!(Number.isInteger(h) && h >= 0 && h <= 23) ? "Enter a whole hour between 0 and 23" : undefined}>{(i) => <Input id={i} type="number" min={0} max={23} className="w-28" disabled={!edit} value={hour} onChange={(e) => setHour(e.target.value)} />}</Field>
+                {edit && <div className="flex justify-end"><Button variant="primary" loading={act.busy} disabled={!(Number.isInteger(h) && h >= 0 && h <= 23)} onClick={() => put("daily_review", { reminder_hour: h }, "Reminder hour saved")}>Save</Button></div>}
+              </div>
+            </Card>
+            <Card>
+              <CardHeader title="Deployment" />
+              <dl className="p-3.5 text-sm grid grid-cols-[160px_1fr] gap-y-1.5"><dt className="text-fg-muted">Application version</dt><dd>{meta.data?.version ?? "—"}</dd><dt className="text-fg-muted">Operational timezone</dt><dd>{meta.data?.timezone ?? "—"}</dd></dl>
+            </Card>
+          </div>
+        </div>
+      )}</QueryBody>
+    </>
+  );
+}

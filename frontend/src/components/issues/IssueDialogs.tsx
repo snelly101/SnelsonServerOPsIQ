@@ -1,0 +1,123 @@
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
+import { Button } from "@/components/ui/button";
+import { Dialog } from "@/components/ui/dialog";
+import { Field, Input, Select, Textarea } from "@/components/ui/input";
+import { ErrorNote } from "@/components/ui/misc";
+import { useToast } from "@/components/ui/toast";
+import { api } from "@/lib/api";
+import { useUsers } from "@/lib/queries";
+
+export type IssueDialogKind = "acknowledge" | "assign" | "ticket" | "accept_risk" | "note" | "resolve" | "suppress";
+
+const TITLES: Record<IssueDialogKind, string> = {
+  acknowledge: "Acknowledge", assign: "Assign", ticket: "Record helpdesk ticket", accept_risk: "Accept risk",
+  note: "Add note", resolve: "Administrative resolution", suppress: "Temporarily suppress",
+};
+const DESCRIPTIONS: Record<IssueDialogKind, string> = {
+  acknowledge: "Acknowledging records that an engineer has seen the issue. Its technical severity is unchanged.",
+  assign: "Assign responsibility for investigating.",
+  ticket: "Reference a ticket already logged in the helpdesk. This does not resolve the issue or change its severity.",
+  accept_risk: "The issue stays visible and keeps its severity. When the acceptance expires it returns to the investigation queue.",
+  note: "Notes are kept in the issue's activity history.",
+  resolve: "An explicit, audited disposition for cases collection cannot verify (e.g. a decommissioned device). If the fault is detected again the issue re-opens as recurring.",
+  suppress: "Hides the issue from the active queue until the chosen time. Health and severity are not changed.",
+};
+
+function localInputValue(d: Date) {
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+/** One dialog for every issue workflow action; works for a single issue or a bulk selection. */
+export function IssueActionDialog({ kind, ids, onClose, onDone }: { kind: IssueDialogKind | null; ids: string[]; onClose: () => void; onDone?: () => void }) {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const users = useUsers();
+  const [note, setNote] = useState("");
+  const [assignee, setAssignee] = useState("");
+  const [number, setNumber] = useState("");
+  const [url, setUrl] = useState("");
+  const [reason, setReason] = useState("");
+  const [owner, setOwner] = useState("");
+  const [until, setUntil] = useState("");
+  useEffect(() => {
+    if (kind) {
+      setNote(""); setAssignee(""); setNumber(""); setUrl(""); setReason(""); setOwner("");
+      setUntil(localInputValue(new Date(Date.now() + (kind === "suppress" ? 1 : 30) * 86400_000)));
+    }
+  }, [kind]);
+
+  const m = useMutation({
+    mutationFn: () => {
+      const body: Record<string, unknown> = { action: kind === "suppress" ? "workflow" : kind, note };
+      if (kind === "assign") body.assignee_id = assignee || null;
+      if (kind === "ticket") Object.assign(body, { ticket_number: number.trim(), ticket_url: url.trim() || null });
+      if (kind === "accept_risk") Object.assign(body, { reason, owner_id: owner || null, expires_at: new Date(until).toISOString(), ticket_number: number.trim() || null });
+      if (kind === "suppress") Object.assign(body, { workflow_state: "suppressed", suppress_until: new Date(until).toISOString() });
+      return ids.length === 1 ? api.post(`/issues/${ids[0]}/actions`, body) : api.post("/issues/bulk", { ...body, ids });
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["/issues"] });
+      ids.forEach((id) => qc.invalidateQueries({ queryKey: ["/issues", id] }));
+      qc.invalidateQueries({ queryKey: ["/dashboard/summary"] });
+      toast.success(`${TITLES[kind!]}: ${ids.length === 1 ? "issue updated" : `${ids.length} issues updated`}`);
+      onDone?.();
+      onClose();
+    },
+  });
+  useEffect(() => m.reset(), [kind]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  if (!kind) return null;
+  const futureOk = until && new Date(until).getTime() > Date.now();
+  const valid =
+    kind === "ticket" ? number.trim().length > 1 :
+    kind === "accept_risk" ? reason.trim().length > 0 && futureOk :
+    kind === "note" || kind === "resolve" ? note.trim().length > 0 :
+    kind === "suppress" ? futureOk : true;
+  const active = (users.data ?? []).filter((u) => u.is_active);
+
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()} title={`${TITLES[kind]}${ids.length > 1 ? ` (${ids.length} issues)` : ""}`} description={DESCRIPTIONS[kind]}
+      footer={<><Button onClick={onClose}>Cancel</Button><Button variant={kind === "resolve" ? "danger" : "primary"} disabled={!valid} loading={m.isPending} onClick={() => m.mutate()}>{TITLES[kind]}</Button></>}>
+      <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); if (valid) m.mutate(); }}>
+        {kind === "assign" && (
+          <Field label="Assign to">{(id) => (
+            <Select id={id} value={assignee} onChange={(e) => setAssignee(e.target.value)}>
+              <option value="">Unassigned</option>
+              {active.map((u) => <option key={u.id} value={u.id}>{u.display_name}</option>)}
+            </Select>
+          )}</Field>
+        )}
+        {(kind === "ticket" || kind === "accept_risk") && (
+          <Field label="Helpdesk ticket number" required={kind === "ticket"} hint={kind === "accept_risk" ? "Optional" : "Linking the same number to several issues groups them under one ticket."}>
+            {(id) => <Input id={id} value={number} onChange={(e) => setNumber(e.target.value)} maxLength={64} autoFocus={kind === "ticket"} />}
+          </Field>
+        )}
+        {kind === "ticket" && <Field label="Ticket URL" hint="Optional. Generated from the configured URL template when left empty.">{(id) => <Input id={id} type="url" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://" />}</Field>}
+        {kind === "accept_risk" && (
+          <>
+            <Field label="Reason" required>{(id) => <Textarea id={id} value={reason} onChange={(e) => setReason(e.target.value)} autoFocus />}</Field>
+            <Field label="Responsible engineer">{(id) => (
+              <Select id={id} value={owner} onChange={(e) => setOwner(e.target.value)}>
+                <option value="">Me</option>
+                {active.map((u) => <option key={u.id} value={u.id}>{u.display_name}</option>)}
+              </Select>
+            )}</Field>
+          </>
+        )}
+        {(kind === "accept_risk" || kind === "suppress") && (
+          <Field label={kind === "suppress" ? "Suppress until" : "Expiry"} required error={until && !futureOk ? "Must be in the future" : undefined}>
+            {(id) => <Input id={id} type="datetime-local" value={until} onChange={(e) => setUntil(e.target.value)} />}
+          </Field>
+        )}
+        {kind !== "accept_risk" && (
+          <Field label={kind === "resolve" ? "Justification" : kind === "ticket" ? "Notes" : "Note"} required={kind === "note" || kind === "resolve"}>
+            {(id) => <Textarea id={id} value={note} onChange={(e) => setNote(e.target.value)} autoFocus={kind === "note" || kind === "resolve" || kind === "acknowledge"} />}
+          </Field>
+        )}
+        <ErrorNote error={m.error} />
+      </form>
+    </Dialog>
+  );
+}

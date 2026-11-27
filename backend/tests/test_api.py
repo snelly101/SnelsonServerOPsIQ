@@ -83,6 +83,11 @@ def test_every_read_endpoint_responds(client, instance):
     for p in paths:
         r = client.get(p)
         assert r.status_code == 200, f"{p} -> {r.status_code} {r.text[:300]}"
+    r = client.get("/api/records?kind=volume&f.free_pct__lt=10")
+    assert r.status_code == 200 and r.json()["total"] == 1
+    assert client.get("/api/records?kind=volume&f.free_pct__gte=10").json()["total"] == 0
+    assert client.get("/api/records?f.os_name__gt=1").json()["total"] == 0  # non-numeric values never match, never 500
+    assert client.get("/api/records?q=SN000001").json()["total"] == 1  # identifier search
     assert client.get("/api/records?sort=password").status_code == 400
     assert client.get("/api/records?f.a';drop table x;--=1").status_code == 400
 
