@@ -122,7 +122,7 @@ class Matcher:
         row = s.get(SystemSetting, "correlation")
         self.threshold = float((row.value or {}).get("auto_link_threshold", DEFAULT_AUTO_LINK_THRESHOLD)) if row else DEFAULT_AUTO_LINK_THRESHOLD
         self._idx: dict[tuple, dict[str, set[uuid.UUID]]] = {}
-        self._raw: dict[tuple[str | None, str], list[tuple[str, uuid.UUID]]] = {}
+        self._idx_transforms: dict[tuple, list] = {}
         self._asset_types: dict[uuid.UUID, str] = {}
         self._asset_members: dict[uuid.UUID, set[tuple[uuid.UUID, str]]] = defaultdict(set)
         self._rejected: set[tuple[int, uuid.UUID]] = set()
@@ -145,32 +145,33 @@ class Matcher:
     def _index(self, target_type: str | None, anchor: str, transforms: list) -> dict[str, set[uuid.UUID]]:
         key = (target_type, anchor, repr(transforms))
         if key not in self._idx:
-            rk = (target_type, anchor)
-            if rk not in self._raw:
-                q = select(AssetIdentifier.value, AssetIdentifier.asset_id).where(AssetIdentifier.anchor == anchor)
-                if target_type:
-                    q = q.where(AssetIdentifier.integration_type == target_type)
-                self._raw[rk] = [(v, a) for v, a in self.s.execute(q)]
+            self.s.flush()  # the index is built from the database
+            q = select(AssetIdentifier.value, AssetIdentifier.asset_id).where(AssetIdentifier.anchor == anchor)
+            if target_type:
+                q = q.where(AssetIdentifier.integration_type == target_type)
             idx: dict[str, set[uuid.UUID]] = defaultdict(set)
-            for v, a in self._raw[rk]:
+            for v, a in self.s.execute(q):
                 tv = apply_transforms(v, transforms)
                 if tv is not None and a in self._asset_types:
                     idx[tv].add(a)
             self._idx[key] = idx
+            self._idx_transforms[key] = transforms
         return self._idx[key]
 
     def register(self, rec: SourceRecord, asset_id: uuid.UUID, asset_type: str) -> None:
-        """Make a freshly linked record visible to later matches in the same batch."""
+        """Make a freshly linked record visible to later matches in the same batch
+        (incremental update of the already-built indexes; O(identifiers), not O(assets))."""
         self._asset_types[asset_id] = asset_type
         self._asset_members[asset_id].add((rec.instance_id, rec.kind))
-        for (tt, anchor), raw in self._raw.items():
+        for key, idx in self._idx.items():
+            tt, anchor, _ = key
             if anchor in rec.identifiers and (tt is None or tt == rec.integration_type):
-                raw.append((rec.identifiers[anchor], asset_id))
-        for (tt, anchor, _t) in list(self._idx):
-            if anchor in rec.identifiers and (tt is None or tt == rec.integration_type):
-                del self._idx[(tt, anchor, _t)]
+                tv = apply_transforms(rec.identifiers[anchor], self._idx_transforms[key])
+                if tv is not None:
+                    idx[tv].add(asset_id)
 
-    def propose(self, rec: SourceRecord) -> Proposal:
+    def propose(self, rec: SourceRecord, ignore_asset: uuid.UUID | None = None) -> Proposal:
+        """``ignore_asset``: the record's own single-record asset when simulating it as unlinked."""
         self._load()
         ambiguous: Proposal | None = None
         for rule in self.rules:
@@ -218,6 +219,8 @@ class Matcher:
                 if compatible(rec.asset_type, self._asset_types.get(a))
                 and (rec.instance_id, rec.kind) not in self._asset_members[a]  # one record per instance+kind per asset
                 and (rec.id, a) not in self._rejected
+                and a != ignore_asset
+                and a in self._asset_types  # still an active asset in this batch
             }
             if not cand:
                 continue
@@ -237,6 +240,11 @@ class Matcher:
 
 
 # ----------------------------------------------------------------------------- applying
+def _expected_identifiers(rec: SourceRecord) -> dict[str, str]:
+    return {a: str(v)[:512] for a, v in (rec.identifiers or {}).items()
+            if a not in WEAK_ANCHORS and apply_transforms(v, []) is not None}
+
+
 def _set_identifiers(s: Session, rec: SourceRecord, asset_id: uuid.UUID) -> None:
     s.execute(delete(AssetIdentifier).where(AssetIdentifier.source_record_id == rec.id))
     for anchor, value in (rec.identifiers or {}).items():
@@ -259,43 +267,78 @@ def _new_asset(s: Session, rec: SourceRecord) -> Asset:
 
 
 def correlate_records(s: Session, records: list[SourceRecord], matcher: Matcher | None = None) -> dict[str, int]:
+    """Correlate a batch. Decisions are made record by record (order matters), but all writes
+    are deferred and issued in bulk so a first-time import of tens of thousands of records
+    stays fast."""
+    from sqlalchemy import insert
+
     matcher = matcher or Matcher(s)
     stats = {"linked": 0, "suggested": 0, "ambiguous": 0, "created": 0}
     touched: set[uuid.UUID] = set()
-    for rec in records:
-        if rec.asset_type is None or rec.match_excluded:
-            continue
-        if rec.asset_id is not None:
-            _set_identifiers(s, rec, rec.asset_id)  # identifiers may have changed (rename, re-enrol)
-            touched.add(rec.asset_id)
-            continue
-        p = matcher.propose(rec)
-        if p.outcome == "link":
-            _attach(s, rec, p.asset_id)
-            s.add(AssetMatchingDecision(source_record_id=rec.id, asset_id=p.asset_id, decision="auto_linked",
-                                        rule_id=p.rule.id, rule_version=p.rule.version, confidence=p.confidence,
-                                        reason=p.reason))
-            matcher.register(rec, p.asset_id, matcher._asset_types[p.asset_id])
-            touched.add(p.asset_id)
-            stats["linked"] += 1
-            continue
-        asset = _new_asset(s, rec)
-        _attach(s, rec, asset.id)
-        s.add(AssetMatchingDecision(source_record_id=rec.id, asset_id=asset.id, decision="created",
-                                    reason={"note": "no confident match; new canonical asset"}))
-        matcher.register(rec, asset.id, asset.asset_type)
-        touched.add(asset.id)
-        stats["created"] += 1
-        if p.outcome in ("suggest", "ambiguous"):
-            s.add(AssetMatchingDecision(
-                source_record_id=rec.id, asset_id=p.asset_id, previous_asset_id=asset.id,
-                decision="suggested" if p.outcome == "suggest" else "ambiguous", status="pending",
-                rule_id=p.rule.id if p.rule else None, rule_version=p.rule.version if p.rule else None,
-                confidence=p.confidence, reason={**p.reason, "candidates": p.candidates}))
-            stats["suggested" if p.outcome == "suggest" else "ambiguous"] += 1
+    new_assets: list[dict] = []
+    assign: list[tuple[SourceRecord, uuid.UUID]] = []
+    decisions: list[dict] = []
+    now = utcnow()
+    stored: dict[int, dict[str, str]] = defaultdict(dict)
+    linked_ids = [r.id for r in records if r.asset_id is not None and r.asset_type is not None]
+    for i in range(0, len(linked_ids), 5000):
+        for rid, anchor, value in s.execute(select(AssetIdentifier.source_record_id, AssetIdentifier.anchor, AssetIdentifier.value)
+                                            .where(AssetIdentifier.source_record_id.in_(linked_ids[i:i + 5000]))):
+            stored[rid][anchor] = value
+
+    def decision(**kw: Any) -> None:
+        decisions.append({"status": "active", "actor": "system", "rule_id": None, "rule_version": None,
+                          "confidence": None, "previous_asset_id": None, "reason": {}, "created_at": now, **kw})
+
+    with s.no_autoflush:
+        for rec in records:
+            if rec.asset_type is None or rec.match_excluded:
+                continue
+            if rec.asset_id is not None:
+                if _expected_identifiers(rec) != stored.get(rec.id, {}):
+                    _set_identifiers(s, rec, rec.asset_id)  # identifiers changed (rename, re-enrol)
+                touched.add(rec.asset_id)
+                continue
+            p = matcher.propose(rec)
+            if p.outcome == "link":
+                assign.append((rec, p.asset_id))
+                decision(source_record_id=rec.id, asset_id=p.asset_id, decision="auto_linked", rule_id=p.rule.id,
+                         rule_version=p.rule.version, confidence=p.confidence, reason=p.reason)
+                matcher.register(rec, p.asset_id, matcher._asset_types[p.asset_id])
+                touched.add(p.asset_id)
+                stats["linked"] += 1
+                continue
+            aid = uuid.uuid4()
+            new_assets.append({"id": aid, "asset_type": rec.asset_type or "other", "display_name": rec.name or rec.source_id,
+                               "status": "active", "created_at": now, "updated_at": now})
+            assign.append((rec, aid))
+            decision(source_record_id=rec.id, asset_id=aid, decision="created",
+                     reason={"note": "no confident match; new canonical asset"})
+            matcher.register(rec, aid, rec.asset_type or "other")
+            touched.add(aid)
+            stats["created"] += 1
+            if p.outcome in ("suggest", "ambiguous"):
+                decision(source_record_id=rec.id, asset_id=p.asset_id, previous_asset_id=aid,
+                         decision="suggested" if p.outcome == "suggest" else "ambiguous", status="pending",
+                         rule_id=p.rule.id if p.rule else None, rule_version=p.rule.version if p.rule else None,
+                         confidence=p.confidence, reason={**p.reason, "candidates": p.candidates})
+                stats["suggested" if p.outcome == "suggest" else "ambiguous"] += 1
     s.flush()
-    for aid in touched:
-        refresh_asset(s, aid)
+    for i in range(0, len(new_assets), 2000):
+        s.execute(insert(Asset), new_assets[i:i + 2000])
+    idents: list[dict] = []
+    for rec, aid in assign:
+        rec.asset_id = aid
+        idents += [{"asset_id": aid, "source_record_id": rec.id, "integration_type": rec.integration_type,
+                    "anchor": anchor, "value": str(value)[:512]}
+                   for anchor, value in (rec.identifiers or {}).items()
+                   if anchor not in WEAK_ANCHORS and apply_transforms(value, []) is not None]
+    s.flush()
+    for i in range(0, len(idents), 5000):
+        s.execute(insert(AssetIdentifier), idents[i:i + 5000])
+    for i in range(0, len(decisions), 5000):
+        s.execute(insert(AssetMatchingDecision), decisions[i:i + 5000])
+    refresh_assets(s, list(touched))
     return stats
 
 
@@ -329,8 +372,7 @@ def dry_run(s: Session, rules: list[AssetMatchingRule], limit_examples: int = 50
         # evaluate as if this record were unlinked
         if cur is not None:
             matcher._asset_members[cur].discard((rec.instance_id, rec.kind))
-        own = [(k, v) for k, v in matcher._raw.items()]  # noqa: F841 (indexes built lazily below)
-        p = matcher.propose(rec)
+        p = matcher.propose(rec, ignore_asset=cur if cur is not None and members[cur] == 1 else None)
         if cur is not None:
             matcher._asset_members[cur].add((rec.instance_id, rec.kind))
         target = p.asset_id
@@ -377,8 +419,10 @@ def apply_rules(s: Session, actor: audit.Actor) -> dict[str, int]:
     for rec in singles:
         own = rec.asset_id
         matcher._load()
+        if len(matcher._asset_members[own]) > 1:
+            continue  # gained a member earlier in this batch - no longer a single-source asset
         matcher._asset_members[own].discard((rec.instance_id, rec.kind))
-        p = matcher.propose(rec)
+        p = matcher.propose(rec, ignore_asset=own)
         matcher._asset_members[own].add((rec.instance_id, rec.kind))
         if p.outcome == "new" or p.asset_id == own:
             continue
@@ -388,6 +432,8 @@ def apply_rules(s: Session, actor: audit.Actor) -> dict[str, int]:
             for d in pending:
                 d.status = "reverted"
             _move_record(s, rec, p.asset_id, "auto_linked", "system", p)
+            matcher._asset_types.pop(own, None)  # emptied and retired
+            matcher._asset_members.pop(own, None)
             matcher.register(rec, p.asset_id, matcher._asset_types[p.asset_id])
             stats["linked"] += 1
         elif not pending:
@@ -617,14 +663,36 @@ def _source_value(rec: SourceRecord, canonical: str) -> Any:
     return None
 
 
-def refresh_asset(s: Session, asset_id: uuid.UUID) -> None:
-    asset = s.get(Asset, asset_id)
-    if asset is None:
+def refresh_asset(s: Session, asset_id: uuid.UUID, prec: dict | None = None) -> None:
+    refresh_assets(s, [asset_id], prec)
+
+
+def refresh_assets(s: Session, asset_ids: list[uuid.UUID], prec: dict | None = None) -> None:
+    """Recompute resolved attributes, type, display name and confidence (bulk: 3 queries per 1000 assets)."""
+    if not asset_ids:
         return
-    recs = s.execute(select(SourceRecord).where(SourceRecord.asset_id == asset_id)).scalars().all()
-    if not recs:
-        return
-    prec = {p.attribute: p.sources for p in s.execute(select(AttributePrecedence)).scalars()}
+    s.flush()
+    if prec is None:
+        prec = {p.attribute: p.sources for p in s.execute(select(AttributePrecedence)).scalars()}
+    now = utcnow()
+    for i in range(0, len(asset_ids), 1000):
+        chunk = asset_ids[i:i + 1000]
+        assets = {a.id: a for a in s.execute(select(Asset).where(Asset.id.in_(chunk))).scalars()}
+        by_asset: dict[uuid.UUID, list[SourceRecord]] = defaultdict(list)
+        for r in s.execute(select(SourceRecord).where(SourceRecord.asset_id.in_(chunk))).scalars():
+            by_asset[r.asset_id].append(r)
+        confs = dict(s.execute(select(AssetMatchingDecision.asset_id, func.min(AssetMatchingDecision.confidence)).where(
+            AssetMatchingDecision.asset_id.in_(chunk), AssetMatchingDecision.status == "active",
+            AssetMatchingDecision.confidence.is_not(None),
+            AssetMatchingDecision.decision.in_(("auto_linked", "confirmed", "manual_link", "manual_merge")))
+            .group_by(AssetMatchingDecision.asset_id)).all())
+        for aid, asset in assets.items():
+            recs = by_asset.get(aid)
+            if recs:
+                _resolve_asset(asset, recs, prec, confs.get(aid), now)
+
+
+def _resolve_asset(asset: Asset, recs: list[SourceRecord], prec: dict, confidence: float | None, now) -> None:
     attrs: dict[str, Any] = {}
     sources: dict[str, Any] = {}
     for canonical in CANONICAL_ATTRS:
@@ -636,7 +704,7 @@ def refresh_asset(s: Session, asset_id: uuid.UUID) -> None:
 
         conflicts = []
         chosen = None
-        for r in sorted(recs, key=rank):
+        for r in (sorted(recs, key=rank) if len(recs) > 1 else recs):
             v = _source_value(r, canonical)
             if v is None:
                 continue
@@ -650,19 +718,16 @@ def refresh_asset(s: Session, asset_id: uuid.UUID) -> None:
             sources[canonical] = {"type": r.integration_type, "instance_id": str(r.instance_id), "record_id": r.id,
                                   "at": r.last_seen_at.isoformat() if r.last_seen_at else None,
                                   "conflicts": conflicts[:5]}
-    asset.attributes, asset.attribute_sources = attrs, sources
     live = [r for r in recs if r.missing_since is None] or recs
     types = [r.asset_type for r in live if r.asset_type]
     if types:
         # specific device classes win over generic ones (a VM seen by an RMM as "server" is still a VM)
         asset.asset_type = min(types, key=lambda t: TYPE_RANK.index(t) if t in TYPE_RANK else 99)
-    name = attrs.get("hostname") or live[0].name or asset.display_name
-    asset.display_name = str(name)[:512]
-    confs = [c for c in s.execute(select(AssetMatchingDecision.confidence).where(
-        AssetMatchingDecision.asset_id == asset_id, AssetMatchingDecision.status == "active",
-        AssetMatchingDecision.decision.in_(("auto_linked", "confirmed", "manual_link", "manual_merge")))).scalars() if c]
-    asset.match_confidence = min(confs) if confs else None
-    asset.updated_at = utcnow()
+    name = str(attrs.get("hostname") or live[0].name or asset.display_name)[:512]
+    if (asset.attributes, asset.attribute_sources, asset.display_name, asset.match_confidence) != (attrs, sources, name, confidence):
+        asset.attributes, asset.attribute_sources = attrs, sources
+        asset.display_name, asset.match_confidence = name, confidence
+        asset.updated_at = now
 
 
 DEFAULT_RULES: list[dict] = [

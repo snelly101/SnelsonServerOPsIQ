@@ -172,7 +172,8 @@ def validate_teams_url(url: str) -> None:
 
 
 def _lines(body: dict) -> list[tuple[str, str]]:
-    return [(k.replace("_", " ").title(), str(v)) for k, v in body.items() if k not in ("items", "url") and v is not None]
+    return [(k.replace("_", " ").title(), str(v)) for k, v in body.items()
+            if k not in ("items", "url", "snapshot_id") and v is not None]
 
 
 def send_email(recipients: list[str], subject: str, body: dict, attachments: list[tuple[str, bytes, str]] | None = None) -> None:
@@ -234,7 +235,18 @@ def send_teams(url: str, subject: str, body: dict, transport: httpx.BaseTranspor
 
 def _send(ch: NotificationChannel, subject: str, body: dict) -> None:
     if ch.type == "email":
-        send_email(list(ch.config.get("recipients", [])), subject, body)
+        attachments = None
+        if body.get("snapshot_id"):  # daily report: attach the PDF rendered from the frozen snapshot
+            import uuid as _uuid
+
+            from app.core.db import session_scope
+            from app.engines import reporting
+            from app.models import DailySnapshot
+            with session_scope() as s:
+                snap = s.get(DailySnapshot, _uuid.UUID(body["snapshot_id"]))
+                if snap is not None:
+                    attachments = [(f"opsiq-daily-report-{snap.operational_date}.pdf", reporting.snapshot_pdf(snap), "application/pdf")]
+        send_email(list(ch.config.get("recipients", [])), subject, body, attachments)
     elif ch.type == "teams":
         send_teams(decrypt_secrets(ch.secret_encrypted).get("url", ""), subject, body)
     else:

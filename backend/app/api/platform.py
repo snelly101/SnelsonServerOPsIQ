@@ -178,11 +178,20 @@ def app_health(user: User = Depends(read), db: Session = Depends(get_db)):
     try:
         r = security.rds()
         r.ping()
-        workers = [k.split(":")[-1] for k in r.scan_iter("opsiq:hb:worker:*")]
         comp["redis"] = {"status": "ok", "used_memory_bytes": r.info("memory").get("used_memory")}
-        comp["scheduler"] = {"status": "ok" if r.exists("opsiq:hb:scheduler") else "error",
-                             "detail": "heartbeat within the last 3 minutes" if r.exists("opsiq:hb:scheduler") else "no scheduler heartbeat"}
-        comp["workers"] = {"status": "ok" if workers else "error", "active": sorted(workers)}
+        sched_ok = bool(r.exists("opsiq:hb:scheduler"))
+        comp["scheduler"] = {"status": "ok" if sched_ok else "error",
+                             "detail": "tick within the last 3 minutes" if sched_ok else "no scheduler tick in the last 3 minutes"}
+        # live broadcast ping: which workers are up and which queues they consume
+        from app.worker.celery_app import celery
+        try:
+            queues = celery.control.inspect(timeout=1.5).active_queues() or {}
+        except Exception:  # noqa: BLE001
+            queues = {}
+        collectors = sorted(w for w, qs in queues.items() if any(q.get("name") == "collect" for q in qs))
+        comp["workers"] = {"status": "ok" if collectors else "error", "collection_workers": collectors,
+                           "all_workers": sorted(queues),
+                           "detail": "" if collectors else "no collection worker answered - data collection is not running"}
         comp["queues"] = {"status": "ok", "depth": {q: r.llen(q) for q in ("collect", "system")}}
         if comp["queues"]["depth"]["collect"] > 500:
             comp["queues"]["status"] = "warning"
@@ -242,8 +251,6 @@ SETTING_KEYS = {
     "helpdesk": "Helpdesk ticket number format and URL template",
     "correlation": "Asset correlation thresholds",
     "daily_review": "Daily review reminder",
-    "m365": "Operationally relevant Microsoft 365 services",
-    "branding": "Organisation display name",
 }
 
 

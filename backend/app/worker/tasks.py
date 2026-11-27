@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import socket
 import uuid
 
 import redis
@@ -24,7 +23,6 @@ def collect(self, instance_id: str, category: str, force_full: bool = False, tri
     from app.engines.collection import run_collection
 
     try:
-        _redis().setex(f"opsiq:hb:worker:{socket.gethostname()}", 180, "1")
         outcome = run_collection(uuid.UUID(instance_id), category, trigger=trigger, force_full=force_full)
     except Exception as e:  # noqa: BLE001 - engine bug: record it; other integrations keep running
         log.exception("collect_task_crashed", instance_id=instance_id, category=category)
@@ -44,7 +42,6 @@ def tick() -> dict:
 
     r = _redis()
     r.setex("opsiq:hb:scheduler", 180, "1")
-    r.setex(f"opsiq:hb:worker:{socket.gethostname()}", 180, "1")
     return run_tick()
 
 

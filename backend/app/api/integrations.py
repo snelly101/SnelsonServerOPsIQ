@@ -279,7 +279,7 @@ def list_runs(page: Page = Depends(), instance_id: uuid.UUID | None = None, cate
 
 
 @router.get("/runs/{rid}", tags=["collection"])
-def get_run(rid: uuid.UUID, user: User = Depends(read), db: Session = Depends(get_db)):
+def get_run(rid: uuid.UUID, user: User = Depends(require("evidence.read")), db: Session = Depends(get_db)):
     r = get_or_404(db, CollectionRun, rid, "run")
     inst = db.get(IntegrationInstance, r.instance_id)
     errs = db.execute(select(CollectionError).where(CollectionError.run_id == rid).order_by(CollectionError.id).limit(600)).scalars().all()

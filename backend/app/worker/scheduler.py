@@ -113,6 +113,15 @@ def _review_reminder(s, now: datetime) -> None:
     if local.hour < hour:
         return
     day = reporting.operational_date(now)
+    from sqlalchemy import func
+
+    from app.models import Issue, IssueTicket
+    unticketed = s.execute(select(func.count()).select_from(Issue).where(
+        Issue.technical_state == "open", Issue.id.not_in(select(IssueTicket.issue_id)))).scalar_one()
+    if unticketed:
+        notifications.emit(s, "issues_without_ticket", f"{unticketed} open issue(s) have no helpdesk ticket reference",
+                           {"count": unticketed, "url": get_settings().public_url + "/issues?has_ticket=false"},
+                           dedupe_key=f"issues_without_ticket:{day}", severity="warning", now=now)
     rev = s.execute(select(DailyReview).where(DailyReview.operational_date == day)).scalar_one_or_none()
     if rev is None or not rev.state.startswith("completed"):
         notifications.emit(s, "daily_review_incomplete", f"Daily review for {day} has not been completed",

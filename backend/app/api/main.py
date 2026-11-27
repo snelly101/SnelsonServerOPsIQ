@@ -29,7 +29,10 @@ async def lifespan(app: FastAPI):
 def create_app() -> FastAPI:
     cfg = get_settings()
     app = FastAPI(title=APP_NAME, version=APP_VERSION, description="IT Operations & Infrastructure Assurance API",
-                  docs_url="/api/docs", openapi_url="/api/openapi.json", redoc_url=None, lifespan=lifespan)
+                  # Swagger UI loads its assets from a CDN, which the production CSP forbids; the schema is
+                  # shipped as docs/openapi.json and served at /api/openapi.json.
+                  docs_url=None if cfg.is_production else "/api/docs", openapi_url="/api/openapi.json", redoc_url=None,
+                  lifespan=lifespan)
 
     @app.middleware("http")
     async def envelope(request: Request, call_next):
@@ -41,15 +44,17 @@ def create_app() -> FastAPI:
         try:
             if path.startswith("/api/") and cfg.api_rate_limit_per_minute:
                 ident = request.cookies.get(cookie_name()) or ip
-                key = f"opsiq:rl:{hashlib.sha256(ident.encode()).hexdigest()[:24]}:{int(time.time() // 60)}"
+                is_auth = path.startswith("/api/auth/") and path != "/api/auth/me"
+                bucket = "auth" if is_auth else "api"  # sign-in endpoints have their own, stricter budget
+                key = f"opsiq:rl:{bucket}:{hashlib.sha256((ip if is_auth else ident).encode()).hexdigest()[:24]}:{int(time.time() // 60)}"
                 try:
                     n = rds().incr(key)
                     if n == 1:
                         rds().expire(key, 90)
-                except Exception:  # noqa: BLE001 - never fail open silently: log, but stay available
+                except Exception:  # noqa: BLE001 - deliberate: stay available if Redis is down (nginx still rate limits)
                     log.warning("rate_limit_backend_unavailable")
                     n = 0
-                limit = 30 if path.startswith("/api/auth/") else cfg.api_rate_limit_per_minute
+                limit = 30 if is_auth else cfg.api_rate_limit_per_minute
                 if n > limit:
                     return JSONResponse({"detail": "Too many requests"}, status_code=429, headers={"Retry-After": "30"})
             response = await call_next(request)

@@ -1,0 +1,157 @@
+# SnelsonServer OpsIQ - production deployment (single Ubuntu host).
+#   cd deploy && cp .env.example .env && ./scripts/init-secrets.sh && docker compose up -d
+name: opsiq
+
+x-backend: &backend
+  image: opsiq-backend:${OPSIQ_VERSION:-0.1.0}
+  build: { context: ../backend }
+  restart: unless-stopped
+  env_file: .env
+  environment: &backend-env
+    OPSIQ_ENVIRONMENT: production
+    OPSIQ_DATABASE_URL_FILE: /run/secrets/database_url
+    OPSIQ_REDIS_URL_FILE: /run/secrets/redis_url
+    OPSIQ_SESSION_SECRET_FILE: /run/secrets/session_secret
+    OPSIQ_CREDENTIAL_KEYS_FILE: /run/secrets/credential_keys
+    OPSIQ_ENTRA_CLIENT_SECRET_FILE: /run/secrets/entra_client_secret
+    OPSIQ_SMTP_PASSWORD_FILE: /run/secrets/smtp_password
+    OPSIQ_CA_BUNDLE: /etc/opsiq/ca/ca-bundle.pem
+    OPSIQ_BACKUP_STATUS_FILE: /var/lib/opsiq/backup/last-success
+  secrets: [database_url, redis_url, session_secret, credential_keys, entra_client_secret, smtp_password]
+  volumes:
+    - ./certs/ca-bundle.pem:/etc/opsiq/ca/ca-bundle.pem:ro
+    - backup-status:/var/lib/opsiq/backup:ro
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  user: "10001:10001"
+
+services:
+  postgres:
+    image: postgres:16.6-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: opsiq
+      POSTGRES_USER: opsiq
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+    secrets: [postgres_password]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    networks: [data]
+    shm_size: 512mb
+    command: ["postgres", "-c", "max_connections=200", "-c", "shared_buffers=1GB", "-c", "effective_cache_size=3GB",
+              "-c", "work_mem=16MB", "-c", "maintenance_work_mem=256MB", "-c", "log_min_duration_statement=2000"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U opsiq -d opsiq"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    security_opt: ["no-new-privileges:true"]
+
+  redis:
+    image: redis:7.4-bookworm
+    restart: unless-stopped
+    command: ["sh", "-c", "exec redis-server --requirepass \"$$(cat /run/secrets/redis_password)\" --appendonly yes --maxmemory 512mb --maxmemory-policy noeviction"]
+    secrets: [redis_password]
+    volumes: [redisdata:/data]
+    networks: [data]
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$(cat /run/secrets/redis_password)\" --no-auth-warning ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    cap_drop: [ALL]
+    cap_add: [SETGID, SETUID]
+    security_opt: ["no-new-privileges:true"]
+
+  migrate:
+    <<: *backend
+    restart: "no"
+    command: ["sh", "-c", "python -m app.cli check-config && alembic upgrade head && python -m app.cli seed"]
+    depends_on: { postgres: { condition: service_healthy } }
+    networks: [data]
+
+  api:
+    <<: *backend
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+    networks: [data, edge, egress]   # egress: Entra ID token endpoint / JWKS during sign-in
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/readyz', timeout=4).status == 200 else 1)"]
+      interval: 15s
+      timeout: 6s
+      retries: 5
+      start_period: 20s
+
+  worker:
+    <<: *backend
+    command: ["celery", "-A", "app.worker.celery_app", "worker", "-Q", "collect", "--concurrency", "${OPSIQ_WORKER_CONCURRENCY:-8}", "--loglevel", "INFO", "--without-gossip", "--without-mingle"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+    networks: [data, egress]         # the only services that talk to infrastructure / vendor APIs
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A app.worker.celery_app inspect ping -d celery@$$HOSTNAME --timeout 8 | grep -q pong"]
+      interval: 60s
+      timeout: 15s
+      retries: 3
+      start_period: 30s
+
+  scheduler:
+    <<: *backend
+    # exactly one instance: embedded beat + the housekeeping queue
+    command: ["celery", "-A", "app.worker.celery_app", "worker", "-B", "-Q", "system", "--concurrency", "1", "--loglevel", "INFO",
+              "--schedule", "/tmp/celerybeat-schedule", "--without-gossip", "--without-mingle"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+    networks: [data, egress]         # egress for e-mail / Teams notification delivery
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A app.worker.celery_app inspect ping -d celery@$$HOSTNAME --timeout 8 | grep -q pong"]
+      interval: 60s
+      timeout: 15s
+      retries: 3
+      start_period: 30s
+
+  web:
+    image: opsiq-web:${OPSIQ_VERSION:-0.1.0}
+    build: { context: ../frontend }
+    restart: unless-stopped
+    depends_on: { api: { condition: service_healthy } }
+    ports: ["443:8443", "80:8080"]
+    volumes:
+      - ./nginx/opsiq.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./nginx/proxy.inc:/etc/nginx/conf.d/proxy.inc:ro
+      - ./certs/server.crt:/etc/nginx/tls/server.crt:ro
+      - ./certs/server.key:/etc/nginx/tls/server.key:ro
+    networks: [edge]
+    read_only: true
+    tmpfs: [/tmp, /var/cache/nginx]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+networks:
+  data: { internal: true }   # database + redis: no route off the host
+  edge: {}                   # nginx <-> api; nginx is the only service with published ports
+  egress: {}                 # outbound to infrastructure and vendor APIs
+
+volumes:
+  pgdata:
+  redisdata:
+  backup-status:
+
+secrets:
+  postgres_password: { file: ./secrets/postgres_password }
+  redis_password: { file: ./secrets/redis_password }
+  database_url: { file: ./secrets/database_url }
+  redis_url: { file: ./secrets/redis_url }
+  session_secret: { file: ./secrets/session_secret }
+  credential_keys: { file: ./secrets/credential_keys }
+  entra_client_secret: { file: ./secrets/entra_client_secret }
+  smtp_password: { file: ./secrets/smtp_password }

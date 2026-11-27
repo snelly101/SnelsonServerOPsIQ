@@ -195,6 +195,12 @@ def freshness_sweep(s: Session, now: datetime | None = None) -> int:
                 exceptions=[{"code": "stale", "message": f"last usable collection was {age} minutes ago "
                              f"(threshold {inst.stale_after_minutes}){'' if inst.enabled else '; integration is disabled'}"}],
                 evidence={"previous_status": latest.status, "previous_result_id": latest.id}))
+            if inst.enabled:
+                from app.engines import notifications
+                notifications.emit(s, "data_stale", f"Stale data: {inst.name} / {sched.category}",
+                                   {"instance": inst.name, "category": sched.category, "minutes_since_last_collection": age},
+                                   dedupe_key=f"data_stale:{inst.id}:{sched.category}", severity="warning",
+                                   integration_type=inst.type_key, now=now)
             n += 1
     return n
 

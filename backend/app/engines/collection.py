@@ -196,8 +196,23 @@ def run_collection(
         lock_conn.close()
 
 
+_partitions_checked: dict[str, object] = {}
+
+
+def _ensure_partitions_daily() -> None:
+    """Safety net: history partitions normally come from the scheduler, but a collection must
+    never fail because the scheduler was down across a month boundary."""
+    today = utcnow().date()
+    if _partitions_checked.get("day") != today:
+        from app.engines import retention
+        with session_scope() as s:
+            retention.ensure_partitions(s)
+        _partitions_checked["day"] = today
+
+
 def _run_locked(instance_id, category, trigger, force_full, transport, postprocess) -> RunOutcome:
     now = utcnow()
+    _ensure_partitions_daily()
     with session_scope() as s:
         inst = s.get(IntegrationInstance, instance_id)
         if inst is None or inst.deleted_at is not None:
@@ -401,6 +416,7 @@ def _persist(s: Session, run_id, instance_id, type_key: str, spec: CategorySpec,
     }
     new = changed = 0
     unchanged_ids: list[int] = []
+    updates: list[dict] = []
     changes: list[dict] = []
     seen_keys: set[tuple[str, str]] = set()
     for r in valid:
@@ -434,10 +450,10 @@ def _persist(s: Session, run_id, instance_id, type_key: str, spec: CategorySpec,
                 d["_identifiers"] = idd
             if old_name != r.name:
                 d["_name"] = {"old": old_name, "new": r.name}
-            s.execute(update(SourceRecord).where(SourceRecord.id == rid).values(
-                name=r.name, asset_type=r.asset_type, identifiers=r.identifiers, attributes=r.attributes,
-                content_hash=h, source_url=r.source_url, source_updated_at=r.source_updated_at,
-                last_seen_at=now, last_changed_at=now, last_seen_run_id=run_id, missing_since=None))
+            updates.append({"id": rid, "name": r.name, "asset_type": r.asset_type, "identifiers": r.identifiers,
+                            "attributes": r.attributes, "content_hash": h, "source_url": r.source_url,
+                            "source_updated_at": r.source_updated_at, "last_seen_at": now, "last_changed_at": now,
+                            "last_seen_run_id": run_id, "missing_since": None})
             changes.append({"source_record_id": rid, "instance_id": instance_id, "run_id": run_id,
                             "changed_at": now, "change_type": "updated", "diff": d})
             changed += 1
@@ -446,6 +462,8 @@ def _persist(s: Session, run_id, instance_id, type_key: str, spec: CategorySpec,
         if missing_since is not None:
             changes.append({"source_record_id": rid, "instance_id": instance_id, "run_id": run_id,
                             "changed_at": now, "change_type": "returned", "diff": {}})
+    for i in range(0, len(updates), 2000):  # bulk UPDATE by primary key (executemany)
+        s.execute(update(SourceRecord), updates[i:i + 2000])
     for i in range(0, len(unchanged_ids), 5000):
         s.execute(update(SourceRecord).where(SourceRecord.id.in_(unchanged_ids[i:i + 5000])).values(
             last_seen_at=now, last_seen_run_id=run_id, missing_since=None))

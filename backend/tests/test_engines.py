@@ -1,0 +1,412 @@
+"""Engine unit/integration tests: HTTP guard, crypto, DST scheduling, notifications,
+retention, audit integrity, correlation rules, scheduler."""
+from __future__ import annotations
+
+import asyncio
+from datetime import UTC, datetime, timedelta
+
+import httpx
+import pytest
+from sqlalchemy import func, select, text
+
+from app.core import audit
+from app.core.db import session_scope, utcnow
+from app.engines import correlation, notifications, reporting, retention
+from app.integrations.base import (
+    AuthenticationFailed,
+    CategoryResult,
+    DestinationNotAllowed,
+    PermissionDenied,
+    RateLimited,
+)
+from app.integrations.http import GuardedClient, check_destination
+from app.models import (
+    AssetMatchingDecision,
+    AssetMatchingRule,
+    AuditLog,
+    CheckResult,
+    CollectionRun,
+    NotificationChannel,
+    NotificationDelivery,
+    NotificationRule,
+    ReportSchedule,
+    SourceRecord,
+)
+from tests.helpers import FakeConnector, collect, device
+
+
+# ----------------------------------------------------------------------------- outbound HTTP guard
+def _client(handler, **kw):
+    return GuardedClient({"api.corp.example"}, transport=httpx.MockTransport(handler), skip_dns_check=True, **kw)
+
+
+def test_http_guard_blocks_unlisted_hosts_plain_http_and_writes():
+    c = _client(lambda r: httpx.Response(200, json={}), readonly_post_paths=(r"^/oauth/token$",))
+
+    async def go():
+        with pytest.raises(DestinationNotAllowed):
+            await c.get("https://evil.example/x")
+        with pytest.raises(DestinationNotAllowed):
+            await c.get("http://api.corp.example/x")
+        with pytest.raises(DestinationNotAllowed, match="read-only"):
+            await c.post_query("https://api.corp.example/api/v1/jobs/1/start")
+        assert (await c.post_query("https://api.corp.example/oauth/token")).status_code == 200
+        assert not hasattr(c, "put") and not hasattr(c, "delete") and not hasattr(c, "patch")
+    asyncio.run(go())
+
+
+def test_ssrf_resolution_checks():
+    for host in ("localhost", "169.254.169.254"):
+        with pytest.raises(DestinationNotAllowed):
+            check_destination(host, {host})
+
+
+def test_http_retries_rate_limit_then_succeeds(monkeypatch):
+    calls = {"n": 0}
+
+    def handler(req):
+        calls["n"] += 1
+        return httpx.Response(429, headers={"Retry-After": "0"}) if calls["n"] < 3 else httpx.Response(200, json={"ok": 1})
+    c = _client(handler)
+    assert asyncio.run(c.get_json("https://api.corp.example/x")) == {"ok": 1}
+    assert c.request_count == 3 and c.retry_count == 2 and c.statuses == {"429": 2, "200": 1}
+
+    async def nosleep(_):
+        return None
+    monkeypatch.setattr(asyncio, "sleep", nosleep)
+    c2 = _client(lambda r: httpx.Response(429), max_retries=2)
+    with pytest.raises(RateLimited):
+        asyncio.run(c2.get("https://api.corp.example/x"))
+    assert c2.request_count == 3  # bounded
+
+
+def test_http_auth_errors_are_not_retried():
+    for code, exc in ((401, AuthenticationFailed), (403, PermissionDenied)):
+        c = _client(lambda r, code=code: httpx.Response(code))
+        with pytest.raises(exc):
+            asyncio.run(c.get("https://api.corp.example/x"))
+        assert c.request_count == 1
+
+
+def test_crypto_roundtrip_and_key_rotation(monkeypatch):
+    from app.core import crypto
+    from app.core.config import get_settings
+    blob = crypto.encrypt_secrets({"password": "p@ss"})
+    assert b"p@ss" not in blob and crypto.decrypt_secrets(blob) == {"password": "p@ss"}
+    old = get_settings().credential_keys
+    new = crypto.generate_key()
+    monkeypatch.setattr(get_settings(), "credential_keys", f"{new},{old}")
+    assert crypto.decrypt_secrets(blob) == {"password": "p@ss"}  # old ciphertext still readable
+    rotated = crypto.reencrypt(blob)
+    monkeypatch.setattr(get_settings(), "credential_keys", new)
+    assert crypto.decrypt_secrets(rotated) == {"password": "p@ss"}
+    with pytest.raises(crypto.CredentialError):
+        crypto.decrypt_secrets(blob)
+
+
+# ----------------------------------------------------------------------------- daylight saving time
+def test_report_schedule_is_0900_local_across_dst():
+    f = reporting.next_fire
+    # winter (GMT): 09:00 London == 09:00 UTC
+    assert f("0 9 * * *", "Europe/London", datetime(2026, 1, 15, 12, tzinfo=UTC)) == datetime(2026, 1, 16, 9, tzinfo=UTC)
+    # clocks go forward 29 March 2026: 09:00 BST == 08:00 UTC
+    assert f("0 9 * * *", "Europe/London", datetime(2026, 3, 28, 9, 0, 1, tzinfo=UTC)) == datetime(2026, 3, 29, 8, tzinfo=UTC)
+    assert f("0 9 * * *", "Europe/London", datetime(2026, 3, 29, 8, 0, 1, tzinfo=UTC)) == datetime(2026, 3, 30, 8, tzinfo=UTC)
+    # clocks go back 25 October 2026: 09:00 GMT == 09:00 UTC, exactly one report that day
+    assert f("0 9 * * *", "Europe/London", datetime(2026, 10, 24, 8, 0, 1, tzinfo=UTC)) == datetime(2026, 10, 25, 9, tzinfo=UTC)
+    assert f("0 9 * * *", "Europe/London", datetime(2026, 10, 25, 9, 0, 1, tzinfo=UTC)) == datetime(2026, 10, 26, 9, tzinfo=UTC)
+
+
+def test_due_report_runs_once_and_reschedules(instance):
+    now = utcnow()
+    with session_scope() as s:
+        sched = s.execute(select(ReportSchedule)).scalar_one()
+        sched.next_run_at = now - timedelta(minutes=1)
+    with session_scope() as s:
+        assert reporting.run_due_reports(s, now) == 1
+    with session_scope() as s:
+        assert reporting.run_due_reports(s, now) == 0
+        sched = s.execute(select(ReportSchedule)).scalar_one()
+        assert sched.next_run_at > now and sched.next_run_at.astimezone(__import__("zoneinfo").ZoneInfo("Europe/London")).hour == 9
+
+
+# ----------------------------------------------------------------------------- notifications
+def _rule(s, **kw):
+    ch = NotificationChannel(name="ops", type="email", config={"recipients": ["ops@example.test"]})
+    s.add(ch)
+    s.flush()
+    r = NotificationRule(name="crit", event_types=["issue_new_critical", "collection_failed"], channel_ids=[str(ch.id)],
+                         cooldown_minutes=240, **kw)
+    s.add(r)
+    s.flush()
+    return ch, r
+
+
+def _vol(free):
+    from app.integrations.base import Record
+    return CategoryResult(records=[Record(kind="volume", source_id="v1", name="test-vol", attributes={"free_pct": free})],
+                          source_reported_count=1)
+
+
+def test_no_repeat_notifications_for_unchanged_issue(instance):
+    with session_scope() as s:
+        _rule(s)
+    FakeConnector.script["volumes"] = _vol(5.0)
+    for _ in range(5):
+        collect(instance, "volumes")
+    with session_scope() as s:
+        assert s.execute(select(func.count()).select_from(NotificationDelivery)).scalar_one() == 1
+
+
+def test_delivery_retry_then_dead_and_success(instance):
+    with session_scope() as s:
+        _rule(s)
+    FakeConnector.script["volumes"] = _vol(5.0)
+    collect(instance, "volumes")
+    sent = []
+
+    def flaky(ch, subject, body):
+        raise notifications.DeliveryError("smtp down")
+    now = utcnow()
+    with session_scope() as s:
+        assert notifications.deliver_pending(s, now, flaky) == {"sent": 0, "failed": 1, "dead": 0}
+    with session_scope() as s:
+        d = s.execute(select(NotificationDelivery)).scalar_one()
+        assert d.status == "failed" and d.next_attempt_at > now and "smtp down" in d.last_error
+        assert notifications.deliver_pending(s, now, flaky)["failed"] == 0  # backoff respected
+    with session_scope() as s:
+        assert notifications.deliver_pending(s, now + timedelta(hours=1), lambda ch, sub, b: sent.append(sub))["sent"] == 1
+    assert sent and "CRITICAL" in sent[0]
+
+
+def test_maintenance_suppresses_notification_not_issue(instance):
+    from app.models import Issue, MaintenanceWindow
+    now = utcnow()
+    with session_scope() as s:
+        _rule(s)
+        s.add(MaintenanceWindow(name="w", scope_type="all", starts_at=now - timedelta(minutes=1), ends_at=now + timedelta(hours=1)))
+    FakeConnector.script["volumes"] = _vol(5.0)
+    collect(instance, "volumes")
+    with session_scope() as s:
+        assert s.execute(select(NotificationDelivery.status)).scalar_one() == "suppressed_maintenance"
+        i = s.execute(select(Issue)).scalar_one()
+        assert i.severity == "critical" and i.technical_state == "open" and i.in_maintenance
+
+
+def test_teams_webhook_host_allowlist_and_card():
+    with pytest.raises(notifications.DeliveryError):
+        notifications.send_teams("https://attacker.example/hook", "s", {})
+    with pytest.raises(notifications.DeliveryError):
+        notifications.send_teams("http://prod-1.westeurope.logic.azure.com/x", "s", {})
+    seen = {}
+
+    def handler(req):
+        seen["body"] = req.content
+        return httpx.Response(202)
+    notifications.send_teams("https://prod-1.westeurope.logic.azure.com/workflows/abc", "Subject", {"a": 1, "url": "https://o/x"},
+                             transport=httpx.MockTransport(handler))
+    assert b"AdaptiveCard" in seen["body"] and b"Subject" in seen["body"]
+
+
+# ----------------------------------------------------------------------------- audit / retention
+def test_audit_chain_detects_tampering_and_db_blocks_modification():
+    with session_scope() as s:
+        for i in range(5):
+            audit.record(s, audit.Actor(None, "tester"), "test.action", "thing", i, None, {"password": "hunter2", "n": i})
+    with session_scope() as s:
+        assert audit.verify_chain(s) == {"ok": True, "checked": 5, "broken_at_id": None}
+        assert s.execute(select(AuditLog)).scalars().first().after["password"] == "***"
+    for stmt in ("update audit_logs set action = 'x'", "delete from audit_logs", "truncate audit_logs"):
+        with pytest.raises(Exception, match="append-only"), session_scope() as s:
+            s.execute(text(stmt))
+    with session_scope() as s:  # tamper with triggers disabled (DBA-level attack) -> chain verification catches it
+        s.execute(text("alter table audit_logs disable trigger user"))
+        s.execute(text("update audit_logs set object_id = 'tampered' where id = 3"))
+        s.execute(text("alter table audit_logs enable trigger user"))
+    with session_scope() as s:
+        r = audit.verify_chain(s)
+        assert r["ok"] is False and r["broken_at_id"] == 3
+
+
+def test_retention_drops_old_partitions_and_rows(instance):
+    FakeConnector.script["devices"] = CategoryResult(records=[device(1)], source_reported_count=1)
+    collect(instance)
+    old = utcnow() - timedelta(days=1500)
+    with session_scope() as s:
+        retention.ensure_partitions(s, old)
+        s.add(CheckResult(evaluated_at=old, check_id=__import__("uuid").uuid4(), check_version=1,
+                          instance_id=instance, state="healthy"))
+        s.add(CollectionRun(instance_id=instance, category="devices", status="success", started_at=old))
+        audit.record(s, audit.SYSTEM, "old", "x")
+        s.flush()
+        s.execute(text("alter table audit_logs disable trigger user"))
+        s.execute(text("update audit_logs set at = :o where action = 'old'"), {"o": old})
+        s.execute(text("alter table audit_logs enable trigger user"))
+    with session_scope() as s:
+        out = retention.run_retention(s)
+        assert out["check_results"] >= 1 and out["collection_runs"] == 1 and out["audit_logs"] == 1
+    with session_scope() as s:
+        assert s.execute(select(func.count()).select_from(CheckResult).where(CheckResult.evaluated_at < utcnow() - timedelta(days=1200))).scalar_one() == 0
+        assert s.execute(select(func.count()).select_from(CollectionRun)).scalar_one() == 1  # recent run kept
+        assert retention.growth_estimate(s)["database_bytes"] > 0
+    with session_scope() as s:
+        audit.record(s, audit.SYSTEM, "recent", "x")
+    with pytest.raises(Exception, match="append-only"), session_scope() as s:
+        s.execute(text("delete from audit_logs"))  # retention flag does not leak outside its transaction
+
+
+def test_unchanged_inventory_is_not_restored_every_cycle(instance):
+    from app.models import SourceRecordChange
+    recs = [device(i, last_contact_at="2026-01-01T00:00:00+00:00") for i in range(10)]
+    FakeConnector.script["devices"] = CategoryResult(records=recs, source_reported_count=10)
+    for _ in range(4):
+        collect(instance)
+    with session_scope() as s:
+        assert s.execute(select(func.count()).select_from(SourceRecordChange)).scalar_one() == 10  # only 'created'
+        assert s.execute(select(func.count()).select_from(SourceRecord)).scalar_one() == 10
+
+
+# ----------------------------------------------------------------------------- correlation rules
+def _two_instances(instance):
+    from app.core.crypto import encrypt_secrets
+    from app.engines import bootstrap
+    from app.models import IntegrationInstance
+    with session_scope() as s:
+        b = IntegrationInstance(type_key="fake", name="Fake B", config={}, secrets_encrypted=encrypt_secrets({"token": "x"}))
+        s.add(b)
+        s.flush()
+        bootstrap.sync_schedules(s, b)
+        return b.id
+
+
+def test_weak_anchor_rules_are_rejected():
+    with pytest.raises(ValueError, match="weak"):
+        correlation.validate_rule([{"anchor": "ip_address", "required": True}])
+    with pytest.raises(ValueError, match="required"):
+        correlation.validate_rule([{"anchor": "hostname", "required": False}])
+
+
+def test_hostname_only_rule_suggests_but_never_auto_links(instance):
+    b = _two_instances(instance)
+    with session_scope() as s:
+        s.add(AssetMatchingRule(name="host", source_type="fake", target_type="fake", confidence=0.6, auto_link=False,
+                                conditions=[{"anchor": "hostname", "transforms": ["lower", "strip_domain"], "required": True}]))
+    FakeConnector.script["devices"] = CategoryResult(records=[device(1, "TEST-PC.corp.example", serial="A")], source_reported_count=1)
+    collect(instance)
+    FakeConnector.script["devices"] = CategoryResult(records=[device(7, "test-pc", serial="B")], source_reported_count=1)
+    collect(b)
+    with session_scope() as s:
+        recs = s.execute(select(SourceRecord)).scalars().all()
+        assert len({r.asset_id for r in recs}) == 2
+        d = s.execute(select(AssetMatchingDecision).where(AssetMatchingDecision.status == "pending")).scalar_one()
+        assert d.decision == "suggested" and d.reason["matched"][0]["value"] == "test-pc" and d.confidence < 0.85
+        correlation.confirm_suggestion(s, d, audit.Actor(None, "eng"))
+        s.flush()
+        assert len({r.asset_id for r in s.execute(select(SourceRecord)).scalars()}) == 1
+        assert s.execute(select(func.count()).select_from(AuditLog).where(AuditLog.action == "asset.confirm_match")).scalar_one() == 1
+
+
+def test_non_unique_serial_is_ambiguous_and_placeholders_ignored(instance):
+    b = _two_instances(instance)
+    with session_scope() as s:
+        s.add(AssetMatchingRule(name="serial", source_type="fake", target_type="fake", confidence=0.95,
+                                conditions=[{"anchor": "serial_number", "transforms": ["normalise_serial"], "required": True}]))
+    FakeConnector.script["devices"] = CategoryResult(
+        records=[device(1, "a", serial="DUP-1"), device(2, "b", serial="dup 1"), device(3, "c", serial="To be filled by O.E.M."),
+                 device(4, "d", serial="To be filled by O.E.M.")], source_reported_count=4)
+    collect(instance)
+    FakeConnector.script["devices"] = CategoryResult(
+        records=[device(9, "z", serial="DUP1"), device(8, "y", serial="To be filled by O.E.M.")], source_reported_count=2)
+    collect(b)
+    with session_scope() as s:
+        assert len({r.asset_id for r in s.execute(select(SourceRecord)).scalars()}) == 6, "nothing merged"
+        pend = s.execute(select(AssetMatchingDecision).where(AssetMatchingDecision.status == "pending")).scalars().all()
+        assert [p.decision for p in pend] == ["ambiguous"] and len(pend[0].reason["candidates"]) == 2
+
+
+def test_dry_run_previews_without_changing_anything(instance):
+    b = _two_instances(instance)
+    FakeConnector.script["devices"] = CategoryResult(records=[device(1, serial="S1"), device(2, serial="S2")], source_reported_count=2)
+    collect(instance)
+    collect(b)
+    rule = AssetMatchingRule(id=__import__("uuid").uuid4(), name="serial", source_type="fake", target_type="fake", confidence=0.95,
+                             auto_link=True, enabled=True, version=0, priority=10, asset_types=[], filters=[],
+                             conditions=[{"anchor": "serial_number", "transforms": ["normalise_serial"], "required": True}])
+    with session_scope() as s:
+        before = s.execute(select(func.count()).select_from(AssetMatchingDecision)).scalar_one()
+        out = correlation.dry_run(s, [rule])
+        assert out["records"] == 4 and out["would_link"] == 4 and out["examples"][0]["reason"]["matched"]
+        assert s.execute(select(func.count()).select_from(AssetMatchingDecision)).scalar_one() == before
+        assert len({r.asset_id for r in s.execute(select(SourceRecord)).scalars()}) == 4
+
+
+# ----------------------------------------------------------------------------- scheduler
+def test_scheduler_dispatches_due_only_and_isolates_failures(instance):
+    from app.models import CollectionSchedule, JobFailure
+    from app.worker import scheduler
+    queued = []
+    now = utcnow()
+    with session_scope() as s:
+        for sc in s.execute(select(CollectionSchedule)).scalars():
+            sc.next_run_at = now - timedelta(seconds=1) if sc.category == "devices" else now + timedelta(hours=1)
+    out = scheduler.tick(now, lambda i, c, f: queued.append((i, c)))
+    assert out["dispatched"] == 1 and queued == [(str(instance), "devices")]
+    assert scheduler.tick(now + timedelta(seconds=30), lambda i, c, f: queued.append((i, c)))["dispatched"] == 0
+    with session_scope() as s:
+        assert s.execute(select(func.count()).select_from(JobFailure)).scalar_one() == 0
+
+
+def test_one_integration_failing_does_not_affect_another(instance):
+    b = _two_instances(instance)
+    from app.integrations.base import ConnectionFailed
+    FakeConnector.script["devices"] = lambda cursor, full: CategoryResult(records=[device(1)], source_reported_count=1)
+    collect(b)
+    FakeConnector.script["devices"] = ConnectionFailed("down")
+    assert collect(instance).status == "failed"
+    with session_scope() as s:
+        ok = s.execute(select(CollectionRun).where(CollectionRun.instance_id == b)).scalar_one()
+        assert ok.status == "success"
+        sm = reporting.build_summary(s)
+        rows = {r["name"]: r for r in sm["instances"]}
+        assert rows["Fake B"]["assurance_status"] == "verified" and rows["Fake A"]["assurance_status"] == "failed"
+        assert sm["assurance"]["status"] == "failed"
+
+
+def test_apply_rules_links_existing_single_source_assets(instance):
+    b = _two_instances(instance)
+    FakeConnector.script["devices"] = CategoryResult(records=[device(1, serial="S1"), device(2, serial="S2")], source_reported_count=2)
+    collect(instance)
+    collect(b)
+    with session_scope() as s:
+        s.add(AssetMatchingRule(name="serial", source_type="fake", target_type="fake", confidence=0.95,
+                                conditions=[{"anchor": "serial_number", "transforms": ["normalise_serial"], "required": True}]))
+    with session_scope() as s:
+        out = correlation.apply_rules(s, audit.Actor(None, "admin"))
+        assert out["linked"] == 2
+    with session_scope() as s:
+        from app.models import Asset
+        assert len({r.asset_id for r in s.execute(select(SourceRecord)).scalars()}) == 2
+        assert s.execute(select(func.count()).select_from(Asset).where(Asset.status == "active")).scalar_one() == 2
+        assert s.execute(select(func.count()).select_from(Asset).where(Asset.status == "merged")).scalar_one() == 2
+
+
+def test_stale_data_is_flagged_and_notified(instance):
+    from app.engines import assurance
+    from app.models import AssuranceResult
+    with session_scope() as s:
+        ch = NotificationChannel(name="ops2", type="email", config={"recipients": ["ops@example.test"]})
+        s.add(ch)
+        s.flush()
+        s.add(NotificationRule(name="stale", event_types=["data_stale"], channel_ids=[str(ch.id)]))
+    FakeConnector.script["devices"] = CategoryResult(records=[device(1)], source_reported_count=1)
+    collect(instance)
+    later = utcnow() + timedelta(hours=3)
+    with session_scope() as s:
+        assert assurance.freshness_sweep(s, later) >= 1
+        assert assurance.freshness_sweep(s, later + timedelta(minutes=5)) == 0  # not re-flagged every sweep
+    with session_scope() as s:
+        a = s.execute(select(AssuranceResult).where(AssuranceResult.is_latest.is_(True), AssuranceResult.category == "devices")).scalar_one()
+        assert a.status == "stale"
+        assert s.execute(select(func.count()).select_from(NotificationDelivery).where(NotificationDelivery.event_type == "data_stale")).scalar_one() == 1
+        cats = set(s.execute(select(AssuranceResult.status).where(AssuranceResult.is_latest.is_(True), AssuranceResult.category != "devices")).scalars())
+        assert cats == {"not_collected"}  # never-collected categories are not green either

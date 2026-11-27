@@ -11,3 +11,6 @@ deploy/certs/*
 !deploy/certs/.gitkeep
 deploy/secrets/*
 !deploy/secrets/.gitkeep
+deploy/.env
+frontend/coverage/
+*.dump

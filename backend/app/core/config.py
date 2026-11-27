@@ -85,7 +85,7 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _load_secret_files(self) -> Settings:
-        for name in ("SESSION_SECRET", "CREDENTIAL_KEYS", "ENTRA_CLIENT_SECRET", "SMTP_PASSWORD"):
+        for name in ("DATABASE_URL", "REDIS_URL", "SESSION_SECRET", "CREDENTIAL_KEYS", "ENTRA_CLIENT_SECRET", "SMTP_PASSWORD"):
             val = _file_or_env(name)
             if val:
                 setattr(self, name.lower(), val)

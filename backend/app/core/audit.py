@@ -74,11 +74,16 @@ def record(
 
 
 def verify_chain(s: Session, limit: int | None = None) -> dict[str, Any]:
-    """Recompute the chain; returns the first broken record id if any."""
+    """Recompute the chain; returns the first broken record id if any.
+
+    The oldest *retained* record anchors the chain (records older than the retention period
+    are removed by the retention job, so its ``prev_sha256`` cannot be re-derived)."""
     q = select(AuditLog).order_by(AuditLog.id)
     prev = None
     n = 0
     for row in s.execute(q).scalars().yield_per(1000):
+        if n == 0:
+            prev = row.prev_sha256
         body = {
             "at": row.at.isoformat(), "actor_id": str(row.actor_id) if row.actor_id else None,
             "actor_name": row.actor_name, "action": row.action, "object_type": row.object_type,

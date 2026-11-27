@@ -283,6 +283,7 @@ def generate_daily_report(s: Session, now: datetime | None = None, schedule: Rep
         "run_id": str(a.run_id) if a.run_id else None, "exceptions": a.exceptions,
     } for a in a_rows if str(a.instance_id) in inst_names]
     checks = [{
+        "check_id": str(cd.id), "instance_id": str(st.instance_id),
         "check_key": cd.key, "check": cd.name, "group": cd.group_label, "integration_type": cd.integration_type,
         "instance": inst_names.get(str(st.instance_id), "?"), "state": st.state, "previous_state": st.previous_state,
         "assessed": st.assessed_count, "affected": st.affected_count, "excluded": st.excluded_count,
@@ -324,7 +325,8 @@ def generate_daily_report(s: Session, now: datetime | None = None, schedule: Rep
         s, "daily_report", f"OpsIQ daily report {snap.operational_date}: health {h['state']}, assurance {summary['assurance']['label']}",
         {"critical_issues": summary["issues"]["critical"], "warning_issues": summary["issues"]["warning"],
          "new_today": summary["issues"]["new_today"], "without_ticket": summary["issues"]["without_ticket"],
-         "data_exceptions": len(missing), "url": f"{get_settings().public_url}/reports/daily/{snap.id}"},
+         "data_exceptions": len(missing), "url": f"{get_settings().public_url}/reports/daily/{snap.id}",
+         "snapshot_id": str(snap.id)},
         dedupe_key=f"daily_report:{snap.id}", now=now,
         channels_override=(schedule.channel_ids if schedule and schedule.channel_ids else None))
     return snap

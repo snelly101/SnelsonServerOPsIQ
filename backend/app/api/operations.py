@@ -372,7 +372,7 @@ def assurance_history(instance_id: uuid.UUID, category: str, days: int = Query(3
 
 
 @router.get("/assurance/{aid}", tags=["assurance"])
-def assurance_detail(aid: int, user: User = Depends(require("read")), db: Session = Depends(get_db)):
+def assurance_detail(aid: int, user: User = Depends(require("evidence.read")), db: Session = Depends(get_db)):
     a = get_or_404(db, AssuranceResult, aid, "assurance result")
     inst = db.get(IntegrationInstance, a.instance_id)
     run = db.get(CollectionRun, a.run_id) if a.run_id else None
@@ -409,7 +409,9 @@ def _issue(i: Issue, now: datetime, names: dict | None = None, users: dict | Non
 
 def _issue_filters(q, state, severity, workflow, classification, integration_type, instance_id, assignee, has_ticket,
                    search, asset_id, older_than_days, ticket, check_id, origin, user, now):
-    if state == "active":
+    if classification == "resolved_today":
+        pass  # implies resolved; ignore the default "active" state filter
+    elif state == "active":
         q = q.where(Issue.technical_state != "resolved")
     elif state:
         q = q.where(Issue.technical_state.in_(state.split(",")))

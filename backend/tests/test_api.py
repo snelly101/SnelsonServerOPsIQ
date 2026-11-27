@@ -1,0 +1,253 @@
+"""API behaviour: authentication, authorisation, CSRF, credential handling, workflows."""
+from __future__ import annotations
+
+from datetime import timedelta
+
+from sqlalchemy import select
+
+from app.core.db import session_scope, utcnow
+from app.integrations.base import CategoryResult, Record
+from app.models import AuditLog, IntegrationInstance, Issue
+from tests.helpers import FakeConnector, collect, device, login
+
+SECRET = "s3cr3t-token-value"
+
+
+def _seed(instance):
+    old = (utcnow() - timedelta(hours=3)).isoformat()
+    FakeConnector.script["devices"] = CategoryResult(
+        records=[device(1, last_contact_at=old), device(2), device(3)], source_reported_count=3)
+    FakeConnector.script["volumes"] = CategoryResult(
+        records=[Record(kind="volume", source_id="v1", name="test-vol", attributes={"free_pct": 5.0})], source_reported_count=1)
+    collect(instance)
+    collect(instance, "volumes")
+
+
+def test_unauthenticated_and_csrf(client):
+    assert client.get("/api/dashboard/summary").status_code == 401
+    assert client.get("/healthz").status_code == 200
+    login(client, "engineer")
+    assert client.get("/api/dashboard/summary").status_code == 200
+    del client.headers["X-CSRF-Token"]
+    assert client.put("/api/me/preferences", json={"preferences": {}}).status_code == 403
+    r = client.get("/api/auth/me").json()
+    assert r["role"] == "engineer" and "issues.write" in r["permissions"]
+
+
+def test_dev_login_is_refused_in_production(client, monkeypatch):
+    from app.core.config import get_settings
+    monkeypatch.setattr(get_settings(), "environment", "production")
+    assert client.post("/api/auth/dev-login", json={"email": "a@example.test", "role": "administrator"}).status_code == 404
+    import pytest
+    with pytest.raises(RuntimeError, match="DEV_AUTH"):
+        get_settings().validate_for_runtime()
+
+
+def test_security_headers(client):
+    r = client.get("/api/auth/config")
+    assert r.headers["X-Content-Type-Options"] == "nosniff" and r.headers["X-Frame-Options"] == "DENY"
+    assert "default-src 'none'" in r.headers["Content-Security-Policy"] and r.headers["X-Request-ID"]
+
+
+def test_every_read_endpoint_responds(client, instance):
+    _seed(instance)
+    login(client, "administrator")
+    with session_scope() as s:
+        from app.engines import reporting
+        snap_id = reporting.generate_daily_report(s).id
+        issue_id = s.execute(select(Issue.id)).scalars().first()
+    from app.models import Asset, AssuranceResult, CheckDefinition, CollectionRun, SourceRecord
+    with session_scope() as s:
+        asset_id = s.execute(select(Asset.id)).scalars().first()
+        rec_id = s.execute(select(SourceRecord.id)).scalars().first()
+        check_id = s.execute(select(CheckDefinition.id).where(CheckDefinition.key == "fake.device.offline")).scalar_one()
+        run_id = s.execute(select(CollectionRun.id)).scalars().first()
+        a_id = s.execute(select(AssuranceResult.id)).scalars().first()
+    paths = [
+        "/api/meta", "/api/dashboard/summary", "/api/dashboard/trends", "/api/timeline", "/api/search?q=test",
+        "/api/app-health", "/api/settings", "/api/audit", "/api/audit/verify", "/api/users", "/api/role-mappings",
+        "/api/retention", "/api/notifications/channels", "/api/notifications/rules", "/api/notifications/deliveries",
+        "/api/maintenance-windows", "/api/exclusions", "/api/integrations", f"/api/integrations/{instance}",
+        "/api/capability-matrix", "/api/runs", f"/api/runs/{run_id}", "/api/records?integration_type=fake&sort=-attr.free_pct",
+        "/api/records?f.os_name=testos&f.free_pct__null=true", "/api/records/facets", "/api/records/breakdown?field=os_name",
+        f"/api/records/{rec_id}", "/api/records?format=csv", "/api/checks", f"/api/checks/{check_id}",
+        f"/api/checks/{check_id}/history", "/api/daily/checks", "/api/daily/reviews", "/api/assurance", f"/api/assurance/{a_id}",
+        f"/api/assurance/history?instance_id={instance}&category=devices", "/api/issues", "/api/issues?format=csv",
+        "/api/issues?classification=new&has_ticket=false&severity=critical&sort=-severity,title", f"/api/issues/{issue_id}",
+        "/api/tickets", "/api/reports", f"/api/reports/{snap_id}", f"/api/reports/{snap_id}/pdf",
+        f"/api/reports/{snap_id}/csv?section=issues", "/api/report-schedules", "/api/assets", "/api/assets?format=csv",
+        "/api/assets?has=fake&missing=ninjaone&q=test", "/api/assets/coverage", "/api/assets/duplicates",
+        f"/api/assets/{asset_id}", "/api/correlation/decisions", "/api/correlation/rules", "/api/correlation/precedence",
+        "/api/inventory/changes", "/api/views?page=issues",
+    ]
+    for p in paths:
+        r = client.get(p)
+        assert r.status_code == 200, f"{p} -> {r.status_code} {r.text[:300]}"
+    assert client.get("/api/records?sort=password").status_code == 400
+    assert client.get("/api/records?f.a';drop table x;--=1").status_code == 400
+
+
+def test_credentials_are_never_returned_or_logged_in_audit(client, instance):
+    login(client, "administrator")
+    r = client.post("/api/integrations", json={"type_key": "fake", "name": "Fake API", "config": {"base_url": "https://fake.corp.example"},
+                                               "secrets": {"token": SECRET}})
+    assert r.status_code == 200 and SECRET not in r.text and r.json()["secrets_fields"] == ["token"]
+    iid = r.json()["id"]
+    assert client.post("/api/integrations", json={"type_key": "fake", "name": "bad", "config": {"nope": 1}}).status_code == 422
+    assert client.post(f"/api/integrations/{iid}/credentials", json={"secrets": {"password": "x"}}).status_code == 400
+    r = client.post(f"/api/integrations/{iid}/credentials", json={"secrets": {"token": "rotated-" + SECRET}})
+    assert r.status_code == 200 and SECRET not in r.text
+    for p in (f"/api/integrations/{iid}", "/api/integrations", "/api/audit?page_size=200"):
+        assert SECRET not in client.get(p).text
+    with session_scope() as s:
+        inst = s.get(IntegrationInstance, __import__("uuid").UUID(iid))
+        assert SECRET.encode() not in bytes(inst.secrets_encrypted)  # encrypted at rest
+        actions = set(s.execute(select(AuditLog.action)).scalars())
+        assert {"integration.create", "integration.credentials_rotated"} <= actions
+    assert client.delete(f"/api/integrations/{iid}").status_code == 200
+    with session_scope() as s:
+        assert s.get(IntegrationInstance, __import__("uuid").UUID(iid)).secrets_encrypted is None
+
+
+def test_issue_workflow_keeps_technical_severity(client, instance):
+    _seed(instance)
+    login(client, "engineer", "eng@example.test")
+    items = client.get("/api/issues?severity=critical").json()["items"]
+    assert len(items) == 2
+    iid = items[0]["id"]
+    r = client.post(f"/api/issues/{iid}/actions", json={"action": "acknowledge"}).json()
+    assert r["workflow_state"] == "acknowledged" and r["severity"] == "critical" and r["technical_state"] == "open"
+    # ticket reference: recorded, linked to several issues, resolves nothing
+    ids = [i["id"] for i in items]
+    assert client.post("/api/issues/bulk", json={"ids": ids, "action": "ticket", "ticket_number": "HD-12345",
+                                                 "ticket_url": "https://helpdesk.example.test/t/12345"}).status_code == 200
+    assert client.post("/api/issues/bulk", json={"ids": ids, "action": "ticket", "ticket_number": "x y"}).status_code == 422
+    after = client.get("/api/issues?ticket=HD-12345").json()["items"]
+    assert len(after) == 2 and all(i["technical_state"] == "open" and i["severity"] == "critical" for i in after)
+    assert client.get("/api/tickets?multiple=true").json()["items"][0]["issue_count"] == 2
+    assert client.get("/api/issues?has_ticket=false").json()["total"] == 0
+    # accepted risk needs reason + future expiry
+    assert client.post(f"/api/issues/{iid}/actions", json={"action": "accept_risk", "reason": ""}).status_code == 422
+    exp = (utcnow() + timedelta(days=7)).isoformat()
+    r = client.post(f"/api/issues/{iid}/actions", json={"action": "accept_risk", "reason": "vendor fix due", "expires_at": exp}).json()
+    assert r["workflow_state"] == "accepted_risk" and r["technical_state"] == "open" and r["classification"] == "accepted_risk"
+    # engineers cannot administratively resolve
+    assert client.post(f"/api/issues/{iid}/actions", json={"action": "resolve", "note": "gone"}).status_code == 403
+    assert client.get("/api/dashboard/summary").json()["issues"]["critical"] == 2
+
+
+def test_daily_review_sign_off_changes_nothing(client, instance):
+    _seed(instance)
+    login(client, "engineer")
+    before = client.get("/api/dashboard/summary").json()["issues"]
+    assert client.post("/api/daily/review/start").status_code == 200
+    r = client.post("/api/daily/review/complete", json={"notes": "checked"}).json()
+    assert r["state"] in ("completed_with_outstanding", "incomplete_collection_failures")
+    assert r["summary"]["outstanding_issues"] == before["open"]
+    assert client.get("/api/dashboard/summary").json()["issues"] == before
+    assert client.post("/api/daily/review/complete", json={"notes": "again"}).status_code == 409
+    login(client, "viewer")
+    assert client.post("/api/daily/review/start").status_code == 403
+
+
+def test_check_policy_precedence_and_versioning(client, instance):
+    _seed(instance)
+    login(client, "it_manager")
+    cid = [c for c in client.get("/api/checks?integration_type=fake").json() if c["key"] == "fake.volume.free_space"][0]["id"]
+    assert client.put(f"/api/checks/{cid}/policies", json={"scope_type": "organisation", "warning": 4, "critical": 2}).status_code == 200
+    collect(instance, "volumes")
+    assert client.get("/api/issues?state=open&q=test-vol").json()["total"] == 0  # org policy relaxed the threshold
+    assert client.put(f"/api/checks/{cid}/policies", json={"scope_type": "instance", "scope_ref": str(instance),
+                                                           "warning": 50, "critical": 40}).status_code == 200
+    collect(instance, "volumes")
+    assert client.get("/api/issues?state=open&q=test-vol").json()["items"][0]["severity"] == "critical"  # instance beats org
+    d = client.get(f"/api/checks/{cid}").json()
+    assert d["version"] == 3 and [v["version"] for v in d["versions"]] == [3, 2, 1]
+
+
+def test_exclusion_and_maintenance_do_not_falsify_health(client, instance):
+    _seed(instance)
+    login(client, "it_manager")
+    now = utcnow()
+    w = client.post("/api/maintenance-windows", json={"name": "patching", "scope_type": "instance", "scope_refs": [str(instance)],
+                                                      "starts_at": (now - timedelta(minutes=5)).isoformat(),
+                                                      "ends_at": (now + timedelta(hours=1)).isoformat()})
+    assert w.status_code == 200
+    collect(instance, "volumes")
+    items = client.get("/api/daily/checks").json()["items"]
+    vol = [i for i in items if i["check_key"] == "fake.volume.free_space"][0]
+    assert vol["state"] == "critical" and vol["in_maintenance"] is True  # shown, not hidden
+    rec = client.get("/api/records?kind=volume").json()["items"][0]
+    assert client.post("/api/exclusions", json={"kind": "test_system", "source_record_id": rec["id"], "reason": "x",
+                                                "owner_name": ""}).status_code == 422
+    assert client.post("/api/exclusions", json={"kind": "test_system", "source_record_id": rec["id"],
+                                                "reason": "lab volume", "owner_name": "Ops"}).status_code == 200
+    collect(instance, "volumes")
+    vol = [i for i in client.get("/api/daily/checks").json()["items"] if i["check_key"] == "fake.volume.free_space"][0]
+    assert vol["excluded"] == 1 and vol["state"] == "not_applicable"
+    a = [x for x in client.get("/api/assurance").json()["items"] if x["category"] == "volumes"][0]
+    assert a["excluded_count"] == 1 and a["evaluated_count"] == 0  # exclusion visible in assurance
+
+
+def test_evidence_requires_auditor_or_above(client, instance):
+    _seed(instance)
+    from app.models import AssuranceResult, CollectionRun
+    with session_scope() as s:
+        a_id = s.execute(select(AssuranceResult.id)).scalars().first()
+        run_id = s.execute(select(CollectionRun.id)).scalars().first()
+    login(client, "viewer")
+    assert client.get("/api/assurance").status_code == 200  # summary is visible
+    assert client.get(f"/api/assurance/{a_id}").status_code == 403
+    assert client.get(f"/api/runs/{run_id}").status_code == 403
+    login(client, "auditor")
+    assert client.get(f"/api/assurance/{a_id}").status_code == 200
+    assert client.get("/api/audit").status_code == 200
+    assert client.post("/api/daily/review/start").status_code == 403  # read-only role
+
+
+def test_session_expiry_logout_and_open_redirect(client, monkeypatch):
+    from app.core import security
+    login(client, "engineer")
+    assert client.get("/api/auth/me").status_code == 200
+    assert client.post("/api/auth/logout").status_code == 200
+    assert client.get("/api/auth/me").status_code == 401
+    login(client, "engineer")
+    import time as _t
+    real = _t.time
+    monkeypatch.setattr(security.time, "time", lambda: real() + 9 * 3600)  # past the absolute session lifetime
+    assert client.get("/api/auth/me").status_code == 401
+    monkeypatch.undo()
+    from app.core.config import get_settings
+    monkeypatch.setattr(get_settings(), "entra_tenant_id", "t")
+    monkeypatch.setattr(get_settings(), "entra_client_id", "c")
+    for bad in ("https://evil.example/", "//evil.example"):
+        security.begin_login(bad)
+    import json
+    keys = security.rds().keys("opsiq:oidc:*")
+    assert keys and all(json.loads(security.rds().get(k))["next"] == "/" for k in keys)
+
+
+def test_rate_limit(client, monkeypatch):
+    from app.core.config import get_settings
+    login(client, "viewer")
+    monkeypatch.setattr(get_settings(), "api_rate_limit_per_minute", 5)
+    codes = [client.get("/api/meta").status_code for _ in range(8)]
+    assert codes.count(200) == 5 and codes.count(429) == 3
+    assert client.get("/api/auth/me").status_code == 429  # same budget for normal API calls
+    assert client.get("/healthz").status_code == 200  # health endpoints are never limited
+
+
+def test_inactive_user_and_role_change(client):
+    admin = login(client, "administrator", "boss@example.test")
+    users = admin.get("/api/users").json()
+    me = [u for u in users if u["email"] == "boss@example.test"][0]
+    assert admin.patch(f"/api/users/{me['id']}", json={"role": "viewer"}).status_code == 400  # cannot demote self
+    from fastapi.testclient import TestClient
+
+    from app.api.main import create_app
+    with TestClient(create_app()) as other:
+        login(other, "engineer", "eng2@example.test")
+        eng = [u for u in admin.get("/api/users").json() if u.get("email") == "eng2@example.test"][0]
+        assert admin.patch(f"/api/users/{eng['id']}", json={"is_active": False}).status_code == 200
+        assert other.get("/api/auth/me").status_code == 401  # disabled accounts lose access immediately
+    assert "user.role_change" in [a["action"] for a in admin.get("/api/audit?page_size=50").json()["items"]]
