@@ -1,0 +1,311 @@
+"""Integration developer interface.
+
+Every connector subclasses :class:`Connector` and is registered with
+``@register``. The collection engine (``app.engines.collection``) drives it; a connector
+never touches the database and never decides health - it only *reads* from the vendor
+platform and returns normalised :class:`Record` objects plus honest collection statistics.
+
+Rules connectors must follow (enforced where possible by the engine / HTTP client):
+
+* READ-ONLY. Use ``self.http.get``. ``self.http.post_query`` exists only for vendor
+  endpoints that are queries or token requests and must be declared in
+  ``readonly_post_paths``.
+* Never swallow errors. Raise the typed errors below, or return rejected/skipped records
+  with a reason. Never return an empty result to "paper over" a failure.
+* Report ``pagination_complete=False`` if you stopped before the source said you were done.
+* Report ``source_reported_count`` only if the vendor API returns an authoritative total
+  that is independent of the page contents (e.g. ``@odata.count``, ``total`` field).
+* A capability that the API/licence cannot provide must be reported via
+  ``discover_capabilities`` as unsupported/licence_required - never as healthy data.
+"""
+from __future__ import annotations
+
+import abc
+from dataclasses import dataclass, field
+from datetime import datetime
+from enum import StrEnum
+from typing import Any, ClassVar
+
+from pydantic import BaseModel
+
+
+# ----------------------------------------------------------------------------- errors
+class IntegrationError(Exception):
+    """Base class. ``error_class`` is persisted on the collection run."""
+
+    error_class = "integration_error"
+    retryable = False
+
+
+class ConnectionFailed(IntegrationError):
+    error_class = "connection_failed"
+    retryable = True
+
+
+class CollectionTimeout(IntegrationError):
+    error_class = "timeout"
+    retryable = True
+
+
+class AuthenticationFailed(IntegrationError):
+    error_class = "authentication_failed"
+
+
+class PermissionDenied(IntegrationError):
+    """Authenticated, but the API account lacks a required permission/scope/licence."""
+
+    error_class = "permission_denied"
+
+
+class RateLimited(IntegrationError):
+    error_class = "rate_limited"
+    retryable = True
+
+    def __init__(self, message: str, retry_after: float | None = None):
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
+class UpstreamError(IntegrationError):
+    error_class = "upstream_error"
+    retryable = True
+
+    def __init__(self, message: str, status_code: int | None = None):
+        super().__init__(message)
+        self.status_code = status_code
+
+
+class SchemaMismatch(IntegrationError):
+    """The vendor response did not have the documented shape."""
+
+    error_class = "schema_mismatch"
+
+
+class DestinationNotAllowed(IntegrationError):
+    error_class = "destination_not_allowed"
+
+
+class CapabilityUnsupported(IntegrationError):
+    """Requested category cannot be collected from this product version / licence."""
+
+    error_class = "capability_unsupported"
+
+
+# ----------------------------------------------------------------------------- data
+class CapabilityStatus(StrEnum):
+    SUPPORTED = "supported"
+    LIMITED = "limited"
+    LICENCE_REQUIRED = "licence_required"
+    SECONDARY_METHOD = "secondary_method"
+    UNSUPPORTED = "unsupported"
+    UNKNOWN = "unknown"
+
+
+@dataclass(frozen=True)
+class Capability:
+    key: str
+    label: str
+    status: CapabilityStatus
+    note: str = ""
+
+
+@dataclass(frozen=True)
+class CategorySpec:
+    """A data category a connector can collect (one scheduled job per category)."""
+
+    key: str  # e.g. "vms", "backup_jobs"
+    label: str
+    kinds: tuple[str, ...]  # record kinds this category emits
+    default_interval_minutes: int = 15
+    supports_incremental: bool = False
+    is_inventory: bool = False  # records carry asset_type + identifiers for correlation
+    capability_key: str | None = None
+
+
+@dataclass
+class Record:
+    """One normalised object from a source system.
+
+    ``identifiers`` uses the shared anchor vocabulary (see ``ANCHORS``) so correlation
+    rules can be configured without code. Only put a value under an anchor if it really
+    is that kind of identifier - do not, for example, put a vendor device id under
+    ``serial_number``.
+    """
+
+    kind: str
+    source_id: str
+    name: str = ""
+    asset_type: str | None = None
+    identifiers: dict[str, str] = field(default_factory=dict)
+    attributes: dict[str, Any] = field(default_factory=dict)
+    source_updated_at: datetime | None = None
+    source_url: str | None = None
+    # (relation, to_kind, to_source_id) e.g. ("runs_on", "esxi_host", "host-12")
+    relationships: list[tuple[str, str, str]] = field(default_factory=list)
+
+
+@dataclass
+class Metric:
+    record_kind: str
+    source_id: str
+    metric: str
+    value: float
+    ts: datetime | None = None
+
+
+@dataclass
+class RecordIssue:
+    """A raw item the connector could not turn into a Record (never silently dropped)."""
+
+    ref: str
+    reason: str
+    detail: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class CategoryResult:
+    records: list[Record] = field(default_factory=list)
+    metrics: list[Metric] = field(default_factory=list)
+    rejected: list[RecordIssue] = field(default_factory=list)  # malformed at source
+    skipped: list[RecordIssue] = field(default_factory=list)  # deliberately not collected (with reason)
+    source_reported_count: int | None = None
+    pagination_complete: bool = True
+    is_full: bool = True  # False = incremental delta; missing-record detection is skipped
+    cursor: dict[str, Any] | None = None  # new incremental state, stored only if the run commits
+    warnings: list[str] = field(default_factory=list)
+
+
+@dataclass
+class ConnectionTestResult:
+    connection_ok: bool
+    auth_ok: bool | None = None
+    permissions_ok: bool | None = None
+    product_version: str | None = None
+    message: str = ""
+    missing_permissions: list[str] = field(default_factory=list)
+    detail: dict[str, Any] = field(default_factory=dict)
+
+
+# Shared anchor vocabulary for asset correlation.
+ANCHORS: dict[str, str] = {
+    "serial_number": "Hardware serial number",
+    "entra_device_id": "Entra device ID (deviceId GUID)",
+    "intune_device_id": "Intune managed device ID",
+    "hardware_uuid": "Hardware / SMBIOS UUID",
+    "bios_uuid": "BIOS UUID",
+    "vmware_instance_uuid": "VMware instance UUID",
+    "vmware_bios_uuid": "VMware BIOS UUID",
+    "vmware_moref": "VMware managed object reference (scoped to one vCenter)",
+    "vm_name": "Virtual machine inventory (display) name",
+    "ninjaone_device_id": "NinjaOne device ID",
+    "trend_endpoint_id": "Trend Vision One endpoint/agent GUID",
+    "mac_address": "MAC address",
+    "fqdn": "Fully qualified domain name",
+    "hostname": "Hostname",
+    "imei": "IMEI",
+    "udid": "Apple UDID",
+    "vendor_id": "Other stable vendor identifier",
+}
+# Anchors too weak to ever justify an automatic merge on their own.
+WEAK_ANCHORS = frozenset({"ip_address", "username", "user_principal_name", "primary_user"})
+
+
+class BaseConfig(BaseModel):
+    """Non-secret per-instance settings. Subclass per connector."""
+
+    model_config = {"extra": "forbid"}
+    verify_tls: bool = True  # may only be disabled temporarily; surfaced as a warning everywhere
+    ca_bundle_path: str | None = None  # private enterprise CA bundle (PEM)
+
+
+class Connector(abc.ABC):
+    type_key: ClassVar[str]
+    display_name: ClassVar[str]
+    vendor: ClassVar[str]
+    description: ClassVar[str] = ""
+    nav_group: ClassVar[str] = "infrastructure"
+    config_model: ClassVar[type[BaseConfig]] = BaseConfig
+    secret_fields: ClassVar[tuple[str, ...]] = ()
+    categories: ClassVar[tuple[CategorySpec, ...]] = ()
+    # Hosts this connector may contact besides the instance's configured host(s).
+    cloud_hosts: ClassVar[tuple[str, ...]] = ()
+    # Regexes of URL paths where POST is a read-only query / token request.
+    readonly_post_paths: ClassVar[tuple[str, ...]] = ()
+    # Static capability matrix (documented support); discover_capabilities refines per instance.
+    capability_matrix: ClassVar[tuple[Capability, ...]] = ()
+    # Declarative health checks seeded into the Check Library (see docs/integration-development.md).
+    default_checks: ClassVar[tuple[dict, ...]] = ()
+    docs_verified: ClassVar[str] = ""  # which vendor docs/version the implementation was checked against
+    live_validated: ClassVar[bool] = False  # only True once exercised against a real system
+
+    def __init__(self, config: BaseConfig, secrets: dict[str, str], http: Any, instance_name: str = ""):
+        self.config = config
+        self.secrets = secrets
+        self.http = http  # app.integrations.http.GuardedClient
+        self.instance_name = instance_name
+
+    # -- required ------------------------------------------------------------
+    def allowed_hosts(self) -> list[str]:
+        """Hostnames derived from this instance's configuration (e.g. the vCenter FQDN)."""
+        return []
+
+    @abc.abstractmethod
+    async def authenticate(self) -> None:
+        """Obtain a session/token. Raise AuthenticationFailed / ConnectionFailed."""
+
+    @abc.abstractmethod
+    async def test_connection(self) -> ConnectionTestResult:
+        """Connectivity + authentication + permission probe. Must not raise for expected failures."""
+
+    @abc.abstractmethod
+    async def collect(self, category: str, cursor: dict[str, Any] | None, full: bool) -> CategoryResult:
+        """Collect one category. ``cursor`` is the stored incremental state (None on first run)."""
+
+    # -- optional ------------------------------------------------------------
+    async def discover_capabilities(self) -> list[Capability]:
+        return list(self.capability_matrix)
+
+    async def close(self) -> None:  # release sessions (e.g. vSphere logout)
+        return None
+
+
+_REGISTRY: dict[str, type[Connector]] = {}
+
+
+def register(cls: type[Connector]) -> type[Connector]:
+    if cls.type_key in _REGISTRY and _REGISTRY[cls.type_key] is not cls:
+        raise RuntimeError(f"Duplicate connector type {cls.type_key}")
+    _REGISTRY[cls.type_key] = cls
+    return cls
+
+
+def get_connector_class(type_key: str) -> type[Connector]:
+    load_connectors()
+    try:
+        return _REGISTRY[type_key]
+    except KeyError as e:
+        raise KeyError(f"Unknown integration type '{type_key}'") from e
+
+
+def all_connector_classes() -> dict[str, type[Connector]]:
+    load_connectors()
+    return dict(_REGISTRY)
+
+
+_loaded = False
+
+
+def load_connectors() -> None:
+    """Import every module in ``app.integrations.connectors`` (drop a file in to add one)."""
+    global _loaded
+    if _loaded:
+        return
+    import importlib
+    import pkgutil
+
+    import app.integrations.connectors as pkg
+
+    for m in pkgutil.iter_modules(pkg.__path__):
+        if not m.name.startswith("_"):
+            importlib.import_module(f"{pkg.__name__}.{m.name}")
+    _loaded = True

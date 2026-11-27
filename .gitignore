@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+*.pyc
+node_modules/
+dist/
+.env
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+deploy/certs/*
+!deploy/certs/.gitkeep
+deploy/secrets/*
+!deploy/secrets/.gitkeep
