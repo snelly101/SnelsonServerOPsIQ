@@ -3,9 +3,10 @@
 Target: one Ubuntu Server 22.04/24.04 LTS virtual machine on the corporate network, Docker
 Compose.
 
-> The Compose stack has been validated with `docker compose config` only. The images were not
-> built or run in the environment where this was written (no Docker daemon). Treat the first
-> deployment as a commissioning exercise and expect to fix small issues.
+> The Compose stack was built and run end to end in the authoring environment (all containers
+> healthy; TLS, security headers, API proxying and rate limiting checked through nginx), but
+> with a self-signed certificate and placeholder Entra IDs. It has not been deployed on the
+> target host: treat the first deployment as a commissioning exercise.
 
 ## 1. Host prerequisites
 
