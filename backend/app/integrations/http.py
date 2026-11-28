@@ -72,7 +72,11 @@ def build_ssl_context(verify: bool, ca_bundle_path: str | None) -> ssl.SSLContex
         return False
     bundle = ca_bundle_path or get_settings().ca_bundle
     if bundle:
-        return ssl.create_default_context(cafile=bundle)
+        try:
+            return ssl.create_default_context(cafile=bundle)
+        except OSError as e:  # the bare OS error does not name the file
+            raise OSError(f"CA bundle {bundle} cannot be read by the OpsIQ service ({e.strerror or e}); "
+                          "check that the file exists and is world-readable (chmod 0644)") from e
     return True
 
 

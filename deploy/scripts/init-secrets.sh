@@ -18,6 +18,8 @@ gen redis_url "redis://:$(cat secrets/redis_password)@redis:6379/0"
 [ -e secrets/smtp_password ] || : > secrets/smtp_password
 [ -e certs/ca-bundle.pem ] || { cp /etc/ssl/certs/ca-certificates.crt certs/ca-bundle.pem; echo "created certs/ca-bundle.pem from system trust store - append your enterprise root/issuing CA certificates"; }
 [ -e certs/server.crt ] || echo "PLACE the TLS certificate and key at certs/server.crt and certs/server.key (key must be readable by the nginx container user, uid 101: chown 101 certs/server.key && chmod 0400 certs/server.key)"
+# the CA bundle holds public certificates only and must be readable by the container user (umask above is 077)
+chmod 0644 certs/ca-bundle.pem
 # container user 10001 must be able to read the secrets
 chmod 0444 secrets/* 2>/dev/null || true
 chmod 0700 secrets
