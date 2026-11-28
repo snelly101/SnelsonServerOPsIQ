@@ -25,8 +25,9 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
 from typing import Any, ClassVar
+from urllib.parse import urlsplit
 
-from pydantic import BaseModel
+from pydantic import BaseModel, model_validator
 
 
 # ----------------------------------------------------------------------------- errors
@@ -216,6 +217,39 @@ class BaseConfig(BaseModel):
     model_config = {"extra": "forbid"}
     verify_tls: bool = True  # may only be disabled temporarily; surfaced as a warning everywhere
     ca_bundle_path: str | None = None  # private enterprise CA bundle (PEM)
+
+    # Port appended to ``base_url`` when the administrator leaves it out (None = scheme default).
+    default_port: ClassVar[int | None] = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _normalise_urls(cls, data: Any) -> Any:
+        """Accept what administrators actually type ("server.corp.example", trailing slashes)
+        and store a canonical https URL; refuse anything that is not https."""
+        if not isinstance(data, dict):
+            return data
+        out = dict(data)
+        for key, value in data.items():
+            if not (key == "base_url" or key.endswith("_base_url")) or not isinstance(value, str):
+                continue
+            v = value.strip().rstrip("/")
+            if not v:
+                continue
+            if "://" not in v:
+                v = "https://" + v
+            parts = urlsplit(v)
+            if parts.scheme.lower() != "https":
+                raise ValueError(f"{key}: only https:// addresses are supported")
+            if not parts.hostname:
+                raise ValueError(f"{key}: enter the server address, e.g. https://server.corp.example")
+            try:
+                port = parts.port
+            except ValueError as e:
+                raise ValueError(f"{key}: invalid port") from e
+            if port is None and cls.default_port and key == "base_url":
+                v = f"https://{parts.hostname}:{cls.default_port}{parts.path}"
+            out[key] = v
+        return out
 
 
 class Connector(abc.ABC):

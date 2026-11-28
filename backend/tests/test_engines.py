@@ -410,3 +410,18 @@ def test_stale_data_is_flagged_and_notified(instance):
         assert s.execute(select(func.count()).select_from(NotificationDelivery).where(NotificationDelivery.event_type == "data_stale")).scalar_one() == 1
         cats = set(s.execute(select(AssuranceResult.status).where(AssuranceResult.is_latest.is_(True), AssuranceResult.category != "devices")).scalars())
         assert cats == {"not_collected"}  # never-collected categories are not green either
+
+
+def test_server_addresses_are_normalised_to_https():
+    from app.integrations.base import get_connector_class
+    veeam = get_connector_class("veeam_vbr").config_model
+    for typed in ("PH-VE-10.domain.local", "ph-ve-10.domain.local/", "https://PH-VE-10.domain.local", " https://PH-VE-10.domain.local:9419/ "):
+        assert veeam(base_url=typed, username="u").base_url.lower() == "https://ph-ve-10.domain.local:9419"
+    assert veeam(base_url="vbr.corp.example:9420", username="u").base_url == "https://vbr.corp.example:9420"
+    with pytest.raises(ValueError, match="https"):
+        veeam(base_url="http://vbr.corp.example:9419", username="u")
+    forti = get_connector_class("fortinet_fortigate").config_model
+    assert forti(base_url="fw01.corp.example").base_url == "https://fw01.corp.example"  # no default port imposed
+    vmware = get_connector_class("vmware_vcenter").config_model
+    assert vmware(host="https://vc01.corp.example/ui", username="u").host == "vc01.corp.example"
+    assert vmware(host="vc01.corp.example", username="u").host == "vc01.corp.example"

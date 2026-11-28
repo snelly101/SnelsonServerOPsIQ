@@ -18,6 +18,8 @@ import ssl
 from datetime import UTC, datetime
 from typing import Any, ClassVar
 
+from pydantic import field_validator
+
 from app.integrations.base import (
     AuthenticationFailed,
     BaseConfig,
@@ -715,6 +717,17 @@ def _map_error(e: BaseException) -> IntegrationError:
 # ----------------------------------------------------------------------------- connector
 class VMwareConfig(BaseConfig):
     host: str  # vCenter FQDN
+
+    @field_validator("host", mode="before")
+    @classmethod
+    def _bare_host(cls, v: Any) -> Any:
+        """Accept a pasted URL ("https://vc01.corp.example/ui") and keep just the host name."""
+        if isinstance(v, str):
+            v = v.strip()
+            if "://" in v:
+                v = v.split("://", 1)[1]
+            v = v.split("/", 1)[0].split(":", 1)[0]
+        return v
     port: int = 443
     username: str  # e.g. svc-opsiq@vsphere.local (read-only role)
     request_timeout_seconds: int = 60

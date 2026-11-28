@@ -74,6 +74,7 @@ def parse_ts(v: Any) -> datetime | None:
 
 
 class VeeamConfig(BaseConfig):
+    default_port: ClassVar[int | None] = 9419  # VBR REST API service
     base_url: str  # https://vbr01.corp.example:9419
     username: str  # DOMAIN\\svc-opsiq or local account with the Veeam Backup Viewer role
     api_version: str = "1.1-rev1"  # x-api-version; see docs for the value matching your VBR build
