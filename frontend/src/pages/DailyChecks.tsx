@@ -81,9 +81,15 @@ function ReviewDialog({ open, onClose, review }: { open: boolean; onClose: () =>
 }
 
 function EvidencePanel({ item, onClose, live }: { item: CheckItem | null; onClose: () => void; live: boolean }) {
+  // acknowledged issues (and the records they are about) are left out until asked for
+  const [showAck, setShowAck] = useState(false);
   if (!item) return null;
   const ev = item.evidence ?? {};
   const th = ev.thresholds ?? item.thresholds;
+  const unackCount = item.unacknowledged_count ?? item.issue_count;
+  const ackCount = item.issue_count - unackCount;
+  const relIssues = item.issues.filter((x) => showAck || !x.acknowledged);
+  const samples: any[] = (Array.isArray(ev.samples) ? ev.samples : []).filter((x: any) => showAck || !x.acknowledged);
   return (
     <Sheet open onOpenChange={(o) => !o && onClose()} title={item.check} subtitle={<>{item.instance} · <span className="font-mono">{item.check_key}</span></>}>
       <div className="space-y-4">
@@ -103,7 +109,7 @@ function EvidencePanel({ item, onClose, live }: { item: CheckItem | null; onClos
           ["Result", <>{item.previous_state ? <><StatusBadge state={item.previous_state} /> <ArrowRight className="inline size-3 mx-1 text-fg-subtle" aria-label="changed to" /> </> : null}<StatusBadge state={item.state} /></>],
           ["In this state since", item.state_since ? formatDateTime(item.state_since) : null],
           ["Assets assessed", item.assessed],
-          ["Assets affected", item.affected],
+          ["Assets affected", ackCount > 0 ? <>{item.affected - ackCount} <span className="text-fg-muted">not acknowledged · {ackCount} acknowledged</span></> : item.affected],
           ["Excluded by policy", item.excluded],
           ["Could not be evaluated", item.unknown ?? null],
           ["Last evaluated", formatDateTime(item.evaluated_at)],
@@ -113,11 +119,17 @@ function EvidencePanel({ item, onClose, live }: { item: CheckItem | null; onClos
           ["Thresholds", th ? `warning ${th.warning ?? "—"} · critical ${th.critical ?? "—"}` : null],
           ["Definition version", item.check_version ?? null],
         ]} />
-        {Array.isArray(ev.samples) && ev.samples.length > 0 && (
+        {ackCount > 0 && (
+          <div className="flex items-center justify-between gap-3 rounded border border-border bg-muted/40 px-3 py-1.5 text-xs text-fg-muted">
+            <span>{showAck ? "Showing acknowledged issues too." : `${ackCount} acknowledged issue${ackCount === 1 ? " is" : "s are"} left out below.`} The check's result is unchanged.</span>
+            <Button size="sm" onClick={() => setShowAck(!showAck)}>{showAck ? "Hide acknowledged" : "Show acknowledged"}</Button>
+          </div>
+        )}
+        {samples.length > 0 && (
           <div>
-            <h3 className="label mb-1.5">Affected records (first {ev.samples.length})</h3>
+            <h3 className="label mb-1.5">Affected records ({samples.length}{ev.samples.length >= 25 ? "+" : ""})</h3>
             <ul className="rounded border border-border divide-y text-sm">
-              {ev.samples.map((s: any) => (
+              {samples.map((s: any) => (
                 <li key={s.record_id} className="flex items-center justify-between gap-2 px-2.5 py-1.5">
                   <Link to={`/records/${s.record_id}`} className="truncate hover:underline">{s.name || `Record ${s.record_id}`}</Link>
                   <span className="flex items-center gap-2 shrink-0">{s.value !== undefined && s.value !== null && <span className="tabular text-xs text-fg-muted">{String(s.value)}</span>}<SeverityBadge severity={s.severity} compact /></span>
@@ -127,21 +139,21 @@ function EvidencePanel({ item, onClose, live }: { item: CheckItem | null; onClos
           </div>
         )}
         <div>
-          <h3 className="label mb-1.5">Related issues ({item.issue_count})</h3>
+          <h3 className="label mb-1.5">Related issues ({showAck ? item.issue_count : unackCount})</h3>
           {!live ? <p className="text-xs text-fg-muted">Issue links are not part of the frozen snapshot. See the day's report for the issue list at the cutoff.</p>
-            : item.issues.length === 0 ? <p className="text-xs text-fg-muted">No open issues from this check.</p> : (
+            : relIssues.length === 0 ? <p className="text-xs text-fg-muted">{ackCount > 0 ? "Every open issue from this check has been acknowledged." : "No open issues from this check."}</p> : (
               <ul className="rounded border border-border divide-y text-sm">
-                {item.issues.map((i) => (
+                {relIssues.map((i) => (
                   <li key={i.id} className="px-2.5 py-1.5">
                     <Link to={`/issues/${i.id}`} className="flex items-center gap-2 hover:underline min-w-0">
                       <SeverityBadge severity={i.severity} compact /><span className="text-xs text-fg-muted tabular shrink-0">{i.ref}</span><span className="truncate">{i.title}</span>
                     </Link>
-                    <div className="mt-0.5 text-xs text-fg-muted">{titleCase(i.workflow_state)} · {i.tickets.length ? `Tickets: ${i.tickets.join(", ")}` : <span className="text-warn">no helpdesk ticket</span>}</div>
+                    <div className="mt-0.5 text-xs text-fg-muted">{i.acknowledged ? "Acknowledged · " : ""}{titleCase(i.workflow_state)} · {i.tickets.length ? `Tickets: ${i.tickets.join(", ")}` : <span className="text-warn">no helpdesk ticket</span>}</div>
                   </li>
                 ))}
               </ul>
             )}
-          {live && item.issue_count > item.issues.length && item.check_id && <Link to={`/issues?state=active&check_id=${item.check_id}`} className="mt-1.5 inline-block text-xs text-accent hover:underline">View all {item.issue_count} issues</Link>}
+          {live && unackCount > relIssues.filter((x) => !x.acknowledged).length && item.check_id && <Link to={`/issues?state=active&acknowledged=false&check_id=${item.check_id}`} className="mt-1.5 inline-block text-xs text-accent hover:underline">View all {unackCount} issues</Link>}
         </div>
         {item.remediation && <div><h3 className="label mb-1">Remediation guidance</h3><p className="text-sm whitespace-pre-wrap">{item.remediation}</p></div>}
         <details>
@@ -181,6 +193,8 @@ export function DailyChecks() {
   // By default a failing check whose every issue has been acknowledged is left out: someone is
   // already dealing with it. Its technical result is unchanged and it is one click away.
   const showAcked = sp.get("acknowledged") === "show";
+  // affected count in the list follows the same rule: acknowledged ones are left out unless shown
+  const rowAffected = (i: CheckItem) => (showAcked || i.unacknowledged_count === undefined ? i.affected : Math.max(0, i.affected - (i.issue_count - i.unacknowledged_count)));
   const fullyAcked = (i: CheckItem) => (i.state === "warning" || i.state === "critical") && i.issue_count > 0 && i.unacknowledged_count === 0;
   const base = useMemo(() => (data?.items ?? []).filter((i) => showAcked || !fullyAcked(i)), [data, showAcked]); // eslint-disable-line react-hooks/exhaustive-deps
   const hiddenAcked = (data?.items ?? []).length - base.length;
@@ -304,7 +318,7 @@ export function DailyChecks() {
                           <thead className="sr-only"><tr><th>Result</th><th>Check</th><th>Instance</th><th>Affected of assessed</th><th>Previous result</th><th>Last successful evaluation</th><th>Issues</th><th>Tickets</th></tr></thead>
                           <tbody>
                             {[...byGroup.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([group, rows]) => (
-                              <GroupRows key={group} group={group} rows={rows} onOpen={setOpen} />
+                              <GroupRows rowAffected={rowAffected} key={group} group={group} rows={rows} onOpen={setOpen} />
                             ))}
                           </tbody>
                         </table>
@@ -322,7 +336,7 @@ export function DailyChecks() {
   );
 }
 
-function GroupRows({ group, rows, onOpen }: { group: string; rows: CheckItem[]; onOpen: (i: CheckItem) => void }) {
+function GroupRows({ group, rows, onOpen, rowAffected }: { group: string; rows: CheckItem[]; onOpen: (i: CheckItem) => void; rowAffected: (i: CheckItem) => number }) {
   const sorted = [...rows].sort((a, b) => RANK[a.state] - RANK[b.state] || a.check.localeCompare(b.check) || a.instance.localeCompare(b.instance));
   return (
     <>
@@ -336,7 +350,7 @@ function GroupRows({ group, rows, onOpen }: { group: string; rows: CheckItem[]; 
             {["unknown", "stale"].includes(i.state) && i.evidence?.explanation && <div className="text-xs text-stale truncate max-w-xl">{i.evidence.explanation}</div>}
           </td>
           <td className="px-2 py-1.5 text-xs text-fg-muted truncate" title={i.instance}>{i.instance}</td>
-          <td className="px-2 py-1.5 text-xs tabular whitespace-nowrap text-right"><span className={i.affected ? "font-semibold text-fg" : "text-fg-muted"}>{i.affected}</span><span className="text-fg-subtle"> / {i.assessed} affected</span></td>
+          <td className="px-2 py-1.5 text-xs tabular whitespace-nowrap text-right"><span className={rowAffected(i) ? "font-semibold text-fg" : "text-fg-muted"} title={i.affected !== rowAffected(i) ? `${i.affected - rowAffected(i)} more acknowledged` : undefined}>{rowAffected(i)}</span><span className="text-fg-subtle"> / {i.assessed} affected</span></td>
           <td className="px-2 py-1.5 text-xs text-fg-muted whitespace-nowrap">{i.previous_state && i.previous_state !== i.state ? <span className="inline-flex items-center gap-1">was <StatusBadge state={i.previous_state} compact /></span> : <span className="text-fg-subtle">unchanged</span>}</td>
           <td className="px-2 py-1.5 text-xs whitespace-nowrap">{i.last_valid_at ? <RelativeTime value={i.last_valid_at} /> : <span className="text-stale">no valid evaluation</span>}</td>
           <td className="px-2 py-1.5 text-xs whitespace-nowrap">{i.check_id && i.issue_count > 0 ? (() => {

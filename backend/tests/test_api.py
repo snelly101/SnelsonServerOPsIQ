@@ -344,6 +344,9 @@ def test_daily_checks_and_summary_report_which_issues_are_unacknowledged(client,
     assert sm["issues"]["unack"]["critical"] == 1 and sm["issues"]["unack"]["without_ticket"] == 1
     assert sm["health"]["needing_attention"] == {"critical": 1, "warning": 0, "acknowledged": 1}
     assert sm["health"]["checks"]["critical"] == 2  # technical counts untouched
+    m = sm["integration_matrix"][0]
+    assert (m["issues_critical"], m["issues_acknowledged"]) == (1, 1)  # integration table: unacknowledged, remainder stated
+    assert row["evidence"]["samples"][0]["acknowledged"] is True  # the affected record behind the acknowledged issue
     with session_scope() as s:
         from app.engines import reporting
         snap = reporting.generate_daily_report(s)

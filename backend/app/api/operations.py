@@ -209,13 +209,17 @@ def _live_daily(db: Session, now: datetime) -> list[dict]:
     names = {i.id: i for i in db.execute(select(IntegrationInstance).where(IntegrationInstance.deleted_at.is_(None))).scalars()}
     issue_rows = db.execute(
         select(Issue.check_id, Issue.instance_id, Issue.id, Issue.ref, Issue.title, Issue.severity, Issue.workflow_state,
-               Issue.acknowledged_at)
+               Issue.acknowledged_at, Issue.source_record_id)
         .where(Issue.technical_state != "resolved").order_by(Issue.acknowledged_at.is_not(None), Issue.severity)).all()
     tickets: dict[Any, list[str]] = {}
     for iid, num in db.execute(select(IssueTicket.issue_id, HelpdeskTicket.number).join(HelpdeskTicket, HelpdeskTicket.id == IssueTicket.ticket_id)):
         tickets.setdefault(iid, []).append(num)
     by_check: dict[tuple, list[dict]] = {}
-    for cid, inst, iid, ref, title, sev, wf, acked in issue_rows:
+    acked_records: dict[tuple, set] = {}
+    for cid, inst, _iid, _ref, _title, _sev, _wf, acked, rec_id in issue_rows:
+        if acked is not None and rec_id is not None:
+            acked_records.setdefault((cid, inst), set()).add(rec_id)
+    for cid, inst, iid, ref, title, sev, wf, acked, _rec in issue_rows:
         by_check.setdefault((cid, inst), []).append({"id": str(iid), "ref": f"ISS-{ref}", "title": title, "severity": sev,
                                                      "workflow_state": wf, "tickets": tickets.get(iid, []),
                                                      "acknowledged": acked is not None})
@@ -227,6 +231,10 @@ def _live_daily(db: Session, now: datetime) -> list[dict]:
         if inst is None or not inst.enabled:
             continue
         rel = by_check.get((cd.id, st.instance_id), [])
+        evidence = st.evidence or {}
+        acked_here = acked_records.get((cd.id, st.instance_id))
+        if acked_here and isinstance(evidence.get("samples"), list):  # mark affected records whose issue is acknowledged
+            evidence = {**evidence, "samples": [{**smp, "acknowledged": smp.get("record_id") in acked_here} for smp in evidence["samples"]]}
         out.append({
             "check_id": str(cd.id), "check_key": cd.key, "check": cd.name, "description": cd.description,
             "group": cd.group_label, "integration_type": cd.integration_type, "instance_id": str(inst.id),
@@ -234,7 +242,7 @@ def _live_daily(db: Session, now: datetime) -> list[dict]:
             "state_since": st.state_since.isoformat(), "assessed": st.assessed_count, "affected": st.affected_count,
             "excluded": st.excluded_count, "unknown": st.unknown_count, "in_maintenance": st.in_maintenance,
             "evaluated_at": st.evaluated_at.isoformat(), "last_valid_at": st.last_valid_at.isoformat() if st.last_valid_at else None,
-            "evidence": st.evidence, "remediation": cd.remediation, "origin": (cd.spec or {}).get("origin", "opsiq"),
+            "evidence": evidence, "remediation": cd.remediation, "origin": (cd.spec or {}).get("origin", "opsiq"),
             "issues": rel[:20], "issue_count": len(rel),
             # issues on this check nobody has acknowledged yet (unacknowledged ones are listed first)
             "unacknowledged_count": sum(1 for r in rel if not r["acknowledged"]),

@@ -140,7 +140,8 @@ function Matrix({ rows }: { rows: MatrixRow[] }) {
                     </Link>
                   </td>
                   <td className="px-3">
-                    <Link to={`/issues?state=active&integration_type=${r.type_key}`} className="inline-flex items-center gap-2.5" aria-label={`${r.display_name} open issues`}>
+                    <Link to={`/issues?state=active&acknowledged=false&integration_type=${r.type_key}`} className="inline-flex items-center gap-2.5" aria-label={`${r.display_name} open issues not yet acknowledged`}
+                      title={(r as any).issues_acknowledged ? `${(r as any).issues_acknowledged} acknowledged issue(s) not shown` : undefined}>
                       <StateCount state="critical" count={r.issues_critical} /><StateCount state="warning" count={r.issues_warning} />
                     </Link>
                   </td>
@@ -187,7 +188,8 @@ function Sections({ s }: { s: Summary }) {
                 </Link>
                 {sec.pass_rate.not_assessed > 0 && <span className="text-stale"> · {sec.pass_rate.not_assessed} not assessed</span>}
                 {" · "}
-                <Link className="hover:underline" to={`/issues?state=active&integration_type=${SECTION_TYPES[key]}`}>{sec.open_issues} open issue{sec.open_issues === 1 ? "" : "s"}</Link>
+                <Link className="hover:underline" to={`/issues?state=active&acknowledged=false&integration_type=${SECTION_TYPES[key]}`}>{sec.open_issues} open issue{sec.open_issues === 1 ? "" : "s"}</Link>
+                {(sec as any).acknowledged_issues > 0 && <span className="text-fg-subtle"> · {(sec as any).acknowledged_issues} acknowledged not shown</span>}
               </div>
             ) : (
               <div className="mt-1.5 text-xs text-fg-subtle">No {sec.label.toLowerCase()} integration is connected, so this cannot be answered.</div>

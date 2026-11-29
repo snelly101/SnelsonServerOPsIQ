@@ -163,9 +163,14 @@ def build_summary(s: Session, now: datetime | None = None) -> dict[str, Any]:
     asset_counts = dict(s.execute(select(SourceRecord.instance_id, func.count()).where(
         SourceRecord.asset_type.is_not(None), SourceRecord.missing_since.is_(None)).group_by(SourceRecord.instance_id)).all())
     issue_by_inst: dict[Any, dict[str, int]] = {}
+    # per-integration counts are of issues nobody has acknowledged; the acknowledged remainder is reported beside them
     for i in open_issues:
         if i.technical_state == "open":
-            issue_by_inst.setdefault(i.instance_id, {"critical": 0, "warning": 0})[i.severity if i.severity in ("critical", "warning") else "warning"] += 1
+            e = issue_by_inst.setdefault(i.instance_id, {"critical": 0, "warning": 0, "acknowledged": 0})
+            if i.acknowledged_at is not None:
+                e["acknowledged"] += 1
+            else:
+                e[i.severity if i.severity in ("critical", "warning") else "warning"] += 1
     run_times = {
         iid: (att, ok) for iid, att, ok in s.execute(
             select(CollectionRun.instance_id, func.max(CollectionRun.started_at),
@@ -184,7 +189,7 @@ def build_summary(s: Session, now: datetime | None = None) -> dict[str, Any]:
             "instance_id": str(inst.id), "name": inst.name, "type_key": inst.type_key, "enabled": inst.enabled,
             "display_name": classes[inst.type_key].display_name if inst.type_key in classes else inst.type_key,
             "assets": asset_counts.get(inst.id, 0), "checks": cc,
-            "issues": issue_by_inst.get(inst.id, {"critical": 0, "warning": 0}),
+            "issues": issue_by_inst.get(inst.id, {"critical": 0, "warning": 0, "acknowledged": 0}),
             "last_attempt_at": att.isoformat() if att else None, "last_success_at": ok.isoformat() if ok else None,
             "next_run_at": next_runs[inst.id].isoformat() if next_runs.get(inst.id) else None,
             "assurance_status": a_status,
@@ -200,6 +205,7 @@ def build_summary(s: Session, now: datetime | None = None) -> dict[str, Any]:
             t[k] += cc.get(k, 0)
         t["issues_critical"] += row["issues"]["critical"]
         t["issues_warning"] += row["issues"]["warning"]
+        t["issues_acknowledged"] = t.get("issues_acknowledged", 0) + row["issues"]["acknowledged"]
         for k, pick in (("last_attempt_at", max), ("last_success_at", min), ("next_run_at", min)):
             vals = [v for v in (t[k], row[k]) if v]
             t[k] = pick(vals) if vals else None
@@ -240,7 +246,10 @@ def build_summary(s: Session, now: datetime | None = None) -> dict[str, Any]:
         sections[key] = {
             "label": label, "configured": bool(insts), "instances": len(insts), "checks": cc,
             "state": worst_state(cc) if insts else "not_configured", "pass_rate": pass_rate(cc),
-            "open_issues": sum(1 for i in open_issues if i.integration_type in types and i.technical_state == "open"),
+            "open_issues": sum(1 for i in open_issues if i.integration_type in types and i.technical_state == "open"
+                               and i.acknowledged_at is None),
+            "acknowledged_issues": sum(1 for i in open_issues if i.integration_type in types and i.technical_state == "open"
+                                       and i.acknowledged_at is not None),
             "assurance_status": assurance.overall_status(
                 [a.status for i in insts for a in a_by_inst.get(i.id, [])]) if insts else "not_collected",
         }
