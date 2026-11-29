@@ -57,6 +57,8 @@ export function Issues() {
   const i = summary.data?.issues;
 
   const quick = useMemo((): QuickFilter[] => [
+    { id: "attention", label: "Not acknowledged", filters: { state: "active", acknowledged: "false" } },
+    { id: "acked", label: "Acknowledged", filters: { state: "active", acknowledged: "true" } },
     { id: "active", label: "All active", filters: { state: "active" }, count: i ? i.open + i.unknown_state : null },
     { id: "crit-unack", label: "Critical, not acknowledged", filters: { state: "active", classification: "critical_unacknowledged" }, count: i?.critical_unacknowledged },
     { id: "new", label: "New today", filters: { state: "active", classification: "new" }, count: i?.new_today },
@@ -112,11 +114,11 @@ export function Issues() {
   return (
     <>
       <PageHeader title="Issues & Alerts"
-        description="One issue per fault, however many times it is detected. Severity is the technical state; acknowledgement, tickets and accepted risks never change it."
+        description="One issue per fault, however many times it is detected. This view opens on issues nobody has acknowledged yet; acknowledged issues stay open and keep their severity, and are under “Acknowledged” and “All active”."
         actions={<Button size="sm" onClick={() => setTicketsOpen(true)}><Tags /> Ticket references</Button>} />
       <DataTable<Issue>
         tableId="issues" endpoint="/issues" columns={columns} rowKey={(r) => r.id} quickFilters={quick} filters={filters}
-        defaultFilters={{ state: "active" }} passthrough={{ check_id: "Filtered by check", instance_id: "Filtered by instance", asset_id: "Filtered by asset" }}
+        defaultFilters={{ state: "active", acknowledged: "false" }} passthrough={{ check_id: "Filtered by check", instance_id: "Filtered by instance", asset_id: "Filtered by asset" }}
         searchable="Search issues" exportName="opsiq-issues" selectable={canWrite} refetchInterval={60_000}
         onRowClick={(r) => navigate(`/issues/${r.id}`)}
         emptyTitle={sp.get("state") === "resolved" ? "No resolved issues" : "No active issues"}

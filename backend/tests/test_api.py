@@ -310,3 +310,17 @@ def test_exclude_device_from_check_directly_from_an_issue(client, instance):
     collect(instance, "volumes")
     back = client.get("/api/issues?state=active&q=test-vol").json()["items"]
     assert len(back) == 1 and back[0]["id"] == issue["id"] and back[0]["recurrence_count"] == 1
+
+
+def test_acknowledged_issues_can_be_filtered_out_but_stay_open(client, instance):
+    _seed(instance)
+    login(client, "engineer")
+    all_active = client.get("/api/issues?state=active").json()
+    assert all_active["total"] == 2
+    iid = all_active["items"][0]["id"]
+    client.post(f"/api/issues/{iid}/actions", json={"action": "acknowledge"})
+    assert [i["id"] for i in client.get("/api/issues?state=active&acknowledged=true").json()["items"]] == [iid]
+    unack = client.get("/api/issues?state=active&acknowledged=false").json()
+    assert unack["total"] == 1 and unack["items"][0]["id"] != iid
+    assert client.get("/api/issues?state=active").json()["total"] == 2  # still open, still counted
+    assert client.get("/api/dashboard/summary").json()["issues"]["critical"] == 2

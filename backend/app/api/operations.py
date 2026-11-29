@@ -491,12 +491,17 @@ def _issue_filters(q, state, severity, workflow, classification, integration_typ
 @router.get("/issues", tags=["issues"])
 def list_issues(page: Page = Depends(), state: str = "active", severity: str = "", workflow: str = "", classification: str = "",
                 integration_type: str = "", instance_id: uuid.UUID | None = None, assignee: str = "", has_ticket: bool | None = None,
+                acknowledged: bool | None = None,
                 q: str = "", asset_id: uuid.UUID | None = None, older_than_days: int | None = Query(None, ge=1), ticket: str = "",
                 check_id: uuid.UUID | None = None, origin: str = "", format: str = "json",
                 user: User = Depends(read), db: Session = Depends(get_db)):
     now = utcnow()
     stmt = _issue_filters(select(Issue), state, severity, workflow, classification, integration_type, instance_id, assignee,
                           has_ticket, q, asset_id, older_than_days, ticket, check_id, origin, user, now)
+    if acknowledged is True:
+        stmt = stmt.where(Issue.acknowledged_at.is_not(None))
+    elif acknowledged is False:
+        stmt = stmt.where(Issue.acknowledged_at.is_(None))
     from sqlalchemy import case
     sev_rank = case((Issue.severity == "critical", 0), (Issue.severity == "warning", 1), else_=2)
     cols = {**ISSUE_COLS, "severity": sev_rank, "ninjaone_last_contact_at": _ninjaone_contact_expr()}
