@@ -126,6 +126,7 @@ class Matcher:
         self._asset_types: dict[uuid.UUID, str] = {}
         self._asset_members: dict[uuid.UUID, set[tuple[uuid.UUID, str]]] = defaultdict(set)
         self._rejected: set[tuple[int, uuid.UUID]] = set()
+        self._live_assets: set[uuid.UUID] = set()  # assets with at least one record still present in its source
         self._loaded = False
 
     def _load(self) -> None:
@@ -136,6 +137,8 @@ class Matcher:
         for aid, inst, kind in self.s.execute(select(SourceRecord.asset_id, SourceRecord.instance_id, SourceRecord.kind)
                                               .where(SourceRecord.asset_id.is_not(None))):
             self._asset_members[aid].add((inst, kind))
+        self._live_assets = set(self.s.execute(select(SourceRecord.asset_id).where(
+            SourceRecord.asset_id.is_not(None), SourceRecord.missing_since.is_(None)).distinct()).scalars())
         for rid, aid in self.s.execute(select(AssetMatchingDecision.source_record_id, AssetMatchingDecision.asset_id)
                                        .where(AssetMatchingDecision.decision == "rejected",
                                               AssetMatchingDecision.status == "active")):
@@ -163,6 +166,8 @@ class Matcher:
         (incremental update of the already-built indexes; O(identifiers), not O(assets))."""
         self._asset_types[asset_id] = asset_type
         self._asset_members[asset_id].add((rec.instance_id, rec.kind))
+        if rec.missing_since is None:
+            self._live_assets.add(asset_id)
         for key, idx in self._idx.items():
             tt, anchor, _ = key
             if anchor in rec.identifiers and (tt is None or tt == rec.integration_type):
@@ -191,6 +196,7 @@ class Matcher:
             cand: set[uuid.UUID] | None = None
             matched: list[dict] = []
             optional_total = optional_hit = 0
+            optional: list[tuple[dict, set[uuid.UUID]]] = []
             ok = True
             for c in rule.conditions or []:
                 a, ta = c["anchor"], c.get("target_anchor") or c["anchor"]
@@ -208,10 +214,7 @@ class Matcher:
                     cand = set(hits) if cand is None else cand & hits
                     matched.append({"anchor": mine, "target_anchor": theirs, "value": val, "required": True})
                 else:
-                    optional_total += 1
-                    if cand is not None and cand & hits:
-                        optional_hit += 1
-                        matched.append({"anchor": mine, "target_anchor": theirs, "value": val, "required": False})
+                    optional.append(({"anchor": mine, "target_anchor": theirs, "value": val, "required": False}, hits))
             if not ok or not cand:
                 continue
             cand = {
@@ -224,9 +227,29 @@ class Matcher:
             }
             if not cand:
                 continue
+            tie_break = None
+            if len(cand) > 1:
+                # Several assets share the required identifiers - typically a duplicate or stale
+                # device record inside the other platform. Narrow only on positive evidence:
+                # 1) candidates that still exist in their source beat ones that have gone missing;
+                live = cand & self._live_assets
+                if 0 < len(live) < len(cand):
+                    cand, tie_break = live, "ignored candidate(s) no longer present in their source"
+                # 2) candidates that also match the supporting anchors beat ones that do not.
+                for _m, hits in optional:
+                    narrowed = cand & hits
+                    if 0 < len(narrowed) < len(cand):
+                        cand, tie_break = narrowed, "chosen by supporting anchor"
+            optional_total = len(optional)
+            for m, hits in optional:
+                if cand & hits:
+                    optional_hit += 1
+                    matched.append(m)
             conf = min(0.99, rule.confidence + 0.03 * optional_hit - (0.05 if optional_total and not optional_hit else 0))
             reason = {"rule": rule.name, "rule_version": rule.version, "matched": matched,
                       "target_type": target_type}
+            if tie_break:
+                reason["tie_break"] = tie_break
             if len(cand) > 1:
                 if ambiguous is None:
                     ambiguous = Proposal(rec.id, "ambiguous", None, rule, conf,

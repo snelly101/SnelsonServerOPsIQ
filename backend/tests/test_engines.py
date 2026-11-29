@@ -457,3 +457,51 @@ def test_chassis_type_comes_from_the_source_that_knows():
     assert a.asset_type == "windows_desktop"
     correlation._resolve_asset(a, [rec("ninjaone", "physical_server"), rec("vmware_vcenter", "virtual_machine")], {}, None, utcnow())
     assert a.asset_type == "virtual_machine"
+
+
+def _serial_rule(s):
+    s.add(AssetMatchingRule(name="serial+host", source_type="fake", target_type="fake", confidence=0.95,
+                            conditions=[{"anchor": "serial_number", "transforms": ["normalise_serial"], "required": True},
+                                        {"anchor": "hostname", "transforms": ["lower", "strip_domain"], "required": False}]))
+
+
+def test_duplicate_serial_is_resolved_by_supporting_hostname(instance):
+    """Two records in the other platform share a serial (e.g. a re-used or duplicated device entry);
+    only one also has the same computer name -> that one is linked."""
+    b = _two_instances(instance)
+    with session_scope() as s:
+        _serial_rule(s)
+    FakeConnector.script["devices"] = CategoryResult(
+        records=[device(1, "zt6045", serial="PW09AZ1C"), device(2, "old-name", serial="PW09AZ1C")], source_reported_count=2)
+    collect(instance)
+    FakeConnector.script["devices"] = CategoryResult(records=[device(9, "ZT6045", serial="PW09AZ1C")], source_reported_count=1)
+    collect(b)
+    with session_scope() as s:
+        by_id = {r.source_id: r for r in s.execute(select(SourceRecord)).scalars()}
+        assert by_id["9"].asset_id == by_id["1"].asset_id != by_id["2"].asset_id
+        d = s.execute(select(AssetMatchingDecision).where(AssetMatchingDecision.decision == "auto_linked")).scalar_one()
+        assert d.reason["tie_break"] == "chosen by supporting anchor"
+
+
+def test_duplicate_serial_prefers_record_still_present_and_true_ties_stay_ambiguous(instance):
+    b = _two_instances(instance)
+    with session_scope() as s:
+        _serial_rule(s)
+    FakeConnector.script["devices"] = CategoryResult(
+        records=[device(1, "pc-a", serial="DUP9"), device(2, "pc-a", serial="DUP9"), device(3, "pc-b", serial="TIE1"),
+                 device(4, "pc-b", serial="TIE1")], source_reported_count=4)
+    collect(instance)
+    FakeConnector.script["devices"] = CategoryResult(  # record 1 is removed from the source (stale duplicate cleaned up)
+        records=[device(2, "pc-a", serial="DUP9"), device(3, "pc-b", serial="TIE1"), device(4, "pc-b", serial="TIE1")],
+        source_reported_count=3)
+    collect(instance)
+    FakeConnector.script["devices"] = CategoryResult(
+        records=[device(8, "pc-a", serial="DUP9"), device(9, "pc-b", serial="TIE1")], source_reported_count=2)
+    collect(b)
+    with session_scope() as s:
+        by = {(str(r.instance_id), r.source_id): r for r in s.execute(select(SourceRecord)).scalars()}
+        assert by[(str(b), "8")].asset_id == by[(str(instance), "2")].asset_id  # the live one, not the missing one
+        tie = by[(str(b), "9")]
+        assert tie.asset_id not in (by[(str(instance), "3")].asset_id, by[(str(instance), "4")].asset_id)
+        pend = s.execute(select(AssetMatchingDecision).where(AssetMatchingDecision.status == "pending")).scalar_one()
+        assert pend.decision == "ambiguous" and pend.source_record_id == tie.id
