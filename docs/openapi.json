@@ -3842,6 +3842,46 @@
     }
    }
   },
+  "/api/issues/exclude": {
+   "post": {
+    "tags": [
+     "issues"
+    ],
+    "summary": "Exclude From Check",
+    "description": "Exempt the device behind each issue from the check that raised it (e.g. the agent cannot be\ninstalled). Creates an audited exclusion with reason, owner and optional expiry.",
+    "operationId": "exclude_from_check_api_issues_exclude_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/app__api__operations__ExcludeIn"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
   "/api/issues/bulk": {
    "post": {
     "tags": [
@@ -4979,7 +5019,7 @@
      "content": {
       "application/json": {
        "schema": {
-        "$ref": "#/components/schemas/ExcludeIn"
+        "$ref": "#/components/schemas/app__api__assets__ExcludeIn"
        }
       }
      }
@@ -6306,23 +6346,6 @@
     "title": "DryRunIn",
     "description": "Preview: saved rules with the supplied draft rules replacing/adding to them. Nothing is changed."
    },
-   "ExcludeIn": {
-    "properties": {
-     "note": {
-      "type": "string",
-      "maxLength": 2000,
-      "title": "Note",
-      "default": ""
-     },
-     "excluded": {
-      "type": "boolean",
-      "title": "Excluded",
-      "default": true
-     }
-    },
-    "type": "object",
-    "title": "ExcludeIn"
-   },
    "ExclusionIn": {
     "properties": {
      "kind": {
@@ -7325,6 +7348,23 @@
     ],
     "title": "WindowIn"
    },
+   "app__api__assets__ExcludeIn": {
+    "properties": {
+     "note": {
+      "type": "string",
+      "maxLength": 2000,
+      "title": "Note",
+      "default": ""
+     },
+     "excluded": {
+      "type": "boolean",
+      "title": "Excluded",
+      "default": true
+     }
+    },
+    "type": "object",
+    "title": "ExcludeIn"
+   },
    "app__api__assets__RuleIn": {
     "properties": {
      "name": {
@@ -7422,6 +7462,50 @@
      "conditions"
     ],
     "title": "RuleIn"
+   },
+   "app__api__operations__ExcludeIn": {
+    "properties": {
+     "ids": {
+      "items": {
+       "type": "string",
+       "format": "uuid"
+      },
+      "type": "array",
+      "maxItems": 500,
+      "minItems": 1,
+      "title": "Ids"
+     },
+     "reason": {
+      "type": "string",
+      "maxLength": 2000,
+      "minLength": 3,
+      "title": "Reason"
+     },
+     "owner_name": {
+      "type": "string",
+      "maxLength": 256,
+      "title": "Owner Name",
+      "default": ""
+     },
+     "expires_at": {
+      "anyOf": [
+       {
+        "type": "string",
+        "format": "date-time"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Expires At"
+     }
+    },
+    "type": "object",
+    "required": [
+     "ids",
+     "reason"
+    ],
+    "title": "ExcludeIn"
    },
    "app__api__platform__RuleIn": {
     "properties": {

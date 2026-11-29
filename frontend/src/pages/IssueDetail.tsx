@@ -77,6 +77,7 @@ export function IssueDetail() {
             {!resolved && !activeRisk && <Button size="sm" onClick={() => setDialog("accept_risk")}><ShieldQuestion /> Accept risk</Button>}
             {!resolved && activeRisk && <Button size="sm" onClick={() => simple.mutate({ action: "revoke_risk" })}><ShieldOff /> Revoke accepted risk</Button>}
             {!resolved && i.workflow_state !== "suppressed" && <Button size="sm" onClick={() => setDialog("suppress")}><EyeOff /> Suppress temporarily</Button>}
+            {!resolved && can("policies.write") && i.check && <Button size="sm" onClick={() => setDialog("exclude")}><ShieldOff /> Exclude from this check…</Button>}
             {!resolved && canResolve && <Button size="sm" variant="ghost" className="text-crit" onClick={() => setDialog("resolve")}>Administrative resolution…</Button>}
           </div>
         )}

@@ -283,3 +283,30 @@ def test_issue_list_shows_last_ninjaone_check_in(client, instance):
     assert all(v["ninjaone_last_contact_at"] is None for k, v in items.items() if k != iid)
     first = client.get("/api/issues?state=active&sort=-ninjaone_last_contact_at").json()["items"][0]
     assert first["id"] == iid  # sortable, devices without NinjaOne last
+
+
+def test_exclude_device_from_check_directly_from_an_issue(client, instance):
+    """From the issues list: the device is exempted with a recorded reason, the issue closes at
+    once, the next evaluation does not re-raise it, and ending the exclusion brings it back."""
+    _seed(instance)
+    login(client, "engineer")
+    issue = client.get("/api/issues?q=test-vol").json()["items"][0]
+    body = {"ids": [issue["id"]], "reason": "Appliance volume, capacity managed by vendor", "owner_name": "Storage team"}
+    assert client.post("/api/issues/exclude", json=body).status_code == 403  # engineers cannot create exceptions
+    login(client, "it_manager")
+    assert client.post("/api/issues/exclude", json={**body, "reason": "x"}).status_code == 422
+    r = client.post("/api/issues/exclude", json=body).json()
+    assert r == {"done": 1, "skipped": []}
+    after = client.get(f"/api/issues/{issue['id']}").json()
+    assert after["technical_state"] == "resolved" and after["resolution_method"] == "no_longer_applicable"
+    assert "excluded by policy" in after["resolution_note"]
+    ex = client.get("/api/exclusions?active=true").json()
+    assert len(ex) == 1 and ex[0]["reason"].startswith("Appliance") and ex[0]["owner_name"] == "Storage team"
+    assert ex[0]["check_keys"] == ["fake.volume.free_space"]  # limited to the check that raised the issue
+    collect(instance, "volumes")  # still 5% free, but exempt
+    assert client.get("/api/issues?state=active&q=test-vol").json()["total"] == 0
+    assert "exclusion.create" in [a["action"] for a in client.get("/api/audit?page_size=50").json()["items"]]
+    assert client.delete(f"/api/exclusions/{ex[0]['id']}").status_code == 200
+    collect(instance, "volumes")
+    back = client.get("/api/issues?state=active&q=test-vol").json()["items"]
+    assert len(back) == 1 and back[0]["id"] == issue["id"] and back[0]["recurrence_count"] == 1

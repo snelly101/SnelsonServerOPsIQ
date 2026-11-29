@@ -586,6 +586,26 @@ def _apply(db: Session, targets: list[Issue], body: IssueAction, user: User) -> 
         raise HTTPException(422, str(e)) from e
 
 
+class ExcludeIn(BaseModel):
+    ids: list[uuid.UUID] = Field(min_length=1, max_length=500)
+    reason: str = Field(min_length=3, max_length=2000)
+    owner_name: str = Field("", max_length=256)
+    expires_at: datetime | None = None
+
+
+@router.post("/issues/exclude", tags=["issues"])
+def exclude_from_check(body: ExcludeIn, user: User = Depends(require("policies.write")), db: Session = Depends(get_db)):
+    """Exempt the device behind each issue from the check that raised it (e.g. the agent cannot be
+    installed). Creates an audited exclusion with reason, owner and optional expiry."""
+    targets = db.execute(select(Issue).where(Issue.id.in_(body.ids))).scalars().all()
+    if len(targets) != len(set(body.ids)):
+        raise HTTPException(404, "one or more issues were not found")
+    try:
+        return issues.exclude_from_check(db, targets, user, body.reason, body.owner_name, body.expires_at)
+    except issues.WorkflowError as e:
+        raise HTTPException(422, str(e)) from e
+
+
 @router.post("/issues/bulk", tags=["issues"])
 def bulk_action(body: BulkAction, user: User = Depends(require("issues.write")), db: Session = Depends(get_db)):
     if body.action in ("resolve", "accept_risk"):

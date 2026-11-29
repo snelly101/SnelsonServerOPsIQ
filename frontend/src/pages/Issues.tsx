@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { CheckCheck, Tags, Ticket, UserPlus } from "lucide-react";
+import { CheckCheck, ShieldOff, Tags, Ticket, UserPlus } from "lucide-react";
 import { useMemo, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { IssueActionDialog, type IssueDialogKind } from "@/components/issues/IssueDialogs";
@@ -128,6 +128,7 @@ export function Issues() {
               <Button size="sm" onClick={() => setDialog({ kind: "acknowledge", ids, clear })}><CheckCheck /> Acknowledge</Button>
               <Button size="sm" onClick={() => setDialog({ kind: "assign", ids, clear })}><UserPlus /> Assign</Button>
               <Button size="sm" onClick={() => setDialog({ kind: "ticket", ids, clear })}><Ticket /> Link helpdesk ticket</Button>
+              {can("policies.write") && <Button size="sm" onClick={() => setDialog({ kind: "exclude", ids, clear })}><ShieldOff /> Exclude from this check…</Button>}
             </>
           );
         }} />

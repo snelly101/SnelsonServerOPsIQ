@@ -359,6 +359,50 @@ def administrative_resolve(s: Session, issue: Issue, user: User, note: str) -> N
                  {"technical_state": "resolved", "note": note})
 
 
+def exclude_from_check(s: Session, targets: list[Issue], user: User, reason: str, owner_name: str = "",
+                       expires_at: datetime | None = None) -> dict[str, Any]:
+    """Create an audited exclusion from an issue: "this device is not required to pass this check".
+
+    The exclusion targets the issue's asset (or its source object when it has no asset). For
+    endpoint-protection and backup coverage it uses the matching exclusion kind, so the device is
+    exempt from that requirement as a whole; for any other check it is limited to that one check.
+    The issue is closed at once as excluded by policy and re-opens only if the exclusion ends
+    while the fault is still present."""
+    from app.engines.checks import KIND_CHECK_HINTS
+    from app.models import CheckDefinition, Exclusion
+
+    if len(reason.strip()) < 3:
+        raise WorkflowError("a reason is required to exclude a device from a check")
+    now = utcnow()
+    if expires_at is not None and expires_at <= now:
+        raise WorkflowError("expiry must be in the future")
+    owner_name = owner_name.strip() or user.display_name
+    done, skipped = 0, []
+    for issue in targets:
+        check = s.get(CheckDefinition, issue.check_id) if issue.check_id else None
+        if check is None or (issue.asset_id is None and issue.source_record_id is None):
+            skipped.append({"id": str(issue.id), "reason": "this issue is not tied to a check on a device or object"})
+            continue
+        kind, check_keys = "other", [check.key]
+        for k in ("no_endpoint_protection_required", "no_backup_required"):
+            if any(h in check.key for h in KIND_CHECK_HINTS[k]) and check.evaluator == "coverage":
+                kind, check_keys = k, []
+        ex = Exclusion(kind=kind, asset_id=issue.asset_id,
+                       source_record_id=None if issue.asset_id else issue.source_record_id, check_keys=check_keys,
+                       reason=reason.strip(), owner_name=owner_name, expires_at=expires_at, created_by_name=user.display_name)
+        s.add(ex)
+        s.flush()
+        audit.record(s, _actor(user), "exclusion.create", "exclusion", ex.id, None,
+                     {"kind": kind, "check": check.key, "issue": str(issue.id), "asset_id": str(issue.asset_id) if issue.asset_id else None,
+                      "reason": ex.reason, "owner": owner_name, "expires_at": expires_at.isoformat() if expires_at else None})
+        _activity(s, issue, "excluded_from_check", {"reason": ex.reason, "owner": owner_name, "kind": kind,
+                                                    "expires_at": expires_at.isoformat() if expires_at else None}, _actor(user))
+        if issue.technical_state != "resolved":
+            _resolve(s, issue, now, "no_longer_applicable", f"excluded by policy ({kind}): {ex.reason}", None, _actor(user))
+        done += 1
+    return {"done": done, "skipped": skipped}
+
+
 def expire_sweep(s: Session, now: datetime | None = None) -> dict[str, int]:
     """Return expired accepted risks and suppressions to the active investigation queue."""
     from app.engines import notifications
