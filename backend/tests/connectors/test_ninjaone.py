@@ -323,3 +323,16 @@ async def test_duplicate_device_names_keep_only_the_most_recent_contact():
     fake.routes["/v2/devices-detailed"] = by_after([old, new, other])
     res = await make(fake, latest_contact_wins_for_duplicate_names=False).collect("devices", None, True)
     assert len(res.records) == 3 and not res.skipped
+
+
+async def test_cloud_monitors_are_not_collected_as_devices():
+    fake = Fake()
+    devs = [device(1, "WINDOWS_WORKSTATION"), device(2, "CLOUD_MONITOR_TARGET", systemName="Head office ping"),
+            device(3, "CLOUD_MONITOR_TARGET", systemName="Website"), device(4, "WINDOWS_SERVER")]
+    fake.routes["/v2/devices-detailed"] = by_after(devs)
+    res = await make(fake).collect("devices", None, True)
+    assert sorted(r.source_id for r in res.records) == ["1", "4"]
+    assert [(s.ref, s.detail["count"]) for s in res.skipped] == [("node_class:CLOUD_MONITOR_TARGET", 2)]
+    fake.routes["/v2/devices-detailed"] = by_after(devs)
+    res = await make(fake, excluded_node_class_prefixes=[]).collect("devices", None, True)
+    assert len(res.records) == 4 and not res.skipped

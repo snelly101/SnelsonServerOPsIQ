@@ -124,6 +124,11 @@ class NinjaOneConfig(BaseConfig):
     # ...but only for these NinjaOne device classes. Servers (Windows or Linux) and every other
     # class are always collected in full, even when two share a name.
     duplicate_name_node_classes: list[str] = ["WINDOWS_WORKSTATION"]
+    # NinjaOne entries that are not devices. Cloud monitors are ping / HTTP checks of a site, so
+    # they are left out of the inventory and of every device check. Matched as a prefix of the
+    # NinjaOne node class (CLOUD_MONITOR matches CLOUD_MONITOR_TARGET). Their NinjaOne alerts are
+    # still collected by the alerts category.
+    excluded_node_class_prefixes: list[str] = ["CLOUD_MONITOR"]
 
 
 def _chk(key: str, name: str, group: str, category: str, kind: str, evaluator: str, spec: dict,
@@ -348,6 +353,21 @@ class NinjaOneConnector(Connector):
                                                    reason="device without id"))
                 continue
             valid.append(d)
+        prefixes = tuple(p.upper() for p in self.config.excluded_node_class_prefixes if p)  # type: ignore[attr-defined]
+        if prefixes:
+            excluded: dict[str, int] = {}
+            kept: list[dict] = []
+            for d in valid:
+                nc = str(d.get("nodeClass") or "").upper()
+                if nc.startswith(prefixes):
+                    excluded[nc] = excluded.get(nc, 0) + 1
+                else:
+                    kept.append(d)
+            valid = kept
+            for nc, n in sorted(excluded.items()):  # one summary line per class, not one per monitor
+                result.skipped.append(RecordIssue(
+                    ref=f"node_class:{nc}", reason=f"{n} NinjaOne {nc} entr{'y' if n == 1 else 'ies'} left out: not devices "
+                                                   "(integration setting 'excluded node class prefixes')", detail={"count": n}))
         superseded: dict[Any, tuple[Any, str]] = {}
         if self.config.latest_contact_wins_for_duplicate_names:  # type: ignore[attr-defined]
             by_name: dict[str, list[dict]] = {}
