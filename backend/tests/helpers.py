@@ -91,3 +91,12 @@ def login(client, role="administrator", email=None):
     assert r.status_code == 200, r.text
     client.headers["X-CSRF-Token"] = r.json()["csrf_token"]
     return client
+
+
+@register
+class FakeConnector2(FakeConnector):
+    """A second platform type for cross-platform (coverage) tests; shares FakeConnector.script."""
+
+    type_key = "fake2"
+    display_name = "Fake Platform 2 (tests)"
+    default_checks = ()

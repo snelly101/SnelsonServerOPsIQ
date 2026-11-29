@@ -558,3 +558,50 @@ def test_bulk_confirm_skips_ambiguous_and_is_audited(client, instance):
         assert s.execute(select(func.count()).select_from(AuditLog).where(AuditLog.action == "asset.confirm_match")).scalar_one() == 2
     login(client, "viewer")
     assert client.post("/api/correlation/decisions/bulk", json={"ids": [1], "action": "reject"}).status_code == 403
+
+
+def test_coverage_is_unknown_not_missing_when_an_unmatched_record_has_the_same_name(instance):
+    """A device whose protection record exists but has not been matched yet must not be reported
+    as unprotected; one with no such record anywhere must be."""
+    from app.core.crypto import encrypt_secrets
+    from app.engines import bootstrap, coverage
+    from app.models import CheckDefinition, CheckState, IntegrationInstance, Issue
+    with session_scope() as s:
+        b = IntegrationInstance(type_key="fake2", name="Protection", config={}, secrets_encrypted=encrypt_secrets({"token": "x"}))
+        s.add(b)
+        s.add(CheckDefinition(key="coverage.test_protection", name="Devices without protection", integration_type="fake",
+                              category="coverage", record_kind="*", evaluator="coverage",
+                              spec={"population_asset_types": ["physical_server"], "required_type": "fake2", "severity": "warning"},
+                              warning=None, critical=None, freshness_minutes=120))
+        s.add(AssetMatchingRule(name="serial x", source_type="fake", target_type="fake2", confidence=0.95,
+                                conditions=[{"anchor": "serial_number", "transforms": ["normalise_serial"], "required": True}]))
+        s.flush()
+        bootstrap.sync_schedules(s, b)
+        b_id = b.id
+    FakeConnector.script = {"devices": CategoryResult(
+        records=[device(1, "pc-linked", serial="S1"), device(2, "PC-NameOnly.corp.example", serial="S2"), device(3, "pc-bare", serial="S3")],
+        source_reported_count=3), "alerts": CategoryResult(source_reported_count=0), "volumes": CategoryResult(source_reported_count=0)}
+    collect(instance)
+    FakeConnector.script["devices"] = CategoryResult(  # protection platform: one matches by serial, one only shares the name
+        records=[device(11, "pc-linked", serial="S1"), device(12, "pc-nameonly", serial="OTHER")], source_reported_count=2)
+    collect(b_id)
+    with session_scope() as s:
+        coverage.evaluate_coverage(s)
+    with session_scope() as s:
+        st, = [x for x in s.execute(select(CheckState).join(CheckDefinition, CheckDefinition.id == CheckState.check_id)
+                                    .where(CheckDefinition.key == "coverage.test_protection")).scalars()]
+        assert (st.assessed_count, st.affected_count, st.unknown_count) == (3, 1, 1)
+        assert st.state == "warning" and st.evidence["possible_unconfirmed_matches"] == 1
+        issues_ = s.execute(select(Issue).where(Issue.technical_state == "open")).scalars().all()
+        assert [i.title for i in issues_] == ["Devices without protection: pc-bare"]
+    # engineer confirms the name-only pair (here: a manual link) -> covered
+    with session_scope() as s:
+        rec = s.execute(select(SourceRecord).where(SourceRecord.source_id == "12")).scalar_one()
+        target = s.execute(select(SourceRecord).where(SourceRecord.source_id == "2")).scalar_one()
+        from app.models import Asset
+        correlation.manual_link(s, rec, s.get(Asset, target.asset_id), audit.Actor(None, "eng"))
+    with session_scope() as s:
+        coverage.evaluate_coverage(s)
+        st = s.execute(select(CheckState).join(CheckDefinition, CheckDefinition.id == CheckState.check_id)
+                       .where(CheckDefinition.key == "coverage.test_protection")).scalar_one()
+        assert (st.affected_count, st.unknown_count) == (1, 0)

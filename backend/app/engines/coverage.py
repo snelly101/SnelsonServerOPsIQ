@@ -143,6 +143,15 @@ def evaluate_coverage(s: Session, now: datetime | None = None) -> int:
     return n
 
 
+def _norm_name(v: object) -> str | None:
+    if not v or not isinstance(v, str):
+        return None
+    n = v.strip().lower()
+    if not n:
+        return None
+    return n if n.replace(".", "").isdigit() else n.split(".")[0]
+
+
 def _evaluate_population(s: Session, ev: Evaluation, spec: dict, excl: ExclusionIndex, maint: MaintenanceIndex) -> None:
     check, inst = ev.check, ev.instance
     types = spec.get("population_asset_types") or []
@@ -155,7 +164,23 @@ def _evaluate_population(s: Session, ev: Evaluation, spec: dict, excl: Exclusion
         covered = set(s.execute(select(SourceRecord.asset_id).where(
             SourceRecord.asset_id.in_(asset_ids), SourceRecord.integration_type == spec.get("required_type"),
             SourceRecord.asset_type.is_not(None), SourceRecord.missing_since.is_(None))).scalars())
+    # Computer names of every required-platform record that exists but is not on one of these
+    # assets. A population record with such a name is very likely covered by a record that simply
+    # has not been matched yet, so reporting it as "missing" would be a false alarm: the honest
+    # answer is "unknown until the match is confirmed".
+    unmatched_names: set[str] = set()
+    q = select(SourceRecord.name, SourceRecord.identifiers, SourceRecord.asset_id).where(
+        SourceRecord.integration_type == spec.get("required_type"), SourceRecord.asset_type.is_not(None),
+        SourceRecord.missing_since.is_(None))
+    for name, idents, aid in s.execute(q):
+        if aid in covered:
+            continue
+        for v in ((idents or {}).get("hostname"), (idents or {}).get("vm_name"), name):
+            n = _norm_name(v)
+            if n:
+                unmatched_names.add(n)
     severity = spec.get("severity", "warning")
+    possible = 0
     for rec in recs:
         ex = excl.match(rec, check.key)
         if ex is not None:
@@ -172,6 +197,14 @@ def _evaluate_population(s: Session, ev: Evaluation, spec: dict, excl: Exclusion
             ev.unknown_ids[rec.id] = "record has not been correlated to an asset yet"
         elif rec.asset_id in covered:
             ev.healthy_ids.add(rec.id)
+        elif {_norm_name((rec.identifiers or {}).get("hostname")), _norm_name((rec.identifiers or {}).get("vm_name")),
+              _norm_name(rec.name)} & unmatched_names:
+            possible += 1
+            ev.unknown += 1
+            ev.unknown_ids[rec.id] = (f"a {spec.get('required_type')} record with the same name exists but has not been "
+                                      "matched to this asset - confirm or reject it under Asset Correlation")
         else:
             ev.findings.append(Finding(rec, severity, "not present", spec.get("required_type"), "definition",
                                        in_maintenance=maint.covers(inst, check, rec.asset_id) is not None))
+    if possible:
+        ev.evidence["possible_unconfirmed_matches"] = possible
