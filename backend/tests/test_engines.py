@@ -1136,3 +1136,18 @@ def test_trend_protection_status_check_no_longer_claims_protection_is_disabled()
         c = s.execute(select(CheckDefinition).where(CheckDefinition.key == "trend_vision_one.endpoint.protection_status")).scalar_one()
         assert "disabled" not in c.name.lower() and c.spec["critical"] == [] and "off" in c.spec["warning"]
         assert c.applicability == [{"field": "edr_connectivity", "op": "eq", "value": "connected"}]  # offline machines are not assessed
+
+
+def test_disabled_tls_verification_is_a_warning_that_does_not_lower_data_assurance(instance):
+    from app.models import AssuranceResult, IntegrationInstance
+    with session_scope() as s:
+        s.get(IntegrationInstance, instance).config = {"base_url": "https://fake.corp.example", "verify_tls": False}
+    FakeConnector.script["devices"] = CategoryResult(records=[device(i) for i in range(3)], source_reported_count=3)
+    out = collect(instance)
+    assert out.status == "success"
+    with session_scope() as s:
+        run = s.get(CollectionRun, out.run_id)
+        assert any("TLS certificate verification is disabled" in w for w in run.warnings)  # still visible on the run
+        a = s.execute(select(AssuranceResult).where(AssuranceResult.run_id == out.run_id)).scalar_one()
+        assert a.status == "verified" and a.exceptions == []
+        assert a.evidence["notices"] == ["TLS certificate verification is disabled for this instance"]

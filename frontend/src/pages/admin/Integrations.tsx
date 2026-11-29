@@ -142,7 +142,7 @@ export const runColumns: Column<Run>[] = [
   { id: "received", header: "Received", sortKey: "received_count", align: "right", width: 95, cell: (r) => formatNumber(r.received_count) },
   { id: "rejected", header: "Rejected", align: "right", width: 90, cell: (r) => <span className={r.rejected_count ? "text-warn font-medium" : ""}>{r.rejected_count}</span> },
   { id: "requests", header: "API requests", align: "right", width: 110, defaultHidden: true, cell: (r) => `${r.request_count}${r.retry_count ? ` (${r.retry_count} retries)` : ""}` },
-  { id: "detail", header: "Problem", width: 420, cell: (r) => r.error_message ? <span className="text-xs text-crit"><span className="font-mono">{r.error_class}</span>: {r.error_message}</span> : r.warnings?.length ? <span className="text-xs text-warn">{r.warnings.join("; ")}</span> : <span className="text-fg-subtle">—</span> },
+  { id: "detail", header: "Errors and warnings", width: 420, cell: (r) => r.error_message ? <span className="text-xs text-crit"><span className="font-mono">{r.error_class}</span>: {r.error_message}</span> : r.warnings?.length ? <span className="text-xs text-warn">Warning: {r.warnings.join("; ")}</span> : <span className="text-fg-subtle">—</span> },
 ];
 
 function CollectionLog({ instances }: { instances: any[] }) {

@@ -144,8 +144,14 @@ def evaluate_run(s: Session, run_id: uuid.UUID, evaluated: dict[str, int] | None
             exc("records_missing", f"{run.missing_count} previously known record(s) no longer returned by source "
                                    "(flagged missing, not deleted)", count=run.missing_count)
         for w in run.warnings or []:
-            if "TLS" in w or "Post-processing" in w:
+            # A disabled TLS check is a security notice about the connection, not evidence that
+            # records were lost or altered in collection: it stays on the run and in this
+            # evidence as a warning, but does not lower the data assurance status.
+            if "Post-processing" in w:
                 exc("warning", w)
+        notices = [w for w in run.warnings or [] if "TLS" in w]
+        if notices:
+            evidence["notices"] = notices
         if run.status == "partial" or not reconciles:
             res.status = "partial"
         elif basis != "source":

@@ -55,7 +55,7 @@ export function IntegrationDetail() {
           <span><span className="font-semibold text-warn">Connector not validated against a live system.</span> It was implemented from vendor documentation with mocked tests. Treat early results with care and compare with the source platform.{i.docs_verified && <span className="block text-fg-muted mt-0.5">Documentation basis: {i.docs_verified}</span>}</span>
         </p>
       )}
-      {i.config?.verify_tls === false && <p role="alert" className="mb-3 rounded-md border border-crit/40 bg-crit-soft px-3.5 py-2 text-xs text-crit font-medium">TLS certificate verification is disabled for this instance. Supply the enterprise CA bundle and re-enable it.</p>}
+      {i.config?.verify_tls === false && <p role="status" className="mb-3 rounded-md border border-warn/40 bg-warn-soft px-3.5 py-2 text-xs text-warn">Warning: TLS certificate verification is switched off for this instance, so OpsIQ does not check that it is talking to the genuine server. Collection and data assurance results are not affected. To remove this warning, add the server’s certificate or your enterprise CA to the CA bundle and switch verification back on.</p>}
 
       <Tabs defaultValue="collection">
         <TabsList><TabsTrigger value="collection">Collection</TabsTrigger><TabsTrigger value="settings">Settings</TabsTrigger><TabsTrigger value="capabilities">Capabilities</TabsTrigger><TabsTrigger value="runs">Recent runs</TabsTrigger></TabsList>

@@ -63,7 +63,7 @@ export function SchemaForm({ schema, value, onChange, disabled, errors }: {
           return (
             <div key={k}>
               <Toggle label={label} hint={p.description} disabled={disabled} checked={Boolean(cur ?? p.default)} onChange={(v) => set(k, v)} />
-              {k === "verify_tls" && cur === false && <p role="alert" className="mt-1 text-xs text-warn">TLS certificate verification is disabled. Use only temporarily; this is flagged on every collection and in Daily Assurance. Prefer supplying your enterprise CA bundle.</p>}
+              {k === "verify_tls" && cur === false && <p role="status" className="mt-1 text-xs text-warn">TLS certificate verification is off: OpsIQ will not check the server’s identity. This is shown as a warning on the integration and its runs; it does not fail collections or lower data assurance. Supplying your enterprise CA bundle is the better fix.</p>}
               {errors?.[k] && <p role="alert" className="text-xs text-crit">{errors[k]}</p>}
             </div>
           );
