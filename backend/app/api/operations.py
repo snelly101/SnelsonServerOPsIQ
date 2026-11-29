@@ -407,6 +407,28 @@ def _issue(i: Issue, now: datetime, names: dict | None = None, users: dict | Non
                age_days=round((now - i.opened_at).total_seconds() / 86400, 1))
 
 
+def _ninjaone_contact_expr():
+    """Latest NinjaOne last-contact time of the device behind an issue (via its asset), as ISO text."""
+    return (select(func.max(func.jsonb_extract_path_text(SourceRecord.attributes, "last_contact_at")))
+            .where(SourceRecord.asset_id == Issue.asset_id, SourceRecord.integration_type == "ninjaone",
+                   SourceRecord.kind == "device", SourceRecord.missing_since.is_(None))
+            .correlate(Issue).scalar_subquery())
+
+
+def _add_ninjaone_contact(db: Session, items: list[dict]) -> list[dict]:
+    """Adds ``ninjaone_last_contact_at`` (None when the device has no NinjaOne record)."""
+    asset_ids = {uuid.UUID(i["asset_id"]) for i in items if i.get("asset_id")}
+    seen: dict[str, str] = {}
+    if asset_ids:
+        q = select(SourceRecord.asset_id, func.max(func.jsonb_extract_path_text(SourceRecord.attributes, "last_contact_at"))).where(
+            SourceRecord.asset_id.in_(asset_ids), SourceRecord.integration_type == "ninjaone", SourceRecord.kind == "device",
+            SourceRecord.missing_since.is_(None)).group_by(SourceRecord.asset_id)
+        seen = {str(a): t for a, t in db.execute(q) if t}
+    for i in items:
+        i["ninjaone_last_contact_at"] = seen.get(i.get("asset_id") or "")
+    return items
+
+
 def _issue_filters(q, state, severity, workflow, classification, integration_type, instance_id, assignee, has_ticket,
                    search, asset_id, older_than_days, ticket, check_id, origin, user, now):
     if classification == "resolved_today":
@@ -477,20 +499,22 @@ def list_issues(page: Page = Depends(), state: str = "active", severity: str = "
                           has_ticket, q, asset_id, older_than_days, ticket, check_id, origin, user, now)
     from sqlalchemy import case
     sev_rank = case((Issue.severity == "critical", 0), (Issue.severity == "warning", 1), else_=2)
-    cols = {**ISSUE_COLS, "severity": sev_rank}
+    cols = {**ISSUE_COLS, "severity": sev_rank, "ninjaone_last_contact_at": _ninjaone_contact_expr()}
     stmt = apply_sort(stmt, page.sort, cols, [sev_rank, Issue.last_detected_at.desc()])
     names = dict(db.execute(select(IntegrationInstance.id, IntegrationInstance.name)).all())
     users_ = dict(db.execute(select(User.id, User.display_name)).all())
     if format == "csv":
-        data = [_issue(i, now, names, users_) for i in db.execute(stmt.limit(50_000)).scalars()]
+        data = _add_ninjaone_contact(db, [_issue(i, now, names, users_) for i in db.execute(stmt.limit(50_000)).scalars()])
         for d in data:
             d["tickets"] = ", ".join(t["number"] for t in d["tickets"])
         cols_ = ["ref", "severity", "classification", "technical_state", "workflow_state", "title", "integration_type",
                  "instance_name", "first_detected_at", "last_detected_at", "detection_count", "recurrence_count",
-                 "assigned_to_name", "tickets", "resolved_at", "resolution_method"]
+                 "assigned_to_name", "tickets", "ninjaone_last_contact_at", "resolved_at", "resolution_method"]
         return PlainTextResponse(reporting.rows_csv(data, cols_), media_type="text/csv",
                                  headers={"Content-Disposition": 'attachment; filename="opsiq-issues.csv"'})
-    return paginate(db, stmt, page, lambda i: _issue(i, now, names, users_))
+    out = paginate(db, stmt, page, lambda i: _issue(i, now, names, users_))
+    _add_ninjaone_contact(db, out["items"])
+    return out
 
 
 @router.get("/issues/{iid}", tags=["issues"])

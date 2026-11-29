@@ -66,6 +66,8 @@ export interface MatrixRow {
   assurance_status: AssuranceStatus;
 }
 export interface Issue {
+  /** Last time the device behind this issue contacted NinjaOne; null when it has no NinjaOne record. */
+  ninjaone_last_contact_at?: string | null;
   id: string;
   ref: string;
   title: string;

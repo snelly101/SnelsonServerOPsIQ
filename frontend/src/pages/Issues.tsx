@@ -96,6 +96,9 @@ export function Issues() {
     { id: "integration", header: "Integration", sortKey: "integration_type", width: 170, cell: (r) => <div className="text-xs"><div>{names[r.integration_type] ?? r.integration_type}</div><div className="text-fg-subtle truncate">{r.instance_name ?? "—"}</div></div> },
     { id: "first", header: "First detected", sortKey: "first_detected_at", width: 120, cell: (r) => <RelativeTime className="text-xs" value={r.first_detected_at} /> },
     { id: "last", header: "Last detected", sortKey: "last_detected_at", width: 120, cell: (r) => <RelativeTime className="text-xs" value={r.last_detected_at} /> },
+    { id: "ninja", header: "Last NinjaOne check-in", sortKey: "ninjaone_last_contact_at", width: 160,
+      cell: (r) => r.ninjaone_last_contact_at ? <RelativeTime className="text-xs" value={r.ninjaone_last_contact_at} />
+        : <span className="text-xs text-fg-subtle" title={r.asset_id ? "This device has no NinjaOne record" : "This issue is not about a device"}>{r.asset_id ? "Not in NinjaOne" : "—"}</span> },
     { id: "age", header: "Open for", sortKey: "opened_at", width: 90, align: "right", defaultHidden: true, cell: (r) => `${r.age_days} d` },
     { id: "detections", header: "Detections", sortKey: "detection_count", width: 96, align: "right", defaultHidden: true, cell: (r) => r.detection_count },
     { id: "assignee", header: "Assigned to", width: 130, cell: (r) => r.assigned_to_name ? <span className="text-xs">{r.assigned_to_name}</span> : <span className="text-xs text-fg-subtle">Unassigned</span> },

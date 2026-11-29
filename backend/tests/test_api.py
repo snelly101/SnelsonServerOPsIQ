@@ -88,6 +88,9 @@ def test_every_read_endpoint_responds(client, instance):
     assert client.get("/api/records?kind=volume&f.free_pct__gte=10").json()["total"] == 0
     assert client.get("/api/records?f.os_name__gt=1").json()["total"] == 0  # non-numeric values never match, never 500
     assert client.get("/api/records?q=SN000001").json()["total"] == 1  # identifier search
+    assert client.get("/api/issues?sort=-ninjaone_last_contact_at").status_code == 200
+    assert "ninjaone_last_contact_at" in client.get("/api/issues").json()["items"][0]
+    assert "ninjaone_last_contact_at" in client.get("/api/issues?format=csv").text.splitlines()[0]
     assert client.get("/api/records?sort=password").status_code == 400
     assert client.get("/api/records?f.a';drop table x;--=1").status_code == 400
 
@@ -256,3 +259,23 @@ def test_inactive_user_and_role_change(client):
         assert admin.patch(f"/api/users/{eng['id']}", json={"is_active": False}).status_code == 200
         assert other.get("/api/auth/me").status_code == 401  # disabled accounts lose access immediately
     assert "user.role_change" in [a["action"] for a in admin.get("/api/audit?page_size=50").json()["items"]]
+
+
+def test_issue_list_shows_last_ninjaone_check_in(client, instance):
+    """The NinjaOne last-contact time of the device behind an issue is shown even when the issue
+    was raised by another platform."""
+    from app.models import SourceRecord
+    _seed(instance)
+    login(client, "viewer")
+    with session_scope() as s:
+        issue = s.execute(select(Issue).where(Issue.asset_id.is_not(None))).scalars().first()
+        rec = s.get(SourceRecord, issue.source_record_id)
+        s.add(SourceRecord(instance_id=rec.instance_id, integration_type="ninjaone", category="devices", kind="device",
+                           source_id="nj-1", name=rec.name, asset_type="physical_server", asset_id=issue.asset_id,
+                           identifiers={}, attributes={"last_contact_at": "2026-11-20T10:46:33Z"}, content_hash="x"))
+        iid = str(issue.id)
+    items = {i["id"]: i for i in client.get("/api/issues?state=active&page_size=100").json()["items"]}
+    assert items[iid]["ninjaone_last_contact_at"] == "2026-11-20T10:46:33Z"
+    assert all(v["ninjaone_last_contact_at"] is None for k, v in items.items() if k != iid)
+    first = client.get("/api/issues?state=active&sort=-ninjaone_last_contact_at").json()["items"][0]
+    assert first["id"] == iid  # sortable, devices without NinjaOne last
