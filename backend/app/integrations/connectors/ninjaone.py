@@ -39,6 +39,9 @@ _PLACEHOLDER_IDS = {
     "", "none", "null", "n/a", "na", "unknown", "default string", "to be filled by o.e.m.",
     "system serial number", "not specified", "0", "00000000-0000-0000-0000-000000000000",
     "00:00:00:00:00:00", "vmware virtual platform", "not available",
+    # literal SMBIOS field labels some manufacturers leave in place of a real value
+    "chassis serial number", "base board serial number", "serial number", "no asset tag",
+    "asset tag", "chassis asset tag", "not applicable", "invalid", "oem",
 }
 SERVER_CLASSES = ["WINDOWS_SERVER", "LINUX_SERVER", "VMWARE_VM_HOST", "VMWARE_VM_GUEST"]
 WORKSTATION_CLASSES = ["WINDOWS_WORKSTATION", "MAC", "LINUX_WORKSTATION"]
@@ -338,7 +341,9 @@ class NinjaOneConnector(Connector):
         name = d.get("systemName") or d.get("displayName") or d.get("dnsName") or str(d["id"])
         dns = clean_id(d.get("dnsName"))
         host = clean_id(d.get("systemName")) or (dns.split(".")[0] if dns else None)
-        serial = clean_id(system.get("serialNumber")) or clean_id(system.get("biosSerialNumber"))
+        # The BIOS serial is the one Windows, Intune and the NinjaOne console report. The chassis
+        # serial ("serialNumber") is often an unfilled SMBIOS label such as "Chassis Serial Number".
+        serial = clean_id(system.get("biosSerialNumber")) or clean_id(system.get("serialNumber"))
         if serial and serial.lower().startswith("vmware-"):
             serial = None  # VMware guests report a UUID-derived pseudo serial, not a hardware serial
         macs = [m for m in (clean_id(x) for x in d.get("macAddresses") or []) if m]

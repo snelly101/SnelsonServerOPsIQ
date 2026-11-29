@@ -14,6 +14,7 @@ import re
 import uuid
 from collections import defaultdict
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import delete, func, select
@@ -45,6 +46,17 @@ COMPAT = [
     {"iphone", "ipad"},
 ]
 DEFAULT_AUTO_LINK_THRESHOLD = 0.85
+DORMANT_DAYS = 90  # a candidate silent for longer loses a tie against one that is still reporting
+
+
+def _parse_iso(v: Any):
+    if not isinstance(v, str) or not v:
+        return None
+    try:
+        d = datetime.fromisoformat(v.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return d if d.tzinfo else d.replace(tzinfo=UTC)
 
 
 # ----------------------------------------------------------------------------- transforms
@@ -127,6 +139,7 @@ class Matcher:
         self._asset_members: dict[uuid.UUID, set[tuple[uuid.UUID, str]]] = defaultdict(set)
         self._rejected: set[tuple[int, uuid.UUID]] = set()
         self._live_assets: set[uuid.UUID] = set()  # assets with at least one record still present in its source
+        self._dormant_assets: set[uuid.UUID] = set()  # assets whose records all report a last contact older than DORMANT_DAYS
         self._loaded = False
 
     def _load(self) -> None:
@@ -139,6 +152,15 @@ class Matcher:
             self._asset_members[aid].add((inst, kind))
         self._live_assets = set(self.s.execute(select(SourceRecord.asset_id).where(
             SourceRecord.asset_id.is_not(None), SourceRecord.missing_since.is_(None)).distinct()).scalars())
+        # dormant = at least one record reports a last-contact time and none is newer than the cut-off
+        contact = func.coalesce(*[func.jsonb_extract_path_text(SourceRecord.attributes, k)
+                                  for k in CANONICAL_ATTRS["last_contact_at"]])
+        cutoff = utcnow() - timedelta(days=DORMANT_DAYS)
+        for aid, latest in self.s.execute(select(SourceRecord.asset_id, func.max(contact)).where(
+                SourceRecord.asset_id.is_not(None), SourceRecord.missing_since.is_(None)).group_by(SourceRecord.asset_id)):
+            ts = _parse_iso(latest)
+            if ts is not None and ts < cutoff:
+                self._dormant_assets.add(aid)
         for rid, aid in self.s.execute(select(AssetMatchingDecision.source_record_id, AssetMatchingDecision.asset_id)
                                        .where(AssetMatchingDecision.decision == "rejected",
                                               AssetMatchingDecision.status == "active")):
@@ -168,6 +190,9 @@ class Matcher:
         self._asset_members[asset_id].add((rec.instance_id, rec.kind))
         if rec.missing_since is None:
             self._live_assets.add(asset_id)
+            ts = _parse_iso(_source_value(rec, "last_contact_at"))
+            if ts is not None and ts >= utcnow() - timedelta(days=DORMANT_DAYS):
+                self._dormant_assets.discard(asset_id)
         for key, idx in self._idx.items():
             tt, anchor, _ = key
             if anchor in rec.identifiers and (tt is None or tt == rec.integration_type):
@@ -235,7 +260,12 @@ class Matcher:
                 live = cand & self._live_assets
                 if 0 < len(live) < len(cand):
                     cand, tie_break = live, "ignored candidate(s) no longer present in their source"
-                # 2) candidates that also match the supporting anchors beat ones that do not.
+                # 2) candidates recently in contact with their platform beat dormant ones (a re-registered
+                #    device leaves a stale twin behind with the same name and serial);
+                recent = {a for a in cand if a not in self._dormant_assets}
+                if 0 < len(recent) < len(cand):
+                    cand, tie_break = recent, f"ignored candidate(s) with no contact for {DORMANT_DAYS}+ days"
+                # 3) candidates that also match the supporting anchors beat ones that do not.
                 for _m, hits in optional:
                     narrowed = cand & hits
                     if 0 < len(narrowed) < len(cand):

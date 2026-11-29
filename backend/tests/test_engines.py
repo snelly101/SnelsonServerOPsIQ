@@ -675,3 +675,24 @@ def test_built_in_check_improvements_reach_existing_installs_unless_edited():
     with session_scope() as s:
         assert checks.seed_default_checks(s) == 0
         assert s.execute(select(CheckDefinition).where(CheckDefinition.key == key)).scalar_one().applicability[0]["value"] == 30
+
+
+def test_re_registered_device_matches_the_twin_that_is_still_reporting(instance):
+    """A device re-registered in the RMM leaves a dormant twin with the same name and serial.
+    Other platforms' records must attach to the one still in contact, automatically."""
+    b = _two_instances(instance)
+    with session_scope() as s:
+        _serial_rule(s)
+    long_ago = (utcnow() - timedelta(days=340)).isoformat()
+    FakeConnector.script["devices"] = CategoryResult(
+        records=[device(443, "zt4876", serial="NXV1", last_contact_at=long_ago), device(2163, "zt4876", serial="NXV1")],
+        source_reported_count=2)
+    collect(instance)
+    FakeConnector.script["devices"] = CategoryResult(records=[device(9, "ZT4876", serial="NXV1")], source_reported_count=1)
+    collect(b)
+    with session_scope() as s:
+        by = {r.source_id: r for r in s.execute(select(SourceRecord)).scalars()}
+        assert by["9"].asset_id == by["2163"].asset_id != by["443"].asset_id
+        d = s.execute(select(AssetMatchingDecision).where(AssetMatchingDecision.decision == "auto_linked")).scalar_one()
+        assert "no contact for 90+ days" in d.reason["tie_break"]
+        assert s.execute(select(func.count()).select_from(AssetMatchingDecision).where(AssetMatchingDecision.status == "pending")).scalar_one() == 0

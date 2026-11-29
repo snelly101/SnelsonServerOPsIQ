@@ -285,3 +285,18 @@ def test_default_checks_reference_real_categories_kinds_and_attributes():
         json.dumps(chk)
     native = [c for c in NinjaOneConnector.default_checks if c["spec"].get("origin") == "native"]
     assert [c["key"] for c in native] == ["ninjaone.alert.active"]
+
+
+async def test_real_serial_is_taken_from_bios_when_chassis_serial_is_an_unfilled_label():
+    """Seen on a live tenant: system.serialNumber = "Chassis Serial Number" while the console (and
+    Intune) show the BIOS serial. The label must never be used as an identifier."""
+    fake = Fake()
+    fake.routes["/v2/devices-detailed"] = by_after([
+        device(1, "WINDOWS_WORKSTATION", system={"serialNumber": "Chassis Serial Number", "biosSerialNumber": "NXVEXAMPLE0001"}),
+        device(2, "WINDOWS_WORKSTATION", system={"serialNumber": "Chassis Serial Number"}),
+        device(3, "WINDOWS_WORKSTATION", system={"serialNumber": "CHASSIS-9", "biosSerialNumber": "BIOS-9"}),
+    ])
+    by = {r.source_id: r for r in (await make(fake).collect("devices", None, True)).records}
+    assert by["1"].identifiers["serial_number"] == "NXVEXAMPLE0001"
+    assert "serial_number" not in by["2"].identifiers
+    assert by["3"].identifiers["serial_number"] == "BIOS-9"
