@@ -1128,3 +1128,11 @@ def test_vdi_desktops_are_left_out_of_trend_checks_even_on_installs_that_saved_t
                        .where(CheckDefinition.key == "fake.device.offline")).scalar_one()
         assert (st.assessed_count, st.affected_count) == (1, 1)
         assert [i.title for i in s.execute(select(Issue)).scalars()] == ["Device offline: REAL-SRV"]
+
+
+def test_trend_protection_status_check_no_longer_claims_protection_is_disabled():
+    from app.models import CheckDefinition
+    with session_scope() as s:
+        c = s.execute(select(CheckDefinition).where(CheckDefinition.key == "trend_vision_one.endpoint.protection_status")).scalar_one()
+        assert "disabled" not in c.name.lower() and c.spec["critical"] == [] and "off" in c.spec["warning"]
+        assert c.applicability == [{"field": "edr_connectivity", "op": "eq", "value": "connected"}]  # offline machines are not assessed

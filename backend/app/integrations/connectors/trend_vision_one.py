@@ -152,16 +152,32 @@ class TrendVisionOneConnector(Connector):
         },
         {
             "key": "trend_vision_one.endpoint.protection_status",
-            "name": "Endpoint protection disabled",
-            "description": "Endpoint protection (EPP) agent status. A value OpsIQ does not recognise is "
+            # Revision 2. The first version called this "Endpoint protection disabled" and raised it as
+            # critical. That over-read the API: Trend's ``eppAgent.status`` describes whether the
+            # protection module is currently reporting as on, and reads "off" for machines that are
+            # simply switched off or offline - not only where protection was disabled. The exact
+            # meaning could not be confirmed against Trend's API reference, so the check is now a
+            # warning, says what Trend reported rather than what it implies, and only applies while
+            # the endpoint's sensor is connected (i.e. the machine is online and should be reporting).
+            "revision": 2,
+            "name": "Endpoint protection module reported off while the endpoint is online",
+            "description": "Trend Vision One reports the endpoint protection module status as off although the "
+                           "endpoint's sensor is connected. Endpoints that are offline are not assessed: for them "
+                           "'off' normally just means the machine is not running. Confirm in Endpoint Inventory "
+                           "before treating this as protection being disabled. A value OpsIQ does not recognise is "
                            "reported as unknown.",
             "group_label": "Endpoint protection", "category": "endpoints", "record_kind": "endpoint",
             "capability_key": "endpoints.inventory", "evaluator": "state",
-            "spec": {"field": "epp_status", "healthy": ["on", "enabled"], "warning": [],
-                     "critical": ["off", "disabled"], "missing": "unknown",
-                     "title": "Endpoint protection on {name} is {value}"},
-            "warning": None, "critical": None, "applicability": [], "freshness_minutes": 60,
-            "remediation": "Review the endpoint in Endpoint Inventory and re-enable protection.",
+            "spec": {"field": "epp_status", "healthy": ["on", "enabled"], "warning": ["off", "disabled"],
+                     "critical": [], "missing": "unknown",
+                     "title": "Trend reports the protection module on {name} as {value} while it is online"},
+            "warning": None, "critical": None,
+            "applicability": [{"field": "edr_connectivity", "op": "eq", "value": "connected"}],
+            "ensure_conditions": [{"field": "edr_connectivity", "op": "eq", "value": "connected"}],
+            "freshness_minutes": 60,
+            "remediation": "Open the endpoint in Trend Vision One Endpoint Inventory and check its protection "
+                           "module / policy status. If Trend shows it as healthy, tell the OpsIQ administrator: the "
+                           "meaning of this status field has not been confirmed against Trend's documentation.",
         },
         {
             "key": "trend_vision_one.endpoint.sensor_connectivity",
