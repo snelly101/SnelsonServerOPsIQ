@@ -51,19 +51,42 @@ COVERAGE_CHECKS: list[dict] = [
         "freshness_minutes": 120,
         "remediation": "Deploy the agent, or record a 'no endpoint protection required' exclusion.",
     },
+    # NinjaOne devices without a Trend agent, reported separately for workstations and servers.
+    # The split is on NinjaOne's own device class. Both keys contain "protection", so existing
+    # "no endpoint protection required" exemptions apply to either.
     {
         "key": "coverage.ninjaone_endpoint_protection", "integration_type": "ninjaone", "category": "coverage",
-        "record_kind": "*", "name": "NinjaOne devices missing from Trend Vision One", "group_label": "Security coverage",
-        "description": "Computers managed by NinjaOne with no correlated Trend Vision One endpoint. Devices that have "
-                       "not contacted NinjaOne for 90 days are left out: Trend Vision One removes endpoints that have "
-                       "not connected for the same period, so their absence there is expected, not a gap. The period "
-                       "is the 'within days' condition on this check.",
-        "evaluator": "coverage", "revision": 2,
+        "record_kind": "*", "name": "NinjaOne workstations and laptops without Trend Vision One",
+        "group_label": "Security coverage",
+        "description": "Windows workstations and laptops managed by NinjaOne with no correlated Trend Vision One "
+                       "endpoint. Devices that have not contacted NinjaOne for 90 days are left out: Trend Vision One "
+                       "removes endpoints that have not connected for the same period, so their absence there is "
+                       "expected, not a gap. Servers are covered by a separate check.",
+        "evaluator": "coverage", "revision": 3,
         "spec": {"population_asset_types": COMPUTERS, "required_type": "trend_vision_one", "severity": "warning",
                  "title": "{name} is in NinjaOne but has no Trend Vision One agent"},
-        "applicability": [{"field": "last_contact_at", "op": "within_days", "value": 90}],
+        "applicability": [{"field": "last_contact_at", "op": "within_days", "value": 90},
+                          {"field": "node_class", "op": "in", "value": ["WINDOWS_WORKSTATION"]}],
+        # applied even where an administrator has edited the check, so the two checks never overlap
+        "ensure_conditions": [{"field": "node_class", "op": "in", "value": ["WINDOWS_WORKSTATION"]}],
         "freshness_minutes": 120,
-        "remediation": "Deploy the agent, or record a 'no endpoint protection required' exclusion.",
+        "remediation": "Deploy the agent, or exclude the device from this check with a reason.",
+    },
+    {
+        "key": "coverage.ninjaone_server_protection", "integration_type": "ninjaone", "category": "coverage",
+        "record_kind": "*", "name": "NinjaOne servers without Trend Vision One", "group_label": "Security coverage",
+        "description": "Windows and Linux servers managed by NinjaOne with no correlated Trend Vision One endpoint. "
+                       "Servers that have not contacted NinjaOne for 90 days are left out. Workstations and laptops "
+                       "are covered by a separate check.",
+        "evaluator": "coverage",
+        "spec": {"population_asset_types": COMPUTERS, "required_type": "trend_vision_one", "severity": "warning",
+                 "title": "Server {name} is in NinjaOne but has no Trend Vision One agent"},
+        "applicability": [{"field": "last_contact_at", "op": "within_days", "value": 90},
+                          {"field": "node_class", "op": "in", "value": ["WINDOWS_SERVER", "LINUX_SERVER"]}],
+        # exemptions recorded against the original combined check carry over to this one
+        "inherits_exclusions_from": "coverage.ninjaone_endpoint_protection",
+        "freshness_minutes": 120,
+        "remediation": "Deploy the agent, or exclude the server from this check with a reason.",
     },
     {
         "key": "coverage.security_agent_rmm", "integration_type": "trend_vision_one", "category": "coverage",

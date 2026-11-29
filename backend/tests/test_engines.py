@@ -652,29 +652,55 @@ def test_devices_silent_for_90_days_are_left_out_of_the_protection_check(instanc
         assert s.execute(select(Issue).where(Issue.title == "Devices without protection: pc-gone")).scalar_one().recurrence_count == 1
 
 
-def test_built_in_check_improvements_reach_existing_installs_unless_edited():
+def test_built_in_check_improvements_reach_existing_installs_and_respect_edits():
+    """Replays this check's real history: shipped for all NinjaOne computers, later given the 90-day
+    condition, later split into workstation and server checks."""
     from app.engines import checks
-    from app.models import CheckDefinition, SystemSetting
-    key = "coverage.ninjaone_endpoint_protection"
-    with session_scope() as s:  # simulate an install seeded before the 90-day condition existed
-        c = s.execute(select(CheckDefinition).where(CheckDefinition.key == key)).scalar_one()
-        assert c.applicability == [{"field": "last_contact_at", "op": "within_days", "value": 90}]
-        c.applicability = []
-        row = s.get(SystemSetting, "checks.builtin_revisions")
-        row.value = {k: v for k, v in row.value.items() if k != key}
+    from app.models import CheckDefinition, Exclusion, SystemSetting
+    key, server_key = "coverage.ninjaone_endpoint_protection", "coverage.ninjaone_server_protection"
+    ws = {"field": "node_class", "op": "in", "value": ["WINDOWS_WORKSTATION"]}
+
+    def rewind(applicability, version, revision):
+        """Put the database back to how an older release left it."""
+        with session_scope() as s:
+            c = s.execute(select(CheckDefinition).where(CheckDefinition.key == key)).scalar_one()
+            c.applicability, c.version, c.name = applicability, version, "NinjaOne devices missing from Trend Vision One"
+            s.execute(text("alter table check_policy_versions disable trigger user"))  # test-only rewind of history
+            s.execute(text("delete from check_definitions where key = :k"), {"k": server_key})
+            s.execute(text("alter table check_policy_versions enable trigger user"))
+            for k, v in (("checks.builtin_revisions", revision), ("checks.builtin_versions", None)):
+                row = s.get(SystemSetting, k)
+                val = {x: y for x, y in (row.value or {}).items() if x not in (key, server_key)}
+                if v is not None:
+                    val[key] = v
+                row.value = val
+
+    def state():
+        with session_scope() as s:
+            c = s.execute(select(CheckDefinition).where(CheckDefinition.key == key)).scalar_one()
+            srv = s.execute(select(CheckDefinition).where(CheckDefinition.key == server_key)).scalar_one()
+            return c, srv
+
+    # 1) an install on the 90-day release, never edited by an administrator (version 2 came from the system)
+    rewind([{"field": "last_contact_at", "op": "within_days", "value": 90}], version=2, revision=2)
     with session_scope() as s:
-        assert checks.seed_default_checks(s) == 1
-        c = s.execute(select(CheckDefinition).where(CheckDefinition.key == key)).scalar_one()
-        assert c.applicability[0]["op"] == "within_days" and c.version == 2
-        assert checks.seed_default_checks(s) == 0  # applied once
-    with session_scope() as s:  # an administrator's own edit is never overwritten
-        c = s.execute(select(CheckDefinition).where(CheckDefinition.key == key)).scalar_one()
-        c.applicability = [{"field": "last_contact_at", "op": "within_days", "value": 30}]
-        row = s.get(SystemSetting, "checks.builtin_revisions")
-        row.value = {k: v for k, v in row.value.items() if k != key}
+        s.add(Exclusion(kind="other", name_pattern="kiosk-*", check_keys=[key], reason="kiosk image", owner_name="Ops"))
     with session_scope() as s:
-        assert checks.seed_default_checks(s) == 0
-        assert s.execute(select(CheckDefinition).where(CheckDefinition.key == key)).scalar_one().applicability[0]["value"] == 30
+        assert checks.seed_default_checks(s) == 2  # workstation check updated + server check added
+        assert checks.seed_default_checks(s) == 0  # once only
+    c, srv = state()
+    assert c.name.startswith("NinjaOne workstations") and ws in c.applicability and len(c.applicability) == 2
+    assert srv.applicability[1]["value"] == ["WINDOWS_SERVER", "LINUX_SERVER"] and srv.enabled
+    with session_scope() as s:  # an exemption naming the old combined check now covers both halves
+        assert s.execute(select(Exclusion.check_keys)).scalar_one() == [key, server_key]
+
+    # 2) an install where the administrator changed the period to 30 days: their value is kept, and the
+    #    workstation condition is still added so the two checks can never overlap
+    rewind([{"field": "last_contact_at", "op": "within_days", "value": 30}], version=3, revision=2)
+    with session_scope() as s:
+        checks.seed_default_checks(s)
+    c, _ = state()
+    assert {"field": "last_contact_at", "op": "within_days", "value": 30} in c.applicability and ws in c.applicability
 
 
 def test_re_registered_device_matches_the_twin_that_is_still_reporting(instance):
@@ -871,3 +897,53 @@ def test_trend_without_ninjaone_check_ships_and_is_not_swept_up_by_protection_ex
         assert c.applicability == [{"field": "last_connected_at", "op": "within_days", "value": 90}]
     # a "no endpoint protection required" exemption must not silence "has protection but no RMM agent"
     assert not any(h in "coverage.security_agent_rmm" for h in KIND_CHECK_HINTS["no_endpoint_protection_required"])
+
+
+def test_narrowing_a_coverage_check_closes_issues_for_devices_now_out_of_scope(instance):
+    """When the combined check becomes workstation-only, the server's old issue closes as out of
+    scope and the new server check raises its own; an exempted device stays exempt in both."""
+    from app.core.crypto import encrypt_secrets
+    from app.engines import bootstrap, coverage
+    from app.models import CheckDefinition, Exclusion, IntegrationInstance, Issue
+    spec = {"population_asset_types": ["physical_server", "windows_laptop"], "required_type": "fake2", "severity": "warning"}
+    with session_scope() as s:
+        b = IntegrationInstance(type_key="fake2", name="Protection", config={}, secrets_encrypted=encrypt_secrets({"token": "x"}))
+        s.add(b)
+        s.add(CheckDefinition(key="coverage.test_protection_all", name="Devices without protection", integration_type="fake",
+                              category="coverage", record_kind="*", evaluator="coverage", spec=spec, warning=None, critical=None,
+                              freshness_minutes=120))
+        s.flush()
+        bootstrap.sync_schedules(s, b)
+        b_id = b.id
+    empty = CategoryResult(source_reported_count=0)
+    FakeConnector.script = {"alerts": empty, "volumes": empty, "devices": CategoryResult(records=[
+        device(1, "LAPTOP-1", asset_type="windows_laptop", node_class="WINDOWS_WORKSTATION"),
+        device(2, "SERVER-1", node_class="WINDOWS_SERVER"), device(3, "SERVER-EXEMPT", node_class="LINUX_SERVER")],
+        source_reported_count=3)}
+    collect(instance)
+    FakeConnector.script["devices"] = empty
+    collect(b_id)
+    with session_scope() as s:
+        rec = s.execute(select(SourceRecord).where(SourceRecord.name == "SERVER-EXEMPT")).scalar_one()
+        s.add(Exclusion(kind="no_endpoint_protection_required", asset_id=rec.asset_id, reason="appliance", owner_name="Ops"))
+    with session_scope() as s:
+        coverage.evaluate_coverage(s)
+        assert sorted(i.title.split(": ")[1] for i in s.execute(select(Issue).where(Issue.technical_state == "open")).scalars()) \
+            == ["LAPTOP-1", "SERVER-1"]
+    with session_scope() as s:  # the split
+        c = s.execute(select(CheckDefinition).where(CheckDefinition.key == "coverage.test_protection_all")).scalar_one()
+        c.applicability = [{"field": "node_class", "op": "in", "value": ["WINDOWS_WORKSTATION"]}]
+        c.spec = {**spec, "population_asset_types": ["windows_laptop"]}
+        s.add(CheckDefinition(key="coverage.test_protection_servers", name="Servers without protection", integration_type="fake",
+                              category="coverage", record_kind="*", evaluator="coverage", spec=spec, warning=None, critical=None,
+                              applicability=[{"field": "node_class", "op": "in", "value": ["WINDOWS_SERVER", "LINUX_SERVER"]}],
+                              freshness_minutes=120))
+    with session_scope() as s:
+        coverage.evaluate_coverage(s)
+    with session_scope() as s:
+        got = {(i.title, i.technical_state, i.resolution_note) for i in s.execute(select(Issue)).scalars()}
+        assert got == {
+            ("Devices without protection: LAPTOP-1", "open", None),
+            ("Devices without protection: SERVER-1", "resolved", "The device is no longer in the scope of this check"),
+            ("Servers without protection: SERVER-1", "open", None),
+        }  # SERVER-EXEMPT never appears under either check

@@ -567,23 +567,43 @@ def seed_default_checks(s: Session) -> int:
     from app.models import SystemSetting
     rev_row = s.get(SystemSetting, "checks.builtin_revisions")
     revisions: dict[str, int] = dict(rev_row.value or {}) if rev_row else {}
+    ver_row = s.get(SystemSetting, "checks.builtin_versions")
+    sys_versions: dict[str, int] = dict(ver_row.value or {}) if ver_row else {}
     for type_key, d in items:
         shipped = int(d.get("revision", 1))
         if d["key"] in have:
-            # A built-in definition was improved in a later release. Apply it only if the
-            # administrator has never edited this check (still version 1); otherwise leave theirs.
-            if shipped > revisions.get(d["key"], 1):
+            # A built-in definition was improved in a later release.
+            stored = revisions.get(d["key"], 1)
+            if shipped > stored:
                 existing = s.execute(select(CheckDefinition).where(CheckDefinition.key == d["key"])).scalar_one()
-                if existing.built_in and existing.version == 1:
+                # unedited = the version is still the one the system itself last produced
+                unedited = existing.version == sys_versions.get(d["key"], stored)
+                if existing.built_in:
+                    existing.name = d.get("name", existing.name)
                     existing.description = d.get("description", existing.description)
-                    existing.spec = d.get("spec", existing.spec)
-                    existing.applicability = d.get("applicability", [])
                     existing.remediation = d.get("remediation", existing.remediation)
+                    if unedited:
+                        existing.spec = d.get("spec", existing.spec)
+                        existing.applicability = d.get("applicability", [])
+                    else:
+                        # keep the administrator's thresholds and conditions; add only what the new
+                        # release needs for correctness, where they have not set that field themselves
+                        fields = {c.get("field") for c in existing.applicability or []}
+                        extra = [c for c in d.get("ensure_conditions", []) if c.get("field") not in fields]
+                        if extra:
+                            existing.applicability = [*(existing.applicability or []), *extra]
                     bump_version(s, existing, "system (built-in definition update)")
+                    sys_versions[d["key"]] = existing.version
                     n += 1
                 revisions[d["key"]] = shipped
             continue
         revisions[d["key"]] = shipped
+        src = d.get("inherits_exclusions_from")
+        if src:  # a check split out of an older one: exemptions naming the old check apply to the new one too
+            from app.models import Exclusion
+            for ex in s.execute(select(Exclusion)).scalars():
+                if src in (ex.check_keys or []) and d["key"] not in ex.check_keys:
+                    ex.check_keys = [*ex.check_keys, d["key"]]
         c = CheckDefinition(
             key=d["key"], name=d["name"], description=d.get("description", ""),
             group_label=d.get("group_label", "General"), integration_type=type_key, category=d["category"],
@@ -601,4 +621,8 @@ def seed_default_checks(s: Session) -> int:
         s.add(SystemSetting(key="checks.builtin_revisions", value=revisions))
     else:
         rev_row.value = revisions
+    if ver_row is None:
+        s.add(SystemSetting(key="checks.builtin_versions", value=sys_versions))
+    else:
+        ver_row.value = sys_versions
     return n

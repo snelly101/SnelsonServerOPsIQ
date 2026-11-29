@@ -273,7 +273,7 @@ export const TREND: DomainConfig = {
   description: "Endpoint security agents and Workbench alerts from the Trend Vision One tenant.",
   tabs: [TREND_ENDPOINTS, TREND_ALERTS],
   tiles: [{ label: "Endpoints disconnected", tab: "endpoints", field: "edr_connectivity", values: ["disconnected"], tone: "warn" }, { label: "Open Workbench alerts", tab: "alerts", field: "is_open", values: ["true"], tone: "warn" }],
-  extraCheckKeys: ["coverage.vm_endpoint_protection", "coverage.ninjaone_endpoint_protection", "coverage.security_agent_rmm"],
+  extraCheckKeys: ["coverage.vm_endpoint_protection", "coverage.ninjaone_endpoint_protection", "coverage.ninjaone_server_protection", "coverage.security_agent_rmm"],
 };
 export const ENDPOINT_PROTECTION: DomainConfig = {
   id: "endpoint-protection", title: "Endpoint Protection", types: ["trend_vision_one"],
@@ -285,7 +285,7 @@ export const ENDPOINT_PROTECTION: DomainConfig = {
     { id: "edroff", label: "EDR sensor off", filters: { "f.edr_status": "off|disabled" } }, ] }],
   tiles: [{ label: "Stopped reporting", tab: "endpoints", field: "edr_connectivity", values: ["disconnected"], tone: "warn" }, { label: "Protection disabled", tab: "endpoints", field: "epp_status", values: ["off", "disabled"], tone: "crit" }],
   checkFilter: (k) => !/alert/.test(k),
-  extraCheckKeys: ["coverage.vm_endpoint_protection", "coverage.ninjaone_endpoint_protection", "coverage.security_agent_rmm"],
+  extraCheckKeys: ["coverage.vm_endpoint_protection", "coverage.ninjaone_endpoint_protection", "coverage.ninjaone_server_protection", "coverage.security_agent_rmm"],
 };
 export const VULNERABILITIES: DomainConfig = {
   id: "vulnerabilities", title: "Vulnerabilities", types: ["trend_vision_one", "ninjaone"],
@@ -441,5 +441,5 @@ export const NINJAONE: DomainConfig = {
       note: "Which custom fields are imported is chosen on the NinjaOne integration instance. When none are configured this category is reported as not supported." },
   ],
   tiles: [{ label: "Devices offline", tab: "devices", field: "offline", values: ["true"], tone: "warn", info: "All device classes. Offline thresholds differ for servers and laptops - see the Checks tab." }, { label: "Pending reboot", tab: "devices", field: "needs_reboot", values: ["true"] }],
-  extraCheckKeys: ["coverage.ninjaone_endpoint_protection", "coverage.security_agent_rmm"],
+  extraCheckKeys: ["coverage.ninjaone_endpoint_protection", "coverage.ninjaone_server_protection", "coverage.security_agent_rmm"],
 };

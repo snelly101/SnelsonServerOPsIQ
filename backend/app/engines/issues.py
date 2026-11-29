@@ -168,6 +168,12 @@ def apply_evaluation(s: Session, ev, now: datetime) -> dict[str, int]:
         else:
             rec = s.get(SourceRecord, rec_id) if rec_id else None
             gone = rec is None or rec.missing_since is not None
+            if not gone and check.evaluator == "coverage" and ev.data_complete:
+                # still in the source, but no longer in the population this check looks at
+                # (the check's scope was narrowed, or the device changed class)
+                _resolve(s, issue, now, "no_longer_applicable", "The device is no longer in the scope of this check", ev.run_id)
+                stats["resolved"] += 1
+                continue
             if gone and resolve_on_absent and ev.data_complete:
                 _resolve(s, issue, now, "verified_by_collection",
                          "Alert is no longer reported by the source in a complete collection", ev.run_id)
