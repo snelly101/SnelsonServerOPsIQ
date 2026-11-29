@@ -314,7 +314,7 @@ export function DailyChecks() {
                       </div>
                       <div className="overflow-x-auto">
                         <table className="w-full min-w-[980px] table-fixed text-sm">
-                          <colgroup><col className="w-[140px]" /><col /><col className="w-[210px]" /><col className="w-[130px]" /><col className="w-[100px]" /><col className="w-[120px]" /><col className="w-[90px]" /><col className="w-[130px]" /></colgroup>
+                          <colgroup><col className="w-[140px]" /><col /><col className="w-[210px]" /><col className="w-[130px]" /><col className="w-[100px]" /><col className="w-[120px]" /><col className="w-[190px]" /><col className="w-[130px]" /></colgroup>
                           <thead className="sr-only"><tr><th>Result</th><th>Check</th><th>Instance</th><th>Affected of assessed</th><th>Previous result</th><th>Last successful evaluation</th><th>Issues</th><th>Tickets</th></tr></thead>
                           <tbody>
                             {[...byGroup.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([group, rows]) => (
