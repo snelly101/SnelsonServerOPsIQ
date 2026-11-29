@@ -340,6 +340,10 @@ def test_daily_checks_and_summary_report_which_issues_are_unacknowledged(client,
     assert row["issues"][0]["acknowledged"] is True
     sm = client.get("/api/dashboard/summary").json()
     assert sm["issues"]["unacknowledged"] == 1 and sm["issues"]["critical"] == 2 and sm["health"]["state"] == "critical"
+    # overview tiles: what still needs attention, with the acknowledged remainder accounted for
+    assert sm["issues"]["unack"]["critical"] == 1 and sm["issues"]["unack"]["without_ticket"] == 1
+    assert sm["health"]["needing_attention"] == {"critical": 1, "warning": 0, "acknowledged": 1}
+    assert sm["health"]["checks"]["critical"] == 2  # technical counts untouched
     with session_scope() as s:
         from app.engines import reporting
         snap = reporting.generate_daily_report(s)

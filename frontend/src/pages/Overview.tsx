@@ -271,6 +271,11 @@ export function Overview() {
   if (isError || !s) return (<><PageHeader title="Operations Overview" /><Card><ErrorState error={error} retry={() => refetch()} /></Card></>);
   const i = s.issues;
   const h = s.health.checks;
+  // Tiles count what still needs someone's attention: issues nobody has acknowledged. Acknowledged
+  // issues stay open and keep their severity; the health banner above still reflects all of them.
+  const u: Record<string, number> = (i as any).unack ?? { critical: i.critical, warning: i.warning, new_today: i.new_today, recurring: i.recurring, without_ticket: i.without_ticket };
+  const na: Record<string, number> = (s.health as any).needing_attention ?? { critical: h.critical, warning: h.warning, acknowledged: 0 };
+  const ackSub = (n: number) => (n > 0 ? `${n} acknowledged not shown` : "none acknowledged");
   const ch = s.inventory_changes_24h;
   const noIntegrations = s.collection.instances_total === 0;
   return (
@@ -283,15 +288,16 @@ export function Overview() {
       </div>
 
       <section aria-label="Summary metrics" className="mt-3 grid gap-3 grid-cols-2 md:grid-cols-4 xl:grid-cols-7">
-        <StatTile label="Critical issues" value={i.critical} tone={i.critical ? "crit" : "default"} to="/issues?state=active&severity=critical" sub={`${i.critical_unacknowledged} unacknowledged`} />
-        <StatTile label="Warning issues" value={i.warning} tone={i.warning ? "warn" : "default"} to="/issues?state=active&severity=warning" />
-        <StatTile label="New issues today" value={i.new_today} to="/issues?state=active&classification=new" />
-        <StatTile label="Recurring issues" value={i.recurring} to="/issues?state=active&classification=recurring" sub="previously resolved, returned" />
+        <StatTile label="Critical issues" value={u.critical} tone={u.critical ? "crit" : "default"} to="/issues?state=active&severity=critical&acknowledged=false" sub={ackSub(i.critical - u.critical)} />
+        <StatTile label="Warning issues" value={u.warning} tone={u.warning ? "warn" : "default"} to="/issues?state=active&severity=warning&acknowledged=false" sub={ackSub(i.warning - u.warning)} />
+        <StatTile label="New issues today" value={u.new_today} to="/issues?state=active&classification=new&acknowledged=false" sub={ackSub(i.new_today - u.new_today)} />
+        <StatTile label="Recurring issues" value={u.recurring} to="/issues?state=active&classification=recurring&acknowledged=false" sub={i.recurring - u.recurring > 0 ? ackSub(i.recurring - u.recurring) : "previously resolved, returned"} />
         <StatTile label="Resolved today" value={i.resolved_today} tone={i.resolved_today ? "ok" : "default"} to="/issues?state=resolved&classification=resolved_today" sub="verified by collection or audited" />
-        <StatTile label="Issues without ticket" value={i.without_ticket} tone={i.without_ticket ? "warn" : "default"} to="/issues?state=active&has_ticket=false" sub={`${i.with_ticket} with a ticket reference`} />
+        <StatTile label="Issues without ticket" value={u.without_ticket} tone={u.without_ticket ? "warn" : "default"} to="/issues?state=active&has_ticket=false&acknowledged=false" sub={i.without_ticket - u.without_ticket > 0 ? ackSub(i.without_ticket - u.without_ticket) : `${i.with_ticket} with a ticket reference`} />
         <StatTile label="Accepted risks" value={i.accepted_risk} to="/issues?state=active&workflow=accepted_risk" sub="still open, still counted" />
         <StatTile label="Successful checks" value={h.healthy} tone={h.healthy ? "ok" : "default"} to="/daily-checks?state=healthy" />
-        <StatTile label="Failed checks" value={h.warning + h.critical} tone={h.critical ? "crit" : h.warning ? "warn" : "default"} to="/daily-checks?state=critical,warning" sub={`${h.critical} critical · ${h.warning} warning`} />
+        <StatTile label="Failed checks" value={na.critical + na.warning} tone={na.critical ? "crit" : na.warning ? "warn" : "default"} to="/daily-checks?state=critical,warning"
+          sub={`${na.critical} critical · ${na.warning} warning${na.acknowledged ? ` · ${na.acknowledged} acknowledged not shown` : ""}`} />
         <StatTile label="Unknown checks" value={h.unknown} tone={h.unknown ? "unknown" : "default"} to="/daily-checks?state=unknown" sub="insufficient data to judge" />
         <StatTile label="Stale data sources" value={s.assurance.stale_sources} tone={s.assurance.stale_sources ? "stale" : "default"} to="/daily-assurance?status=stale,failed,not_collected" sub="stale, failed or never collected" />
         <StatTile label="Collection completeness" value={s.assurance.completeness.pct === null ? "n/a" : `${s.assurance.completeness.pct}%`} to="/daily-assurance"

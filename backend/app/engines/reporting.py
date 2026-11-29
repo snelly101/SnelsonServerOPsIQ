@@ -111,7 +111,29 @@ def build_summary(s: Session, now: datetime | None = None) -> dict[str, Any]:
         cls_counts[c] = cls_counts.get(c, 0) + 1
     resolved_today = s.execute(select(func.count()).select_from(Issue).where(
         Issue.technical_state == "resolved", Issue.resolved_at >= day_start)).scalar_one()
+    # the same figures restricted to issues nobody has acknowledged yet (what the overview tiles show)
+    un = [i for i in open_issues if i.acknowledged_at is None and i.technical_state == "open"]
+    unack = {
+        "critical": sum(1 for i in un if i.severity == "critical"),
+        "warning": sum(1 for i in un if i.severity == "warning"),
+        "new_today": sum(1 for i in un if i.opened_at >= day_start and i.recurrence_count == 0),
+        "recurring": sum(1 for i in un if i.recurrence_count > 0),
+        "without_ticket": sum(1 for i in un if i.id not in ticketed),
+    }
+    unack_checks = {(i.check_id, i.instance_id) for i in un}
+    issue_checks = {(i.check_id, i.instance_id) for i in open_issues}
+    attention = {"critical": 0, "warning": 0, "acknowledged": 0}
+    for st, cd in rows:
+        inst = inst_by_id.get(st.instance_id)
+        if inst is None or not inst.enabled or st.state not in ("critical", "warning"):
+            continue
+        key = (cd.id, st.instance_id)
+        if key in unack_checks or key not in issue_checks:
+            attention[st.state] += 1
+        else:
+            attention["acknowledged"] += 1  # failing, but every issue on it has been acknowledged
     issue_summary = {
+        "unack": unack,
         "open": sum(1 for i in open_issues if i.technical_state == "open"),
         "critical": sum(1 for i in open_issues if i.severity == "critical" and i.technical_state == "open"),
         "warning": sum(1 for i in open_issues if i.severity == "warning" and i.technical_state == "open"),
@@ -230,6 +252,7 @@ def build_summary(s: Session, now: datetime | None = None) -> dict[str, Any]:
     return {
         "generated_at": now.isoformat(), "operational_date": operational_date(now).isoformat(),
         "health": {"state": worst_state(check_counts) if rows else "unknown", "checks": check_counts,
+                   "needing_attention": attention,
                    "pass_rate": pass_rate(check_counts),
                    "method": "worst technical state across enabled checks; pass rate = healthy ÷ (healthy+warning+critical), "
                              "unknown/stale reported separately as not assessed"},
