@@ -2,22 +2,20 @@
 
 Read-only, Trend Vision One public API **v3.0**, Bearer API key.
 
-> **Verification status - read this first.** The Trend Micro Automation Center
-> (`automation.trendmicro.com`) could not be reached from the build environment. This connector was
-> written from the documented v3.0 API as recalled and has **not** been re-checked against the current
-> reference, nor run against a tenant. Before production use: confirm the three endpoints, their
-> paging fields (`items`, `nextLink`, `totalCount`) and the field names below against the live
-> reference, then run "Test connection". Until then all capabilities are reported as **Limited**.
-> The connector is defensive: any field it cannot find is stored as empty and evaluates to
-> *unknown* - never to a healthy default.
+> **Verification status.** Paths, parameters, paging fields (`items`, `nextLink`, `totalCount`), field
+> names and enumerated values were checked against Trend's published OpenAPI document for the Vision
+> One public API v3.0. That is a documentation check: the connector has not been validated field by
+> field against a live tenant, so it is still shown as not live-validated. It stays defensive - any
+> field it cannot find is stored as empty and evaluates to *unknown* or *not applicable*, never to a
+> healthy default.
 
 ## Configuration
 
 | Setting | Meaning |
 |---|---|
-| `region` | `us`, `eu`, `jp`, `sg`, `au`, `in` or `mea` - selects `api[.<region>].xdr.trendmicro.com` |
+| `region` | `us`, `eu`, `uk`, `jp`, `sg`, `au`, `in` or `mea` - selects the regional `api…xdr.trendmicro.com` host |
 | `api_key` (secret) | API key from *Administration > API Keys*; stored encrypted |
-| `page_size` | `top` for the endpoint list (default 200) |
+| `page_size` | `top` for the endpoint list: 10, 50, 100, 200 (default), 500 or 1000 - the only values Trend accepts |
 | `alert_lookback_days` | Workbench window (default 30) |
 | `workstation_default_asset_type` | Asset type for Windows workstations (no form factor in the API) |
 
@@ -29,7 +27,7 @@ Create a dedicated custom role with view-only permissions and bind the API key t
 |---|---|---|
 | connection test | `GET /v3.0/healthcheck/connectivity` | any valid key |
 | `endpoints` | `GET /v3.0/endpointSecurity/endpoints` | Endpoint Inventory - View |
-| `workbench_alerts` | `GET /v3.0/workbench/alerts` | Workbench - View |
+| `workbench_alerts` | `GET /v3.0/workbench/alerts` | Workbench - View, filter, and search |
 
 No response/remediation permissions are needed. The connector declares no POST endpoints at all, so
 OpsIQ's HTTP guard blocks any write or response action.
@@ -38,19 +36,36 @@ OpsIQ's HTTP guard blocks any write or response action.
 
 | Requirement | Status | Notes |
 |---|---|---|
-| Agent connectivity / last check-in | Limited (unverified) | Latest of `eppAgent` / `edrSensor` / top-level `lastConnectedDateTime` |
-| Agent versions, outdated agents | Limited (unverified) | Minimum-version check shipped without a threshold |
-| Protection status / disabled features | Limited (unverified) | `eppAgent.status`, `edrSensor.status`, `edrSensor.connectivity`; unrecognised values -> unknown |
-| Component versions | Limited | Only component update status if exposed |
-| Workstation / server distinction | Limited | Endpoint `type`, else inferred from OS name (`endpoint_class_basis`) |
-| Cloud workloads | Limited | Not distinguishable through this endpoint; reported as servers |
-| New / unresolved alerts, critical events | Limited (unverified) | Workbench alerts, metadata only |
+| Agent connectivity / last check-in | Supported | Latest of `eppAgent.lastConnectedDateTime` / `edrSensor.lastConnectedDateTime`; `edrSensor.connectivity` |
+| Protection agent connection | Supported | `eppAgent.status` (`unknown`/`on`/`off`). Trend defines this as the agent's **connectivity**, not whether protection is enabled |
+| EDR sensor enabled | Supported | `edrSensor.status` (`enabled`/`enabling`/`disabling`/`disabled`/`unknown`) |
+| Agent versions, outdated agents | Supported | `agentVersion` plus Trend's verdict `agentVersionStatus`; a minimum-version check is shipped without a threshold |
+| Component currency | Limited | Trend's verdict `eppAgent.componentVersion` and the update status; individual pattern versions are not stored |
+| Workstation / server distinction | Supported | Endpoint `type` (`desktop`/`server`), else inferred from OS name (`endpoint_class_basis`) |
+| Cloud workloads | Limited | `eppAgent.virtualMachineDetails.cloudProvider` is stored when present; still classed as servers |
+| Hardware identifiers | Limited | `serialNumber` is returned for Windows devices only; there is no MAC address. Other endpoints match by name |
+| New / unresolved alerts, critical events | Supported | Workbench alerts, metadata only, 10 per page |
+| Isolation state | Supported (stored) | `isolationStatus`; shown and filterable, no check shipped |
 | Malware detections / OAT | Not supported | Deliberately not collected (high-volume investigation data) |
-| Endpoint vulnerabilities | Licence required | ASRM / Cyber Risk Exposure Management; API not verified, not implemented |
-| Cloud security findings | Licence required | Cloud Posture; API not verified, not implemented |
-| Policy deployment problems | Not supported | No verified public API |
-| Licence / credit health | Not supported | No verified public API |
-| Unsupported agents | Not supported | No verified field |
+| Endpoint vulnerabilities / device risk | Licence required | `/v3.0/asrm/...` exists in the API; needs Cyber Risk Exposure Management credits; not implemented yet |
+| Cloud security findings | Licence required | Cloud Posture; not implemented |
+| Policy deployment problems | Not supported | The assigned policy name is stored; the API reports no deployment result |
+| Licence / credit health | Not supported | Not collected |
+
+## Shipped checks
+
+| Check | Reads | Result |
+|---|---|---|
+| Server / workstation agent not reporting | last connection | thresholds in minutes / days |
+| Endpoint protection agent not connected while the endpoint is online | `eppAgent.status` = `off` while `edrSensor.connectivity` = `connected` | warning |
+| Endpoint sensor disconnected | `edrSensor.connectivity` | warning |
+| XDR endpoint sensor (EDR) not enabled | `edrSensor.status` | warning for disabled / enabling / disabling |
+| Security agent update failed, end of life or unsupported | `agentVersionStatus` | critical for end of life; warning for update failed / OS not supported; "update recommended" is healthy |
+| Protection components out of date on a connected endpoint | `eppAgent.componentVersion` = `outdatedVersion` while the agent is connected | warning |
+| Open Workbench alert | `status` (falls back to the deprecated `investigationStatus`) | critical for critical/high, warning otherwise |
+
+Any value Trend reports as `unknown` / `unknownVersions`, or a value outside the documented list,
+is shown as **unknown**, not healthy.
 
 Coverage findings ("in NinjaOne but not in Trend", "VMware server without protection") are computed
 centrally by OpsIQ's coverage checks from the correlated inventory, with configurable protection
@@ -59,7 +74,7 @@ eligibility - not by this connector.
 ## Data minimisation
 
 From Workbench alerts only id, model name, severity, score, investigation status/result, timestamps,
-provider, impacted desktop/server **counts** and the console link are stored. Indicators, matched
+provider, impacted desktop/server **counts** and the console link are stored. From endpoints, IP addresses and the last logged-on user are not stored. Indicators, matched
 rules, impacted entity names, command lines, hashes and descriptions are never stored.
 
 ## Known behaviours
@@ -67,4 +82,6 @@ rules, impacted entity names, command lines, hashes and descriptions are never s
 * Alerts are a window snapshot. An alert still open when it ages past `alert_lookback_days` leaves the
   query; OpsIQ will then show its issue as *unknown* (not resolved).
 * Identifiers: `trend_endpoint_id` (agent GUID), `hostname`, `fqdn` when the name is fully qualified,
-  `serial_number` / `mac_address` only when the API returns them.
+  `serial_number` for Windows devices (Trend returns it for Windows only). Trend returns no MAC address.
+* An alert counts as open when `status` is `Open` or `In Progress`. Where only the deprecated
+  `investigationStatus` is present, `New` / `In Progress` are open and the concluded verdicts are closed.

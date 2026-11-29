@@ -35,7 +35,7 @@ was (or could not be) checked against.
 | Microsoft Entra ID | `microsoft_entra` | 7 | 9 | 7 | no |
 | Microsoft Intune | `microsoft_intune` | 4 | 12 | 14 | no |
 | NinjaOne | `ninjaone` | 6 | 8 | 9 | no |
-| Trend Vision One | `trend_vision_one` | 2 | 9 | 7 | no |
+| Trend Vision One | `trend_vision_one` | 2 | 10 | 10 | no |
 | Veeam Backup & Replication | `veeam_vbr` | 8 | 12 | 13 | no |
 | VMware vCenter | `vmware_vcenter` | 7 | 10 | 36 | no |
 | WatchGuard Cloud | `watchguard_cloud` | 1 | 11 | 2 | no |
@@ -208,9 +208,9 @@ was (or could not be) checked against.
 ## Trend Vision One (`trend_vision_one`)
 
 - **Vendor:** Trend Micro
-- **Documentation checked:** NOT verified online (automation.trendmicro.com unreachable at build time). Written against Trend Vision One public API v3.0 as recalled: healthcheck/connectivity, endpointSecurity/endpoints, workbench/alerts.
+- **Documentation checked:** Checked against Trend's published OpenAPI document 'Vision One Public API v3.0' (supplied specification file): healthcheck/connectivity, endpointSecurity/endpoints, workbench/alerts. Documentation check only - not validated field by field against a live tenant.
 - **Live validated:** no
-- **Default checks shipped:** 7
+- **Default checks shipped:** 10
 
 ### Data categories
 
@@ -223,15 +223,16 @@ was (or could not be) checked against.
 
 | Capability | Status | Note |
 |---|---|---|
-| Endpoint inventory, agent version, last connection, protection status (`endpoints.inventory`) | `limited` | GET /v3.0/endpointSecurity/endpoints (role permission: Endpoint Inventory - View). Implemented from documentation recall; field names not verified against the live reference. |
-| Workstation / server / cloud workload distinction (`endpoints.classification`) | `limited` | Workstation vs server is taken from the endpoint type, else inferred from the OS name (endpoint_class_basis). Cloud workloads are not distinguishable through this endpoint and are reported as servers. |
-| Pattern / engine component versions (`endpoints.component_versions`) | `limited` | Only the component update status is stored when exposed. |
-| Workbench alerts (new, in progress, closed) (`workbench.alerts`) | `limited` | GET /v3.0/workbench/alerts (role permission: Workbench - View). Metadata only. Not verified against the live reference. |
+| Endpoint inventory, agent version, last connection, agent and sensor status (`endpoints.inventory`) | `supported` | GET /v3.0/endpointSecurity/endpoints (role permission: Endpoint Inventory - View). Field names and values checked against Trend's v3.0 OpenAPI document; not yet validated field by field against a live tenant. |
+| Workstation / server / cloud workload distinction (`endpoints.classification`) | `limited` | Workstation vs server comes from the endpoint 'type' (desktop \| server), else is inferred from the OS name (endpoint_class_basis). The cloud provider is stored when Trend reports one (AWS, Azure, GCP, Alibaba, VCloud); such endpoints are still classed as servers. |
+| Hardware identifiers for cross-platform matching (`endpoints.identifiers`) | `limited` | Trend returns a serial number for Windows devices only and no MAC address. Non-Windows endpoints can therefore only be matched to other platforms by name. |
+| Agent and pattern / engine component currency (`endpoints.component_versions`) | `limited` | Trend's own verdicts are stored (agentVersionStatus, eppAgent.componentVersion, component update status). Individual pattern versions are not stored. |
+| Workbench alerts (open, in progress, closed) (`workbench.alerts`) | `supported` | GET /v3.0/workbench/alerts (role permission: Workbench - View, filter, and search). Metadata only. Trend returns at most 10 alerts per page. |
 | Observed Attack Techniques / raw malware detection events (`oat.detections`) | `unsupported` | Deliberately not collected: high volume investigation data. Detections that matter surface as Workbench alerts. |
-| Endpoint vulnerabilities (Attack Surface Risk Management) (`vulnerabilities`) | `licence_required` | Requires ASRM/Cyber Risk Exposure Management credits; the public API for it could not be verified, so it is not implemented. |
-| Cloud security posture findings (`cloud_posture`) | `licence_required` | Requires Cloud Posture; public API not verified, not implemented. |
-| Security policy deployment problems (`policy_deployment`) | `unsupported` | No verified public API. |
-| Licence / credit health (`licence_health`) | `unsupported` | No verified public API. |
+| Endpoint vulnerabilities and device risk (Cyber Risk Exposure Management) (`vulnerabilities`) | `licence_required` | Read endpoints exist in the v3.0 API (/v3.0/asrm/...) but need Cyber Risk Exposure Management credits. Not implemented in this connector yet. |
+| Cloud security posture findings (`cloud_posture`) | `licence_required` | Requires Cloud Posture; not implemented. |
+| Security policy deployment problems (`policy_deployment`) | `unsupported` | The endpoint list names the assigned policy but reports no deployment result. |
+| Licence / credit health (`licence_health`) | `unsupported` | Per-endpoint credit allocation is in the API; tenant licence health is not collected. |
 
 ## Veeam Backup & Replication (`veeam_vbr`)
 

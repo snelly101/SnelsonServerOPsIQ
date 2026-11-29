@@ -18,7 +18,8 @@ A plain list of what is assumed, missing or unproven as of this version. The gen
   * Veeam, NinjaOne: a handful of paths confirmed from excerpts; the rest from prior knowledge.
   * VMware: written against the pyVmomi 9.1.2.0 object model; the real property-collector and
     vSAN calls have never executed.
-  * Trend Vision One: **not verified online at all**.
+  * Trend Vision One: checked against Trend's published v3.0 OpenAPI document (field names,
+    values, paging); not validated field by field against a live tenant.
 * Where a field is absent or differently named in reality, the design intent is that the
   attribute is `None` and the related check shows **unknown**, not healthy. Expect a tuning
   pass per connector during commissioning.
@@ -84,8 +85,9 @@ does not distinguish renewal from expiry.
 
 **Trend Vision One** - endpoint inventory and Workbench alerts only. Not collected:
 vulnerabilities, cloud posture, OAT detections (deliberately), policy deployment, licence
-health. Cloud workloads cannot be distinguished from servers. The minimum agent version check
-ships with no threshold.
+health. The cloud provider is stored when Trend reports one, but cloud workloads are still
+classed as servers. Trend returns a serial number for Windows devices only and no MAC address,
+so other endpoints correlate by name. The minimum agent version check ships with no threshold.
 
 **WatchGuard Cloud** - device inventory only, attributes resolved from candidate field names
 (override with `field_map`; raw scalar fields are kept in `attributes.source_fields` for

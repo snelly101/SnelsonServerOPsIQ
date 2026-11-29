@@ -1,11 +1,12 @@
 """Trend Vision One connector (public API v3.0, Bearer API key, read-only).
 
-IMPORTANT - verification status: the Trend Micro Automation Center
-(automation.trendmicro.com) was not reachable from the build environment, so this
-connector was written from the documented v3.0 API as known to the author and has NOT been
-re-checked against the live reference or a tenant. Field handling is deliberately
-defensive: a field that is absent is stored as ``None`` (-> *unknown* in checks), never as
-a healthy default. See docs/integrations/trend-vision-one.md.
+Verification status: paths, parameters, paging fields, field names and enumerated values
+were checked against Trend's published OpenAPI document for the Vision One public API v3.0
+(the specification file supplied by the operator). That is a documentation check, not a
+field-by-field validation against a live tenant, so ``live_validated`` stays False. Field
+handling remains defensive: a field that is absent is stored as ``None`` (-> *unknown* or
+*not applicable* in checks), never as a healthy default.
+See docs/integrations/trend-vision-one.md.
 
 Record kinds
 ------------
@@ -20,6 +21,8 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlsplit
+
+from pydantic import field_validator
 
 from app.integrations.base import (
     AuthenticationFailed,
@@ -38,7 +41,7 @@ from app.integrations.base import (
     SchemaMismatch,
     register,
 )
-from app.integrations.connectors._msgraph import clean_guid, clean_mac, clean_serial, put, ts
+from app.integrations.connectors._msgraph import clean_guid, clean_serial, put, ts
 
 REGION_HOSTS = {
     "us": "api.xdr.trendmicro.com",
@@ -48,9 +51,17 @@ REGION_HOSTS = {
     "au": "api.au.xdr.trendmicro.com",
     "in": "api.in.xdr.trendmicro.com",
     "mea": "api.mea.xdr.trendmicro.com",
+    "uk": "api.uk.xdr.trendmicro.com",
 }
 _SERVER_OS_MARKERS = ("server", "linux", "red hat", "rhel", "ubuntu", "centos", "debian", "suse", "oracle",
                       "amazon", "rocky", "alma", "aix", "solaris")
+PAGE_SIZES = (10, 50, 100, 200, 500, 1000)  # the only values the endpoint list accepts for ``top``
+# Workbench: ``status`` is the current field; ``investigationStatus`` is deprecated and is only
+# consulted when ``status`` is absent. Values outside these documented sets stay *unknown*.
+_ALERT_OPEN = {"open", "in progress"}
+_ALERT_CLOSED = {"closed"}
+_LEGACY_OPEN = {"new", "in progress"}
+_LEGACY_CLOSED = {"closed", "true positive", "false positive", "benign true positive"}
 
 
 class TrendConfig(BaseConfig):
@@ -58,6 +69,18 @@ class TrendConfig(BaseConfig):
     page_size: int = 200
     alert_lookback_days: int = 30
     workstation_default_asset_type: str = "windows_laptop"  # the API exposes no form factor
+
+    @field_validator("region")
+    @classmethod
+    def _region(cls, v: str) -> str:
+        return v.strip().lower()
+
+    @field_validator("page_size")
+    @classmethod
+    def _page_size(cls, v: int) -> int:
+        if v not in PAGE_SIZES:
+            raise ValueError(f"page_size must be one of {', '.join(map(str, PAGE_SIZES))} (values accepted by Trend)")
+        return v
 
 
 def _val(v: Any) -> Any:
@@ -76,7 +99,7 @@ class TrendVisionOneConnector(Connector):
     display_name = "Trend Vision One"
     vendor = "Trend Micro"
     nav_group = "security"
-    description = "Endpoint security agent inventory and connectivity, Workbench alerts."
+    description = "Endpoint security agent inventory, connectivity and currency, Workbench alerts."
     config_model = TrendConfig
     secret_fields = ("api_key",)
     cloud_hosts = tuple(REGION_HOSTS.values())
@@ -87,40 +110,48 @@ class TrendVisionOneConnector(Connector):
                      capability_key="workbench.alerts"),
     )
     capability_matrix = (
-        Capability("endpoints.inventory", "Endpoint inventory, agent version, last connection, protection "
-                   "status", CapabilityStatus.LIMITED,
-                   "GET /v3.0/endpointSecurity/endpoints (role permission: Endpoint Inventory - View). "
-                   "Implemented from documentation recall; field names not verified against the live reference."),
+        Capability("endpoints.inventory", "Endpoint inventory, agent version, last connection, agent and "
+                   "sensor status", CapabilityStatus.SUPPORTED,
+                   "GET /v3.0/endpointSecurity/endpoints (role permission: Endpoint Inventory - View). Field "
+                   "names and values checked against Trend's v3.0 OpenAPI document; not yet validated field "
+                   "by field against a live tenant."),
         Capability("endpoints.classification", "Workstation / server / cloud workload distinction",
                    CapabilityStatus.LIMITED,
-                   "Workstation vs server is taken from the endpoint type, else inferred from the OS name "
-                   "(endpoint_class_basis). Cloud workloads are not distinguishable through this endpoint and "
-                   "are reported as servers."),
-        Capability("endpoints.component_versions", "Pattern / engine component versions",
-                   CapabilityStatus.LIMITED, "Only the component update status is stored when exposed."),
-        Capability("workbench.alerts", "Workbench alerts (new, in progress, closed)", CapabilityStatus.LIMITED,
-                   "GET /v3.0/workbench/alerts (role permission: Workbench - View). Metadata only. "
-                   "Not verified against the live reference."),
+                   "Workstation vs server comes from the endpoint 'type' (desktop | server), else is inferred "
+                   "from the OS name (endpoint_class_basis). The cloud provider is stored when Trend reports "
+                   "one (AWS, Azure, GCP, Alibaba, VCloud); such endpoints are still classed as servers."),
+        Capability("endpoints.identifiers", "Hardware identifiers for cross-platform matching",
+                   CapabilityStatus.LIMITED,
+                   "Trend returns a serial number for Windows devices only and no MAC address. Non-Windows "
+                   "endpoints can therefore only be matched to other platforms by name."),
+        Capability("endpoints.component_versions", "Agent and pattern / engine component currency",
+                   CapabilityStatus.LIMITED,
+                   "Trend's own verdicts are stored (agentVersionStatus, eppAgent.componentVersion, component "
+                   "update status). Individual pattern versions are not stored."),
+        Capability("workbench.alerts", "Workbench alerts (open, in progress, closed)", CapabilityStatus.SUPPORTED,
+                   "GET /v3.0/workbench/alerts (role permission: Workbench - View, filter, and search). "
+                   "Metadata only. Trend returns at most 10 alerts per page."),
         Capability("oat.detections", "Observed Attack Techniques / raw malware detection events",
                    CapabilityStatus.UNSUPPORTED,
                    "Deliberately not collected: high volume investigation data. Detections that matter surface "
                    "as Workbench alerts."),
-        Capability("vulnerabilities", "Endpoint vulnerabilities (Attack Surface Risk Management)",
-                   CapabilityStatus.LICENCE_REQUIRED,
-                   "Requires ASRM/Cyber Risk Exposure Management credits; the public API for it could not be "
-                   "verified, so it is not implemented."),
+        Capability("vulnerabilities", "Endpoint vulnerabilities and device risk (Cyber Risk Exposure "
+                   "Management)", CapabilityStatus.LICENCE_REQUIRED,
+                   "Read endpoints exist in the v3.0 API (/v3.0/asrm/...) but need Cyber Risk Exposure "
+                   "Management credits. Not implemented in this connector yet."),
         Capability("cloud_posture", "Cloud security posture findings", CapabilityStatus.LICENCE_REQUIRED,
-                   "Requires Cloud Posture; public API not verified, not implemented."),
+                   "Requires Cloud Posture; not implemented."),
         Capability("policy_deployment", "Security policy deployment problems", CapabilityStatus.UNSUPPORTED,
-                   "No verified public API."),
+                   "The endpoint list names the assigned policy but reports no deployment result."),
         Capability("licence_health", "Licence / credit health", CapabilityStatus.UNSUPPORTED,
-                   "No verified public API."),
+                   "Per-endpoint credit allocation is in the API; tenant licence health is not collected."),
     )
     docs_verified = (
-        "NOT verified online (automation.trendmicro.com unreachable at build time). Written against Trend "
-        "Vision One public API v3.0 as recalled: healthcheck/connectivity, endpointSecurity/endpoints, "
-        "workbench/alerts."
+        "Checked against Trend's published OpenAPI document 'Vision One Public API v3.0' (supplied "
+        "specification file): healthcheck/connectivity, endpointSecurity/endpoints, workbench/alerts. "
+        "Documentation check only - not validated field by field against a live tenant."
     )
+    live_validated = False
 
     default_checks = (
         {
@@ -152,32 +183,77 @@ class TrendVisionOneConnector(Connector):
         },
         {
             "key": "trend_vision_one.endpoint.protection_status",
-            # Revision 2. The first version called this "Endpoint protection disabled" and raised it as
-            # critical. That over-read the API: Trend's ``eppAgent.status`` describes whether the
-            # protection module is currently reporting as on, and reads "off" for machines that are
-            # simply switched off or offline - not only where protection was disabled. The exact
-            # meaning could not be confirmed against Trend's API reference, so the check is now a
-            # warning, says what Trend reported rather than what it implies, and only applies while
-            # the endpoint's sensor is connected (i.e. the machine is online and should be reporting).
-            "revision": 2,
-            "name": "Endpoint protection module reported off while the endpoint is online",
-            "description": "Trend Vision One reports the endpoint protection module status as off although the "
-                           "endpoint's sensor is connected. Endpoints that are offline are not assessed: for them "
-                           "'off' normally just means the machine is not running. Confirm in Endpoint Inventory "
-                           "before treating this as protection being disabled. A value OpsIQ does not recognise is "
-                           "reported as unknown.",
+            # Revision 3. Trend's API reference defines ``eppAgent.status`` (unknown | on | off) as
+            # "the connectivity status of the endpoint protection agent" - it says whether the agent is
+            # talking to Trend, not whether protection is enabled. Revision 1 mis-read it as
+            # "protection disabled" (critical); revision 2 softened that; this revision names it for
+            # what it is. It only applies while the endpoint's sensor is connected, i.e. the machine is
+            # demonstrably online, so "off" is not explained by the machine being switched off.
+            "revision": 3,
+            "name": "Endpoint protection agent not connected while the endpoint is online",
+            "description": "Trend Vision One reports the endpoint protection agent's connection as off "
+                           "although the same endpoint's XDR sensor is connected. This is a connectivity "
+                           "signal: it does not mean protection has been switched off. Endpoints that are "
+                           "offline are not assessed. 'unknown' from Trend is reported as unknown.",
             "group_label": "Endpoint protection", "category": "endpoints", "record_kind": "endpoint",
             "capability_key": "endpoints.inventory", "evaluator": "state",
-            "spec": {"field": "epp_status", "healthy": ["on", "enabled"], "warning": ["off", "disabled"],
-                     "critical": [], "missing": "unknown",
-                     "title": "Trend reports the protection module on {name} as {value} while it is online"},
+            "spec": {"field": "epp_status", "healthy": ["on"], "warning": ["off"],
+                     "critical": [], "missing": "not_applicable",
+                     "title": "Protection agent on {name} is not connected to Trend although the endpoint is online"},
             "warning": None, "critical": None,
             "applicability": [{"field": "edr_connectivity", "op": "eq", "value": "connected"}],
             "ensure_conditions": [{"field": "edr_connectivity", "op": "eq", "value": "connected"}],
             "freshness_minutes": 60,
-            "remediation": "Open the endpoint in Trend Vision One Endpoint Inventory and check its protection "
-                           "module / policy status. If Trend shows it as healthy, tell the OpsIQ administrator: the "
-                           "meaning of this status field has not been confirmed against Trend's documentation.",
+            "remediation": "Check the Trend endpoint protection agent service on the device and its network "
+                           "path to Trend Vision One. The endpoint's page in Endpoint Inventory shows both "
+                           "connections.",
+        },
+        {
+            "key": "trend_vision_one.endpoint.edr_sensor_status",
+            "name": "XDR endpoint sensor (EDR) not enabled",
+            "description": "Trend's edrSensor.status for the endpoint: enabled, enabling, disabling or "
+                           "disabled. Endpoints with no sensor reported are not assessed by this check.",
+            "group_label": "Endpoint protection", "category": "endpoints", "record_kind": "endpoint",
+            "capability_key": "endpoints.inventory", "evaluator": "state",
+            "spec": {"field": "edr_status", "healthy": ["enabled"], "warning": ["disabled", "enabling", "disabling"],
+                     "critical": [], "missing": "not_applicable",
+                     "title": "XDR endpoint sensor on {name} is {value}"},
+            "warning": None, "critical": None, "applicability": [], "freshness_minutes": 60,
+            "remediation": "Review the endpoint's sensor settings and security policy in Trend Vision One "
+                           "Endpoint Inventory.",
+        },
+        {
+            "key": "trend_vision_one.endpoint.agent_version_status",
+            "name": "Security agent update failed, end of life or unsupported",
+            "description": "Trend's own verdict on the agent version (agentVersionStatus). Update failed and "
+                           "'OS version not supported' are warnings; agent end of life is critical. 'Update "
+                           "recommended' is treated as healthy: a newer version being available is not a "
+                           "fault. Trend's 'unknownVersions' is reported as unknown.",
+            "group_label": "Endpoint protection", "category": "endpoints", "record_kind": "endpoint",
+            "capability_key": "endpoints.inventory", "evaluator": "state",
+            "spec": {"field": "agent_version_status",
+                     "healthy": ["latestVersion", "controlledLatestVersion", "updateRecommended"],
+                     "warning": ["updateFailed", "osVersionNotSupported"], "critical": ["agentEndOfLife"],
+                     "missing": "not_applicable", "title": "Trend agent on {name}: {value}"},
+            "warning": None, "critical": None, "applicability": [], "freshness_minutes": 60,
+            "remediation": "Open the endpoint in Trend Vision One Endpoint Inventory and follow the agent "
+                           "update guidance shown there.",
+        },
+        {
+            "key": "trend_vision_one.endpoint.component_version",
+            "name": "Protection components out of date on a connected endpoint",
+            "description": "Trend reports the endpoint protection components (patterns / engines) as outdated "
+                           "(eppAgent.componentVersion) while the protection agent is connected. Endpoints "
+                           "whose agent is not connected are not assessed - they cannot update while offline.",
+            "group_label": "Endpoint protection", "category": "endpoints", "record_kind": "endpoint",
+            "capability_key": "endpoints.component_versions", "evaluator": "state",
+            "spec": {"field": "component_version", "healthy": ["latestVersion", "controlledLatestVersion"],
+                     "warning": ["outdatedVersion"], "critical": [], "missing": "not_applicable",
+                     "title": "Protection components on {name} are out of date"},
+            "warning": None, "critical": None,
+            "applicability": [{"field": "epp_status", "op": "eq", "value": "on"}],
+            "freshness_minutes": 60,
+            "remediation": "Check the component update policy and the endpoint's route to the update source.",
         },
         {
             "key": "trend_vision_one.endpoint.sensor_connectivity",
@@ -302,7 +378,8 @@ class TrendVisionOneConnector(Connector):
         for path, perm in (("/v3.0/endpointSecurity/endpoints", "Endpoint Inventory - View"),
                            ("/v3.0/workbench/alerts", "Workbench - View")):
             try:
-                await self._get(f"{self._base}{path}", perm, params={"top": "50"})
+                # the Workbench list takes no page-size parameter
+                await self._get(f"{self._base}{path}", perm, params={"top": "10"} if "endpoints" in path else {})
             except PermissionDenied:
                 missing.append(perm)
             except IntegrationError as e:
@@ -350,40 +427,46 @@ class TrendVisionOneConnector(Connector):
             if not guid:
                 res.rejected.append(RecordIssue(name or "?", "endpoint without agentGuid"))
                 continue
-            os_obj = raw.get("os") if isinstance(raw.get("os"), dict) else {}
-            os_name = _s(os_obj.get("name")) or _s(raw.get("osName"))
-            os_version = _s(os_obj.get("version")) or _s(raw.get("osVersion"))
+            os_name = _s(raw.get("osName"))
             epp = raw.get("eppAgent") if isinstance(raw.get("eppAgent"), dict) else {}
             edr = raw.get("edrSensor") if isinstance(raw.get("edrSensor"), dict) else {}
-            seen = [t for t in (ts(_val(raw.get("lastConnectedDateTime"))), ts(epp.get("lastConnectedDateTime")),
-                                ts(edr.get("lastConnectedDateTime"))) if t]
+            vm = epp.get("virtualMachineDetails") if isinstance(epp.get("virtualMachineDetails"), dict) else {}
+            seen = [t for t in (ts(epp.get("lastConnectedDateTime")), ts(edr.get("lastConnectedDateTime"))) if t]
             cls, asset_type, basis = self._classify(raw, os_name)
             ids: dict[str, str] = {"trend_endpoint_id": clean_guid(guid) or guid}
             put(ids, "hostname", name.split(".")[0] if name else None)
             if name.count(".") >= 2:
                 ids["fqdn"] = name.lower()
+            # Trend documents serialNumber as available for Windows devices only, and returns no MAC.
             put(ids, "serial_number", clean_serial(_val(raw.get("serialNumber"))))
-            mac = _val(raw.get("macAddress"))
-            macs = mac if isinstance(mac, list) else [mac]
-            put(ids, "mac_address", next((m for m in map(clean_mac, macs) if m), None))
+            products = epp.get("productNames") if isinstance(epp.get("productNames"), list) else []
             res.records.append(Record(
                 kind="endpoint", source_id=guid, name=name, asset_type=asset_type, identifiers=ids,
                 attributes={
                     "endpoint_class": cls,
                     "endpoint_class_basis": basis,
                     "os_name": os_name,
-                    "os_version": os_version,
-                    "os_platform": _s(os_obj.get("platform")),
-                    "agent_version": _s(epp.get("version")) or _s(edr.get("version")),
+                    "os_version": _s(raw.get("osVersion")),
+                    "os_platform": _s(raw.get("osPlatform")),
+                    "agent_version": _s(raw.get("agentVersion")) or _s(epp.get("version")) or _s(edr.get("version")),
+                    "agent_version_status": _s(raw.get("agentVersionStatus")),
+                    "agent_update_status": _s(raw.get("agentUpdateStatus")),
+                    # eppAgent.status is the protection agent's *connectivity* (unknown | on | off)
                     "epp_status": (_s(epp.get("status")) or "").lower() or None,
                     "edr_status": (_s(edr.get("status")) or "").lower() or None,
                     "edr_connectivity": (_s(edr.get("connectivity")) or "").lower() or None,
+                    "advanced_risk_telemetry_status": (_s(edr.get("advancedRiskTelemetryStatus")) or "").lower() or None,
+                    "isolation_status": (_s(raw.get("isolationStatus")) or "").lower() or None,
                     "protection_manager": _s(epp.get("protectionManager")),
+                    "product_names": [x for x in products if isinstance(x, str)] or None,
                     "policy_name": _s(epp.get("policyName")),
-                    "component_update_status": _s(epp.get("componentUpdateStatus"))
-                    or _s(raw.get("componentUpdateStatus")),
+                    "security_policy": _s(raw.get("securityPolicy")),
+                    "component_version": _s(epp.get("componentVersion")),
+                    "component_update_status": _s(epp.get("componentUpdateStatus")),
+                    "last_scanned_at": ts(epp.get("lastScannedDateTime")),
+                    "cloud_provider": _s(vm.get("cloudProvider")),
                     "last_connected_at": max(seen) if seen else None,
-                },
+                },  # IP addresses and the last logged-on user are deliberately not stored
             ))
         return res
 
@@ -403,8 +486,11 @@ class TrendVisionOneConnector(Connector):
                 continue
             inv = _s(raw.get("investigationStatus"))
             status = _s(raw.get("status"))
-            states = [s.lower() for s in (inv, status) if s]
-            is_open = None if not states else not any(s in ("closed", "resolved") for s in states)
+            is_open: bool | None = None  # undocumented or absent status -> unknown, never "closed"
+            if status:
+                is_open = True if status.lower() in _ALERT_OPEN else False if status.lower() in _ALERT_CLOSED else None
+            elif inv:
+                is_open = True if inv.lower() in _LEGACY_OPEN else False if inv.lower() in _LEGACY_CLOSED else None
             scope = raw.get("impactScope") if isinstance(raw.get("impactScope"), dict) else {}
             res.records.append(Record(
                 kind="workbench_alert", source_id=aid, name=f"{aid}: {_s(raw.get('model')) or 'alert'}",

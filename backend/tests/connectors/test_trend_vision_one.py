@@ -23,20 +23,28 @@ EP = "/v3.0/endpointSecurity/endpoints"
 WB = "/v3.0/workbench/alerts"
 HC = "/v3.0/healthcheck/connectivity"
 
+# Shapes follow Trend's v3.0 OpenAPI document (flat osName / osVersion / osPlatform / agentVersion).
 ENDPOINTS = [
     {"agentGuid": "AAAAAAAA-1111-2222-3333-000000000001", "endpointName": "TEST-LT-001", "type": "desktop",
-     "os": {"name": "Windows 11", "version": "10.0.26100", "platform": "windows"},
-     "serialNumber": "SN00001", "macAddress": ["00:00:00:00:00:00", "A0-B1-C2-D3-E4-F5"],
-     "eppAgent": {"status": "on", "version": "14.0.0.13000", "protectionManager": "Standard Endpoint Protection",
+     "osName": "Windows 11", "osVersion": "10.0.26100", "osPlatform": "windows",
+     "serialNumber": "SN00001", "agentVersion": "14.0.0.13000", "agentVersionStatus": "latestVersion",
+     "agentUpdateStatus": "onSchedule", "isolationStatus": "off", "securityPolicy": "Standard",
+     "ipAddresses": ["192.0.2.10"], "lastLoggedOnUser": ["example\\secret.user"],
+     "eppAgent": {"status": "on", "version": "14.0.0.12000", "protectionManager": "Standard Endpoint Protection",
                   "policyName": "Workstations", "lastConnectedDateTime": "2026-11-27T08:00:00Z",
-                  "componentUpdateStatus": "onSchedule"},
+                  "componentUpdateStatus": "onSchedule", "componentVersion": "latestVersion",
+                  "lastScannedDateTime": "2026-11-26T12:00:00Z", "productNames": ["Standard Endpoint Protection"]},
      "edrSensor": {"status": "enabled", "connectivity": "connected", "version": "1.2.0.5000",
-                   "lastConnectedDateTime": "2026-11-27T08:30:00Z"}},
+                   "advancedRiskTelemetryStatus": "enabled", "lastConnectedDateTime": "2026-11-27T08:30:00Z"}},
     {"agentGuid": "aaaaaaaa-1111-2222-3333-000000000002", "endpointName": "test-srv-02.corp.example.test",
-     "type": "server", "os": {"name": "Windows Server 2022", "version": "10.0.20348"},
-     "eppAgent": {"status": "off", "version": "20.0.1", "lastConnectedDateTime": "2026-11-25T08:00:00Z"}},
-    {"agentGuid": "aaaaaaaa-1111-2222-3333-000000000003", "displayName": {"value": "test-linux-03"},
-     "osName": {"value": "Ubuntu 22.04"}, "edrSensor": {"connectivity": "Disconnected"}},
+     "type": "server", "osName": "Windows Server 2022", "osVersion": "10.0.20348",
+     "agentVersionStatus": "agentEndOfLife",
+     "eppAgent": {"status": "off", "version": "20.0.1", "lastConnectedDateTime": "2026-11-25T08:00:00Z",
+                  "componentVersion": "outdatedVersion",
+                  "virtualMachineDetails": {"cloudProvider": "Azure", "powerState": "running"}}},
+    {"agentGuid": "aaaaaaaa-1111-2222-3333-000000000003", "displayName": "test-linux-03",
+     "osName": "Ubuntu 22.04", "osPlatform": "linux",
+     "edrSensor": {"connectivity": "disconnected", "status": "disabled"}},
     {"agentGuid": "aaaaaaaa-1111-2222-3333-000000000004", "endpointName": "test-mystery"},
     {"endpointName": "no-guid"},
 ]
@@ -51,6 +59,11 @@ ALERTS = [
     {"id": "WB-1-20261120-00002", "model": "Test PUA", "severity": "low", "investigationStatus": "Closed",
      "investigationResult": "False Positive", "createdDateTime": "2026-11-20T07:00:00Z"},
     {"id": "WB-1-20261121-00003", "model": "Test no status", "severity": "medium"},
+    {"id": "WB-1-20261122-00004", "model": "Test current status wins", "severity": "high", "status": "In Progress",
+     "investigationStatus": "Closed"},
+    {"id": "WB-1-20261122-00005", "model": "Test legacy verdict", "severity": "low",
+     "investigationStatus": "Benign True Positive"},
+    {"id": "WB-1-20261122-00006", "model": "Test undocumented", "severity": "low", "status": "Archived"},
     {"model": "no id"},
 ]
 
@@ -98,6 +111,11 @@ async def test_auth_requires_key_and_known_region():
         await conn.authenticate()
     assert seen == []
     assert HOST in REGION_HOSTS.values() and conn.allowed_hosts() == []  # cloud hosts only
+    assert REGION_HOSTS["uk"] == "api.uk.xdr.trendmicro.com"
+    cfg = TrendVisionOneConnector.config_model
+    assert cfg(region=" EU ").region == "eu"
+    with pytest.raises(ValueError, match="page_size"):
+        cfg(page_size=250)  # Trend only accepts 10 / 50 / 100 / 200 / 500 / 1000
 
 
 async def test_invalid_key_and_permission_errors():
@@ -123,21 +141,28 @@ async def test_endpoints_paging_and_normalisation():
     lt = by["TEST-LT-001"]
     assert lt.asset_type == "windows_laptop" and lt.attributes["endpoint_class"] == "workstation"
     assert lt.identifiers == {"trend_endpoint_id": "aaaaaaaa-1111-2222-3333-000000000001",
-                              "hostname": "TEST-LT-001", "serial_number": "SN00001",
-                              "mac_address": "a0:b1:c2:d3:e4:f5"}
+                              "hostname": "TEST-LT-001", "serial_number": "SN00001"}
     assert lt.attributes["last_connected_at"] == "2026-11-27T08:30:00Z"  # most recent of EPP / EDR
     assert lt.attributes["epp_status"] == "on" and lt.attributes["edr_connectivity"] == "connected"
-    assert lt.attributes["agent_version"] == "14.0.0.13000"
+    assert lt.attributes["agent_version"] == "14.0.0.13000"  # top-level agentVersion, not the module version
+    assert lt.attributes["os_platform"] == "windows" and lt.attributes["os_version"] == "10.0.26100"
+    assert lt.attributes["agent_version_status"] == "latestVersion" and lt.attributes["component_version"] == "latestVersion"
+    assert lt.attributes["edr_status"] == "enabled" and lt.attributes["isolation_status"] == "off"
+    assert lt.attributes["security_policy"] == "Standard" and lt.attributes["last_scanned_at"] == "2026-11-26T12:00:00Z"
+    assert "192.0.2.10" not in repr(lt) and "secret.user" not in repr(lt)  # IPs / logged-on user not stored
 
     srv = by["test-srv-02.corp.example.test"]
     assert srv.asset_type == "physical_server" and srv.attributes["endpoint_class_basis"] == "endpoint_type"
     assert srv.identifiers["hostname"] == "test-srv-02" and srv.identifiers["fqdn"] == "test-srv-02.corp.example.test"
     assert srv.attributes["epp_status"] == "off" and srv.attributes["edr_connectivity"] is None
+    assert srv.attributes["agent_version"] == "20.0.1" and srv.attributes["cloud_provider"] == "Azure"
+    assert srv.attributes["agent_version_status"] == "agentEndOfLife"
 
-    lin = by["test-linux-03"]  # wrapped {"value": ...} fields, class inferred from OS
+    lin = by["test-linux-03"]  # no type: class inferred from the OS name
     assert lin.attributes["endpoint_class"] == "server" and lin.attributes["endpoint_class_basis"] == "os_name"
     assert lin.attributes["edr_connectivity"] == "disconnected"
     assert lin.attributes["last_connected_at"] is None and lin.attributes["epp_status"] is None
+    assert lin.attributes["edr_status"] == "disabled" and "serial_number" not in lin.identifiers
 
     unk = by["test-mystery"]  # nothing known -> unknown, never a healthy default
     assert unk.asset_type == "other" and unk.attributes["endpoint_class"] == "unknown"
@@ -168,10 +193,10 @@ async def test_429_retry_and_schema_errors():
 
 
 async def test_workbench_alerts_metadata_only():
-    conn, seen = make({WB: paged([ALERTS], WB, total=4)})
+    conn, seen = make({WB: paged([ALERTS], WB, total=7)})
     await conn.authenticate()
     res = await conn.collect("workbench_alerts", None, True)
-    assert res.source_reported_count == 4 and len(res.records) == 3 and len(res.rejected) == 1
+    assert res.source_reported_count == 7 and len(res.records) == 6 and len(res.rejected) == 1
     assert "startDateTime" in seen[0].url.params
     by = {r.source_id: r for r in res.records}
     new = by["WB-1-20261127-00001"]
@@ -182,6 +207,9 @@ async def test_workbench_alerts_metadata_only():
         assert forbidden_text not in dumped
     assert by["WB-1-20261120-00002"].attributes["is_open"] is False
     assert by["WB-1-20261121-00003"].attributes["is_open"] is None  # no status -> unknown, not closed
+    assert by["WB-1-20261122-00004"].attributes["is_open"] is True  # 'status' wins over deprecated field
+    assert by["WB-1-20261122-00005"].attributes["is_open"] is False  # legacy concluded verdict
+    assert by["WB-1-20261122-00006"].attributes["is_open"] is None  # undocumented value -> unknown
 
 
 async def test_unknown_category_and_read_only():
@@ -201,6 +229,8 @@ async def test_test_connection():
     r = await conn.test_connection()
     assert r.connection_ok and r.auth_ok and r.permissions_ok is False
     assert r.missing_permissions == ["Workbench - View"]
+    wb = [q for q in _ if q.url.path == WB]
+    assert wb and "top" not in wb[0].url.params  # the Workbench list has no page-size parameter
 
     conn, _ = make({HC: httpx.Response(401, json={})})
     r = await conn.test_connection()
@@ -214,4 +244,4 @@ async def test_default_checks_reference_real_attributes():
     records += (await conn.collect("workbench_alerts", None, True)).records
     assert_checks_reference_real_data(TrendVisionOneConnector, records)
     assert TrendVisionOneConnector.live_validated is False
-    assert "NOT verified" in TrendVisionOneConnector.docs_verified
+    assert "OpenAPI" in TrendVisionOneConnector.docs_verified  # checked against the spec, not a live tenant

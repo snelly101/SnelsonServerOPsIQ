@@ -1134,7 +1134,9 @@ def test_trend_protection_status_check_no_longer_claims_protection_is_disabled()
     from app.models import CheckDefinition
     with session_scope() as s:
         c = s.execute(select(CheckDefinition).where(CheckDefinition.key == "trend_vision_one.endpoint.protection_status")).scalar_one()
-        assert "disabled" not in c.name.lower() and c.spec["critical"] == [] and "off" in c.spec["warning"]
+        # Trend documents eppAgent.status as the protection agent's connectivity, not "protection enabled"
+        assert "disabled" not in c.name.lower() and "not connected" in c.name.lower()
+        assert c.spec["critical"] == [] and c.spec["warning"] == ["off"]
         assert c.applicability == [{"field": "edr_connectivity", "op": "eq", "value": "connected"}]  # offline machines are not assessed
 
 
