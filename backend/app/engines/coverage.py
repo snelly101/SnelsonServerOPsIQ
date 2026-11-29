@@ -54,10 +54,14 @@ COVERAGE_CHECKS: list[dict] = [
     {
         "key": "coverage.ninjaone_endpoint_protection", "integration_type": "ninjaone", "category": "coverage",
         "record_kind": "*", "name": "NinjaOne devices missing from Trend Vision One", "group_label": "Security coverage",
-        "description": "Computers managed by NinjaOne with no correlated Trend Vision One endpoint.",
-        "evaluator": "coverage",
+        "description": "Computers managed by NinjaOne with no correlated Trend Vision One endpoint. Devices that have "
+                       "not contacted NinjaOne for 90 days are left out: Trend Vision One removes endpoints that have "
+                       "not connected for the same period, so their absence there is expected, not a gap. The period "
+                       "is the 'within days' condition on this check.",
+        "evaluator": "coverage", "revision": 2,
         "spec": {"population_asset_types": COMPUTERS, "required_type": "trend_vision_one", "severity": "warning",
                  "title": "{name} is in NinjaOne but has no Trend Vision One agent"},
+        "applicability": [{"field": "last_contact_at", "op": "within_days", "value": 90}],
         "freshness_minutes": 120,
         "remediation": "Deploy the agent, or record a 'no endpoint protection required' exclusion.",
     },
@@ -135,6 +139,7 @@ def evaluate_coverage(s: Session, now: datetime | None = None) -> int:
                 else:
                     ev.state = "healthy"
                 ev.evidence.update({"critical": crit, "warning": len(ev.findings) - crit,
+                                    "not_applicable": ev.not_applicable, "excluded": ev.excluded,
                                     "samples": [{"record_id": f.record.id, "name": f.record.name, "severity": f.severity}
                                                 for f in ev.findings[:25]]})
             store_evaluation(s, ev, now, maint)

@@ -91,6 +91,10 @@ def test_every_read_endpoint_responds(client, instance):
     assert client.get("/api/issues?sort=-ninjaone_last_contact_at").status_code == 200
     assert "ninjaone_last_contact_at" in client.get("/api/issues").json()["items"][0]
     assert "ninjaone_last_contact_at" in client.get("/api/issues?format=csv").text.splitlines()[0]
+    assert client.get("/api/records?kind=device&f.last_contact_at__older_than_days=0.05").json()["total"] == 1  # the 3h-old one
+    assert client.get("/api/records?kind=device&f.last_contact_at__within_days=0.05").json()["total"] == 2
+    assert client.get("/api/records?kind=device&f.os_name__older_than_days=90").json()["total"] == 0  # not a timestamp: never "old"
+    assert client.get("/api/records?f.last_contact_at__older_than_days=abc").status_code == 400
     assert client.get("/api/records?sort=password").status_code == 400
     assert client.get("/api/records?f.a';drop table x;--=1").status_code == 400
 

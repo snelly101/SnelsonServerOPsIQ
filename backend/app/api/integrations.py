@@ -9,7 +9,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field, ValidationError
-from sqlalchemy import Float, String, case, cast, func, or_, select
+from sqlalchemy import DateTime, Float, String, case, cast, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.api.common import Page, apply_sort, attr_expr, get_or_404, like, paginate, row
@@ -340,6 +340,14 @@ def _record_query(request: Request, integration_type: str, instance_id, kind: st
             # only cast values that are numeric; anything else is treated as "no value"
             col = case((expr.op("~")(r"^-?[0-9]+(\.[0-9]+)?$"), cast(expr, Float)), else_=None)
             stmt = stmt.where({"gt": col > num, "lt": col < num, "gte": col >= num, "lte": col <= num}[op])
+        elif op in ("older_than_days", "within_days"):
+            try:
+                cutoff = utcnow() - timedelta(days=float(val))
+            except ValueError as e:
+                raise HTTPException(400, f"{key}: number of days required") from e
+            # only values that look like ISO timestamps are compared; anything else never matches "older"
+            ts_col = case((expr.op("~")(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T"), cast(expr, DateTime(timezone=True))), else_=None)
+            stmt = stmt.where(ts_col < cutoff if op == "older_than_days" else or_(ts_col.is_(None), ts_col >= cutoff))
         elif op == "null":
             stmt = stmt.where(expr.is_(None) if val.lower() == "true" else expr.is_not(None))
         else:

@@ -605,3 +605,73 @@ def test_coverage_is_unknown_not_missing_when_an_unmatched_record_has_the_same_n
         st = s.execute(select(CheckState).join(CheckDefinition, CheckDefinition.id == CheckState.check_id)
                        .where(CheckDefinition.key == "coverage.test_protection")).scalar_one()
         assert (st.affected_count, st.unknown_count) == (1, 0)
+
+
+def test_devices_silent_for_90_days_are_left_out_of_the_protection_check(instance):
+    from app.core.crypto import encrypt_secrets
+    from app.engines import bootstrap, coverage
+    from app.models import CheckDefinition, CheckState, IntegrationInstance, Issue
+    with session_scope() as s:
+        b = IntegrationInstance(type_key="fake2", name="Protection", config={}, secrets_encrypted=encrypt_secrets({"token": "x"}))
+        s.add(b)
+        s.add(CheckDefinition(key="coverage.test_stale", name="Devices without protection", integration_type="fake",
+                              category="coverage", record_kind="*", evaluator="coverage",
+                              spec={"population_asset_types": ["physical_server"], "required_type": "fake2", "severity": "warning"},
+                              applicability=[{"field": "last_contact_at", "op": "within_days", "value": 90}],
+                              warning=None, critical=None, freshness_minutes=120))
+        s.flush()
+        bootstrap.sync_schedules(s, b)
+        b_id = b.id
+    recent, old = utcnow().isoformat(), (utcnow() - timedelta(days=120)).isoformat()
+    empty = CategoryResult(source_reported_count=0)
+
+    def run(contact_for_2):
+        FakeConnector.script = {"alerts": empty, "volumes": empty, "devices": CategoryResult(
+            records=[device(1, "pc-active", last_contact_at=recent), device(2, "pc-gone", last_contact_at=contact_for_2),
+                     device(3, "pc-no-timestamp", last_contact_at=None)], source_reported_count=3)}
+        collect(instance)
+        FakeConnector.script["devices"] = empty
+        collect(b_id)
+        with session_scope() as s:
+            coverage.evaluate_coverage(s)
+            st = s.execute(select(CheckState).join(CheckDefinition, CheckDefinition.id == CheckState.check_id)
+                           .where(CheckDefinition.key == "coverage.test_stale")).scalar_one()
+            open_ = sorted(i.title.split(": ")[1] for i in s.execute(select(Issue).where(
+                Issue.technical_state == "open", Issue.check_id == st.check_id)).scalars())
+            return st.assessed_count, st.affected_count, open_
+
+    assert run(recent) == (3, 3, ["pc-active", "pc-gone", "pc-no-timestamp"])
+    # the device goes quiet for 120 days: it drops out of the check and its issue closes; a device
+    # with no timestamp at all is still checked (never assumed stale)
+    assert run(old) == (2, 2, ["pc-active", "pc-no-timestamp"])
+    with session_scope() as s:
+        gone = s.execute(select(Issue).where(Issue.title == "Devices without protection: pc-gone")).scalar_one()
+        assert gone.technical_state == "resolved" and gone.resolution_method == "no_longer_applicable"
+    assert run(recent)[1] == 3  # it comes back online without protection: flagged again
+    with session_scope() as s:
+        assert s.execute(select(Issue).where(Issue.title == "Devices without protection: pc-gone")).scalar_one().recurrence_count == 1
+
+
+def test_built_in_check_improvements_reach_existing_installs_unless_edited():
+    from app.engines import checks
+    from app.models import CheckDefinition, SystemSetting
+    key = "coverage.ninjaone_endpoint_protection"
+    with session_scope() as s:  # simulate an install seeded before the 90-day condition existed
+        c = s.execute(select(CheckDefinition).where(CheckDefinition.key == key)).scalar_one()
+        assert c.applicability == [{"field": "last_contact_at", "op": "within_days", "value": 90}]
+        c.applicability = []
+        row = s.get(SystemSetting, "checks.builtin_revisions")
+        row.value = {k: v for k, v in row.value.items() if k != key}
+    with session_scope() as s:
+        assert checks.seed_default_checks(s) == 1
+        c = s.execute(select(CheckDefinition).where(CheckDefinition.key == key)).scalar_one()
+        assert c.applicability[0]["op"] == "within_days" and c.version == 2
+        assert checks.seed_default_checks(s) == 0  # applied once
+    with session_scope() as s:  # an administrator's own edit is never overwritten
+        c = s.execute(select(CheckDefinition).where(CheckDefinition.key == key)).scalar_one()
+        c.applicability = [{"field": "last_contact_at", "op": "within_days", "value": 30}]
+        row = s.get(SystemSetting, "checks.builtin_revisions")
+        row.value = {k: v for k, v in row.value.items() if k != key}
+    with session_scope() as s:
+        assert checks.seed_default_checks(s) == 0
+        assert s.execute(select(CheckDefinition).where(CheckDefinition.key == key)).scalar_one().applicability[0]["value"] == 30

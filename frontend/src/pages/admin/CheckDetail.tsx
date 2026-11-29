@@ -16,7 +16,7 @@ import { formatDateTime, titleCase } from "@/lib/utils";
 import { OPERATORS, thresholdText, VALUE_TYPES } from "./Checks";
 import { ConfirmDialog, ReadOnlyNote, SimpleTable, TagInput, Toggle, useAct } from "./shared";
 
-const COND_OPS: Record<string, string> = { eq: "equals", ne: "does not equal", in: "is one of", not_in: "is not one of", exists: "is present", not_exists: "is absent", contains: "contains", matches: "matches pattern", gt: ">", gte: "≥", lt: "<", lte: "≤" };
+const COND_OPS: Record<string, string> = { eq: "equals", ne: "does not equal", in: "is one of", not_in: "is not one of", exists: "is present", not_exists: "is absent", contains: "contains", matches: "matches pattern", gt: ">", gte: "≥", lt: "<", lte: "≤", within_days: "is within the last (days)", older_than_days: "is older than (days)" };
 export const SCOPE_LABELS: Record<string, string> = { asset: "Individual asset", asset_group: "Asset group", asset_type: "Asset type", instance: "Integration instance", integration: "Integration type", organisation: "Entire organisation", definition: "Check definition (default)" };
 
 /** "true" -> true, "12" -> 12, otherwise the string: lets admins enter JSON scalars in plain inputs. */

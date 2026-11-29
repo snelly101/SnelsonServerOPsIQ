@@ -113,6 +113,18 @@ def match_condition(attrs: dict, cond: dict, record: SourceRecord | None = None)
         return cur is not None and str(val).lower() in str(cur).lower()
     if op == "matches":
         return cur is not None and fnmatch.fnmatch(str(cur).lower(), str(val).lower())
+    if op in ("within_days", "older_than_days"):
+        # Timestamp age. A missing or unreadable timestamp is treated as *recent*: a record is
+        # never dropped from a check as "stale" unless the source positively says it is old.
+        ts = parse_ts(cur)
+        try:
+            limit = float(val)
+        except (TypeError, ValueError):
+            return op == "within_days"
+        if ts is None:
+            return op == "within_days"
+        old = (utcnow() - ts).total_seconds() > limit * 86400
+        return old if op == "older_than_days" else not old
     if cur is None or val is None:
         return False
     try:
@@ -552,9 +564,26 @@ def seed_default_checks(s: Session) -> int:
     for type_key, cls in all_connector_classes().items():
         items += [(type_key, d) for d in getattr(cls, "default_checks", ())]
     items += [(d["integration_type"], d) for d in COVERAGE_CHECKS]
+    from app.models import SystemSetting
+    rev_row = s.get(SystemSetting, "checks.builtin_revisions")
+    revisions: dict[str, int] = dict(rev_row.value or {}) if rev_row else {}
     for type_key, d in items:
+        shipped = int(d.get("revision", 1))
         if d["key"] in have:
+            # A built-in definition was improved in a later release. Apply it only if the
+            # administrator has never edited this check (still version 1); otherwise leave theirs.
+            if shipped > revisions.get(d["key"], 1):
+                existing = s.execute(select(CheckDefinition).where(CheckDefinition.key == d["key"])).scalar_one()
+                if existing.built_in and existing.version == 1:
+                    existing.description = d.get("description", existing.description)
+                    existing.spec = d.get("spec", existing.spec)
+                    existing.applicability = d.get("applicability", [])
+                    existing.remediation = d.get("remediation", existing.remediation)
+                    bump_version(s, existing, "system (built-in definition update)")
+                    n += 1
+                revisions[d["key"]] = shipped
             continue
+        revisions[d["key"]] = shipped
         c = CheckDefinition(
             key=d["key"], name=d["name"], description=d.get("description", ""),
             group_label=d.get("group_label", "General"), integration_type=type_key, category=d["category"],
@@ -568,4 +597,8 @@ def seed_default_checks(s: Session) -> int:
         snapshot_definition(s, c)
         have.add(d["key"])
         n += 1
+    if rev_row is None:
+        s.add(SystemSetting(key="checks.builtin_revisions", value=revisions))
+    else:
+        rev_row.value = revisions
     return n

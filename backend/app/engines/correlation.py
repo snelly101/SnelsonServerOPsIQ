@@ -452,9 +452,13 @@ def apply_rules(s: Session, actor: audit.Actor, audit_when_idle: bool = True) ->
 
     singles = s.execute(
         select(SourceRecord).where(SourceRecord.asset_type.is_not(None), SourceRecord.match_excluded.is_(False),
+                                   # a record that has vanished from its source is never actively linked:
+                                   # it must not take the place of the record that is still there
+                                   SourceRecord.missing_since.is_(None),
                                    SourceRecord.asset_id.in_(
                                        select(SourceRecord.asset_id).where(SourceRecord.asset_id.is_not(None))
-                                       .group_by(SourceRecord.asset_id).having(func.count() == 1)))).scalars().all()
+                                       .group_by(SourceRecord.asset_id).having(func.count() == 1)))
+        .order_by(SourceRecord.id)).scalars().all()
     evaluated: set[int] = set()
     for rec in singles:
         own = rec.asset_id
