@@ -104,6 +104,7 @@ export function SecurityCoverage() {
           <ul className="grid gap-x-6 gap-y-1.5 p-3.5 text-sm md:grid-cols-2">
             {[
               ["Devices in NinjaOne but missing from Trend Vision One", "/assets?has=ninjaone&missing=trend_vision_one"],
+              ["Devices in Trend Vision One but missing from NinjaOne", "/assets?has=trend_vision_one&missing=ninjaone"],
               ["VMware virtual machines without a Trend agent", "/assets?asset_type=virtual_machine&has=vmware_vcenter&missing=trend_vision_one"],
               ["VMware virtual machines without Veeam protection", "/assets?asset_type=virtual_machine&has=vmware_vcenter&missing=veeam_vbr"],
               ["Intune Windows devices missing from NinjaOne", "/assets?asset_type=windows_laptop,windows_desktop&has=microsoft_intune&missing=ninjaone"],

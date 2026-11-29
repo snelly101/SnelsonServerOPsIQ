@@ -860,3 +860,14 @@ def test_issues_on_a_removed_duplicate_are_closed_not_left_unknown(instance):
             ("Device offline: ZT4876", "resolved", "no_longer_applicable"),  # replaced by the newer entry
             ("Device offline: LONER", "unknown", None),                      # vanished, nothing replaces it
         }
+
+
+def test_trend_without_ninjaone_check_ships_and_is_not_swept_up_by_protection_exemptions():
+    from app.engines.checks import KIND_CHECK_HINTS
+    from app.models import CheckDefinition
+    with session_scope() as s:
+        c = s.execute(select(CheckDefinition).where(CheckDefinition.key == "coverage.security_agent_rmm")).scalar_one()
+        assert c.integration_type == "trend_vision_one" and c.spec["required_type"] == "ninjaone" and c.enabled
+        assert c.applicability == [{"field": "last_connected_at", "op": "within_days", "value": 90}]
+    # a "no endpoint protection required" exemption must not silence "has protection but no RMM agent"
+    assert not any(h in "coverage.security_agent_rmm" for h in KIND_CHECK_HINTS["no_endpoint_protection_required"])

@@ -66,6 +66,19 @@ COVERAGE_CHECKS: list[dict] = [
         "remediation": "Deploy the agent, or record a 'no endpoint protection required' exclusion.",
     },
     {
+        "key": "coverage.security_agent_rmm", "integration_type": "trend_vision_one", "category": "coverage",
+        "record_kind": "*", "name": "Trend Vision One endpoints missing from NinjaOne", "group_label": "Management coverage",
+        "description": "Computers with a Trend Vision One agent that have no correlated NinjaOne device: protected, but "
+                       "not monitored or patched through the RMM. Endpoints that have not connected to Trend for 90 "
+                       "days are left out.",
+        "evaluator": "coverage",
+        "spec": {"population_asset_types": COMPUTERS, "required_type": "ninjaone", "severity": "warning",
+                 "title": "{name} is in Trend Vision One but has no NinjaOne agent"},
+        "applicability": [{"field": "last_connected_at", "op": "within_days", "value": 90}],
+        "freshness_minutes": 120,
+        "remediation": "Install the NinjaOne agent, or exclude the device from this check with a reason.",
+    },
+    {
         "key": "coverage.intune_windows_rmm", "integration_type": "microsoft_intune", "category": "coverage",
         "record_kind": "*", "name": "Intune Windows devices missing from NinjaOne", "group_label": "Management coverage",
         "description": "Windows devices enrolled in Intune with no correlated NinjaOne agent.",
