@@ -816,3 +816,47 @@ def test_same_named_replacement_adopts_the_removed_records_asset_without_any_rul
                                                           AssetMatchingDecision.decision == "auto_linked")).scalar_one()
         assert d.reason["rule"].startswith("Successor") and d.reason["replaces_record_id"] == by["443"].id
         assert s.execute(select(func.count()).select_from(Asset).where(Asset.status == "active")).scalar_one() == 5
+
+
+def test_issues_on_a_removed_duplicate_are_closed_not_left_unknown(instance):
+    """A stale twin is dropped from the source: its coverage issue no longer applies, and its
+    ordinary issue is closed because the newer entry is checked in its place. A device that
+    simply vanishes with no replacement still goes to unknown (no evidence it was fixed)."""
+    from app.core.crypto import encrypt_secrets
+    from app.engines import bootstrap, coverage
+    from app.models import CheckDefinition, IntegrationInstance, Issue
+    with session_scope() as s:
+        b = IntegrationInstance(type_key="fake2", name="Protection", config={}, secrets_encrypted=encrypt_secrets({"token": "x"}))
+        s.add(b)
+        s.add(CheckDefinition(key="coverage.test_gone", name="Devices without protection", integration_type="fake",
+                              category="coverage", record_kind="*", evaluator="coverage",
+                              spec={"population_asset_types": ["windows_laptop"], "required_type": "fake2", "severity": "warning"},
+                              warning=None, critical=None, freshness_minutes=120))
+        s.flush()
+        bootstrap.sync_schedules(s, b)
+        b_id = b.id
+    old = (utcnow() - timedelta(hours=5)).isoformat()  # also trips the ordinary "device offline" check
+    empty = CategoryResult(source_reported_count=0)
+    FakeConnector.script = {"alerts": empty, "volumes": empty, "devices": CategoryResult(records=[
+        device(443, "ZT4876", asset_type="windows_laptop", last_contact_at=old),
+        device(2163, "zt4876", asset_type="windows_laptop"), device(7, "LONER", asset_type="windows_laptop", last_contact_at=old)],
+        source_reported_count=3)}
+    collect(instance)
+    FakeConnector.script["devices"] = empty
+    collect(b_id)
+    with session_scope() as s:
+        coverage.evaluate_coverage(s)
+        assert s.execute(select(func.count()).select_from(Issue).where(Issue.technical_state == "open")).scalar_one() == 5
+    FakeConnector.script["devices"] = CategoryResult(records=[device(2163, "zt4876", asset_type="windows_laptop")], source_reported_count=1)
+    collect(instance)  # the stale twin and LONER are gone from the source
+    with session_scope() as s:
+        coverage.evaluate_coverage(s)
+    with session_scope() as s:
+        state = {(i.title, i.technical_state, i.resolution_method) for i in s.execute(select(Issue)).scalars()}
+        assert state == {
+            ("Devices without protection: ZT4876", "resolved", "no_longer_applicable"),
+            ("Devices without protection: LONER", "resolved", "no_longer_applicable"),
+            ("Devices without protection: zt4876", "open", None),          # the live entry really has no protection
+            ("Device offline: ZT4876", "resolved", "no_longer_applicable"),  # replaced by the newer entry
+            ("Device offline: LONER", "unknown", None),                      # vanished, nothing replaces it
+        }

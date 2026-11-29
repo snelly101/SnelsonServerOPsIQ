@@ -172,11 +172,33 @@ def apply_evaluation(s: Session, ev, now: datetime) -> dict[str, int]:
                 _resolve(s, issue, now, "verified_by_collection",
                          "Alert is no longer reported by the source in a complete collection", ev.run_id)
                 stats["resolved"] += 1
+            elif gone and check.evaluator == "coverage" and ev.data_complete:
+                # A coverage issue says "X is in platform A but not in B". A complete collection of A
+                # that no longer contains X is positive evidence that the statement no longer holds.
+                _resolve(s, issue, now, "no_longer_applicable",
+                         f"The device is no longer present in {inst.name}, so this coverage requirement no longer applies", ev.run_id)
+                stats["resolved"] += 1
+            elif gone and rec is not None and ev.data_complete and (twin := _live_twin(s, rec)) is not None:
+                # The object was replaced by a newer entry with the same name (e.g. a re-registered
+                # device). The new entry is evaluated in its own right, so this one is closed.
+                _resolve(s, issue, now, "no_longer_applicable",
+                         f"Replaced in {inst.name} by a newer entry with the same name (id {twin.source_id}), which is checked in its place", ev.run_id)
+                stats["resolved"] += 1
             elif gone:
                 _unknown(s, issue, now, "The affected object is no longer returned by the source; "
                                         "the fault cannot be confirmed as fixed", ev.run_id)
                 stats["unknown"] += 1
     return stats
+
+
+def _live_twin(s: Session, rec: SourceRecord) -> SourceRecord | None:
+    """A record of the same kind and name, on the same platform instance, that is still present."""
+    if not rec.name:
+        return None
+    from sqlalchemy import func
+    return s.execute(select(SourceRecord).where(
+        SourceRecord.instance_id == rec.instance_id, SourceRecord.kind == rec.kind, SourceRecord.id != rec.id,
+        func.lower(SourceRecord.name) == rec.name.lower(), SourceRecord.missing_since.is_(None)).limit(1)).scalar_one_or_none()
 
 
 def _resolve(s: Session, issue: Issue, now: datetime, method: str, note: str, run_id: uuid.UUID | None,
