@@ -717,3 +717,69 @@ def test_asset_leaves_active_inventory_when_no_source_reports_it_and_returns_if_
     FakeConnector.script["devices"] = two  # it reappears
     collect(instance)
     assert client.get("/api/assets?q=zt4876").json()["total"] == 2
+
+
+def test_re_registered_device_takes_over_from_its_removed_predecessor(instance):
+    """Seen live: the RMM re-registers a laptop as a new device; Intune/Entra/Trend stay linked to
+    the old entry. When the old entry is removed at the source, the new one must join that asset
+    automatically instead of leaving two assets for one laptop."""
+    from app.models import Asset
+    b = _two_instances(instance)
+    with session_scope() as s:
+        _serial_rule(s)
+    FakeConnector.script["devices"] = CategoryResult(records=[device(443, "zt4876", serial="NXV1")], source_reported_count=1)
+    collect(instance)
+    FakeConnector.script["devices"] = CategoryResult(records=[device(9, "ZT4876", serial="NXV1")], source_reported_count=1)
+    collect(b)  # other platform links to the original entry
+    FakeConnector.script["devices"] = CategoryResult(
+        records=[device(443, "zt4876", serial="NXV1"), device(2163, "zt4876", serial="NXV1")], source_reported_count=2)
+    collect(instance)  # re-registered: both entries exist for a while
+    with session_scope() as s:
+        by = {r.source_id: r for r in s.execute(select(SourceRecord)).scalars()}
+        assert by["443"].asset_id == by["9"].asset_id != by["2163"].asset_id
+    FakeConnector.script["devices"] = CategoryResult(records=[device(2163, "zt4876", serial="NXV1")], source_reported_count=1)
+    collect(instance)  # old entry merged/deleted at the source
+    with session_scope() as s:
+        correlation.sync_asset_presence(s)
+        assert correlation.apply_rules(s, audit.SYSTEM, audit_when_idle=False)["linked"] == 1
+        correlation.sync_asset_presence(s)
+    with session_scope() as s:
+        by = {r.source_id: r for r in s.execute(select(SourceRecord)).scalars()}
+        assert by["2163"].asset_id == by["9"].asset_id  # the live records are one asset again
+        assert by["443"].missing_since is not None and by["443"].asset_id is not None  # old record kept as history
+        assert s.execute(select(func.count()).select_from(Asset).where(Asset.status == "active")).scalar_one() == 1
+
+
+def test_replacement_joins_the_asset_that_holds_the_other_platforms(instance):
+    """As above but with two other platforms' records on the old asset (the live case: Entra,
+    Intune and Trend). The lone replacement record moves to them, not the other way round."""
+    from app.core.crypto import encrypt_secrets
+    from app.engines import bootstrap
+    from app.models import Asset, IntegrationInstance
+    b = _two_instances(instance)
+    with session_scope() as s:
+        _serial_rule(s)
+        c = IntegrationInstance(type_key="fake", name="Fake C", config={}, secrets_encrypted=encrypt_secrets({"token": "x"}))
+        s.add(c)
+        s.flush()
+        bootstrap.sync_schedules(s, c)
+        c_id = c.id
+    one = lambda sid: CategoryResult(records=[device(sid, "zt4876", serial="NXV1")], source_reported_count=1)  # noqa: E731
+    FakeConnector.script["devices"] = one(443)
+    collect(instance)
+    FakeConnector.script["devices"] = one(9)
+    collect(b)
+    FakeConnector.script["devices"] = one(10)
+    collect(c_id)
+    FakeConnector.script["devices"] = CategoryResult(
+        records=[device(443, "zt4876", serial="NXV1"), device(2163, "zt4876", serial="NXV1")], source_reported_count=2)
+    collect(instance)
+    FakeConnector.script["devices"] = one(2163)
+    collect(instance)
+    with session_scope() as s:
+        correlation.sync_asset_presence(s)
+        correlation.apply_rules(s, audit.SYSTEM, audit_when_idle=False)
+    with session_scope() as s:
+        by = {r.source_id: r for r in s.execute(select(SourceRecord)).scalars()}
+        assert by["2163"].asset_id == by["9"].asset_id == by["10"].asset_id == by["443"].asset_id
+        assert s.execute(select(func.count()).select_from(Asset).where(Asset.status == "active")).scalar_one() == 1

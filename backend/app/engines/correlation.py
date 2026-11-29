@@ -147,8 +147,11 @@ class Matcher:
             return
         for aid, at in self.s.execute(select(Asset.id, Asset.asset_type).where(Asset.status == "active")):
             self._asset_types[aid] = at
+        # Only records still present in their source occupy an asset's "one record per platform
+        # instance" slot. When a device is re-registered, the old record disappears and its
+        # replacement must be able to take its place on the same asset.
         for aid, inst, kind in self.s.execute(select(SourceRecord.asset_id, SourceRecord.instance_id, SourceRecord.kind)
-                                              .where(SourceRecord.asset_id.is_not(None))):
+                                              .where(SourceRecord.asset_id.is_not(None), SourceRecord.missing_since.is_(None))):
             self._asset_members[aid].add((inst, kind))
         self._live_assets = set(self.s.execute(select(SourceRecord.asset_id).where(
             SourceRecord.asset_id.is_not(None), SourceRecord.missing_since.is_(None)).distinct()).scalars())
@@ -187,8 +190,8 @@ class Matcher:
         """Make a freshly linked record visible to later matches in the same batch
         (incremental update of the already-built indexes; O(identifiers), not O(assets))."""
         self._asset_types[asset_id] = asset_type
-        self._asset_members[asset_id].add((rec.instance_id, rec.kind))
         if rec.missing_since is None:
+            self._asset_members[asset_id].add((rec.instance_id, rec.kind))
             self._live_assets.add(asset_id)
             ts = _parse_iso(_source_value(rec, "last_contact_at"))
             if ts is not None and ts >= utcnow() - timedelta(days=DORMANT_DAYS):
@@ -485,8 +488,9 @@ def apply_rules(s: Session, actor: audit.Actor, audit_when_idle: bool = True) ->
                                    # a record that has vanished from its source is never actively linked:
                                    # it must not take the place of the record that is still there
                                    SourceRecord.missing_since.is_(None),
-                                   SourceRecord.asset_id.in_(
-                                       select(SourceRecord.asset_id).where(SourceRecord.asset_id.is_not(None))
+                                   SourceRecord.asset_id.in_(  # assets with exactly one record still present
+                                       select(SourceRecord.asset_id).where(SourceRecord.asset_id.is_not(None),
+                                                                           SourceRecord.missing_since.is_(None))
                                        .group_by(SourceRecord.asset_id).having(func.count() == 1)))
         .order_by(SourceRecord.id)).scalars().all()
     evaluated: set[int] = set()
