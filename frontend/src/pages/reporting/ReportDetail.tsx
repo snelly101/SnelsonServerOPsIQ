@@ -25,6 +25,7 @@ export function ReportDetail() {
   const { can } = useAuth();
   const q = useQuery<any>({ queryKey: ["/reports", id], queryFn: () => api.get(`/reports/${id}`) });
   const [corr, setCorr] = useState(false);
+  const [hideAcked, setHideAcked] = useState(true);
   const [reason, setReason] = useState("");
   const [note, setNote] = useState("");
   const act = useAct();
@@ -35,6 +36,10 @@ export function ReportDetail() {
   const sm = p.summary ?? {};
   const h = sm.health ?? {};
   const iss = sm.issues ?? {};
+  // older snapshots have no explicit flag: any workflow state past "new" implies it was acknowledged or picked up
+  const isAcked = (i: any) => i.technical_state !== "resolved" && (i.acknowledged ?? i.workflow_state !== "new");
+  const ackedCount = (p.issues ?? []).filter(isAcked).length;
+  const shownIssues = (p.issues ?? []).filter((i: any) => !hideAcked || !isAcked(i));
   const checks: any[] = p.checks ?? [];
   const attention = checks.filter((c) => !["healthy", "not_applicable"].includes(c.state));
   const dl = (path: string, params: Record<string, unknown>, name: string) => act.run(() => download(path, params, name));
@@ -94,7 +99,7 @@ export function ReportDetail() {
           <TabsTrigger value="exceptions">Collection exceptions ({(p.collection_exceptions ?? []).length})</TabsTrigger>
           <TabsTrigger value="assurance">Assurance ({(p.assurance ?? []).length})</TabsTrigger>
           <TabsTrigger value="checks">Checks needing attention ({attention.length})</TabsTrigger>
-          <TabsTrigger value="issues">Issues ({(p.issues ?? []).length})</TabsTrigger>
+          <TabsTrigger value="issues">Issues ({shownIssues.length})</TabsTrigger>
           <TabsTrigger value="review">Review &amp; corrections</TabsTrigger>
         </TabsList>
         <TabsContent value="areas"><Card>
@@ -142,7 +147,11 @@ export function ReportDetail() {
             ]} />
         </Card></TabsContent>
         <TabsContent value="issues"><Card>
-          <SimpleTable<any> rows={p.issues ?? []} rowKey={(i) => i.ref} empty="No issues were open or resolved on this operational day."
+          <div className="flex items-center justify-between gap-3 border-b border-border px-3.5 py-2 text-xs text-fg-muted">
+            <span>{hideAcked ? `Issues already acknowledged at the time of the report are left out (${ackedCount}).` : "Showing every issue in the report, including acknowledged ones."} The report itself and its exports always contain all of them.</span>
+            {ackedCount > 0 && <Button size="sm" onClick={() => setHideAcked(!hideAcked)}>{hideAcked ? "Show acknowledged" : "Hide acknowledged"}</Button>}
+          </div>
+          <SimpleTable<any> rows={shownIssues} rowKey={(i) => i.ref} empty={ackedCount && hideAcked ? "Every issue in this report had been acknowledged." : "No issues were open or resolved on this operational day."}
             cols={[
               { header: "Ref", cell: (i) => <code className="font-mono text-xs">{i.ref}</code> }, { header: "Severity", cell: (i) => <SeverityBadge severity={i.severity} /> },
               { header: "Classification", cell: (i) => CLASSIFICATION_LABELS[i.classification] ?? titleCase(i.classification) },

@@ -18,7 +18,9 @@ interface CheckItem {
   check_id?: string; check_key: string; check: string; description?: string; group: string; integration_type: string; instance: string; instance_id?: string;
   state: string; previous_state: string | null; state_since?: string; assessed: number; affected: number; excluded: number; unknown?: number;
   in_maintenance: boolean; evaluated_at: string; last_valid_at: string | null; evidence: Record<string, any>; remediation?: string; origin?: string;
-  issues: { id: string; ref: string; title: string; severity: string; workflow_state: string; tickets: string[] }[]; issue_count: number; tickets: string[];
+  issues: { id: string; ref: string; title: string; severity: string; workflow_state: string; tickets: string[]; acknowledged?: boolean }[]; issue_count: number; tickets: string[];
+  /** Issues on this check nobody has acknowledged. Absent on frozen past-day snapshots. */
+  unacknowledged_count?: number;
   thresholds?: Record<string, any>; check_version?: number;
 }
 interface DailyResponse {
@@ -176,12 +178,19 @@ export function DailyChecks() {
   });
 
   const data = q.data;
+  // By default a failing check whose every issue has been acknowledged is left out: someone is
+  // already dealing with it. Its technical result is unchanged and it is one click away.
+  const showAcked = sp.get("acknowledged") === "show";
+  const fullyAcked = (i: CheckItem) => (i.state === "warning" || i.state === "critical") && i.issue_count > 0 && i.unacknowledged_count === 0;
+  const base = useMemo(() => (data?.items ?? []).filter((i) => showAcked || !fullyAcked(i)), [data, showAcked]); // eslint-disable-line react-hooks/exhaustive-deps
+  const hiddenAcked = (data?.items ?? []).length - base.length;
+  const counts = useMemo(() => base.reduce<Record<string, number>>((m, i) => { m[i.state] = (m[i.state] ?? 0) + 1; return m; }, {}), [base]);
   const items = useMemo(() => {
     const t = text.toLowerCase();
-    return (data?.items ?? []).filter((i) =>
+    return base.filter((i) =>
       (stateFilter.length === 0 || stateFilter.includes(i.state)) && (integration.length === 0 || integration.includes(i.integration_type)) &&
       (!t || `${i.check} ${i.instance} ${i.group} ${i.check_key}`.toLowerCase().includes(t)));
-  }, [data, stateFilter.join(), integration.join(), text]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [base, stateFilter.join(), integration.join(), text]); // eslint-disable-line react-hooks/exhaustive-deps
   const groups = useMemo(() => {
     const m = new Map<string, Map<string, CheckItem[]>>();
     for (const i of items) {
@@ -245,11 +254,18 @@ export function DailyChecks() {
                     <button key={k} type="button" aria-pressed={active}
                       onClick={() => set("state", active ? stateFilter.filter((s) => s !== k).join(",") : [...stateFilter, k].join(","))}
                       className={cn("inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium", active ? "border-accent bg-accent-soft text-accent" : "border-border text-fg-muted hover:bg-muted")}>
-                      <d.icon className="size-3.5" aria-hidden />{d.label}<span className="tabular opacity-80">{data.counts[k] ?? 0}</span>
+                      <d.icon className="size-3.5" aria-hidden />{d.label}<span className="tabular opacity-80">{counts[k] ?? 0}</span>
                     </button>
                   );
                 })}
               </div>
+              {(hiddenAcked > 0 || showAcked) && (
+                <button type="button" aria-pressed={showAcked} onClick={() => set("acknowledged", showAcked ? "" : "show")}
+                  className={cn("inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium", showAcked ? "border-accent bg-accent-soft text-accent" : "border-border text-fg-muted hover:bg-muted")}
+                  title="Failing checks whose every issue has been acknowledged. Their result is unchanged; they are only left out of this list by default.">
+                  {showAcked ? "Showing acknowledged" : `${hiddenAcked} acknowledged hidden · show`}
+                </button>
+              )}
               <Select aria-label="Integration" className="h-7 w-auto text-xs" value={integration.length === 1 ? integration[0] : ""} onChange={(e) => set("integration", e.target.value)}>
                 <option value="">{integration.length > 1 ? "Multiple integrations" : "All integrations"}</option>
                 {types.map((t) => <option key={t} value={t}>{names[t] ?? t}</option>)}
@@ -323,7 +339,12 @@ function GroupRows({ group, rows, onOpen }: { group: string; rows: CheckItem[]; 
           <td className="px-2 py-1.5 text-xs tabular whitespace-nowrap text-right"><span className={i.affected ? "font-semibold text-fg" : "text-fg-muted"}>{i.affected}</span><span className="text-fg-subtle"> / {i.assessed} affected</span></td>
           <td className="px-2 py-1.5 text-xs text-fg-muted whitespace-nowrap">{i.previous_state && i.previous_state !== i.state ? <span className="inline-flex items-center gap-1">was <StatusBadge state={i.previous_state} compact /></span> : <span className="text-fg-subtle">unchanged</span>}</td>
           <td className="px-2 py-1.5 text-xs whitespace-nowrap">{i.last_valid_at ? <RelativeTime value={i.last_valid_at} /> : <span className="text-stale">no valid evaluation</span>}</td>
-          <td className="px-2 py-1.5 text-xs whitespace-nowrap">{i.check_id && i.issue_count > 0 ? <Link className="text-accent hover:underline tabular" to={`/issues?state=active&check_id=${i.check_id}${i.instance_id ? `&instance_id=${i.instance_id}` : ""}`}>{i.issue_count} issue{i.issue_count === 1 ? "" : "s"}</Link> : <span className="text-fg-subtle">—</span>}</td>
+          <td className="px-2 py-1.5 text-xs whitespace-nowrap">{i.check_id && i.issue_count > 0 ? (() => {
+            const un = i.unacknowledged_count ?? i.issue_count, ack = i.issue_count - un;
+            const href = `/issues?state=active&check_id=${i.check_id}${i.instance_id ? `&instance_id=${i.instance_id}` : ""}`;
+            return <>{un > 0 ? <Link className="text-accent hover:underline tabular" to={`${href}&acknowledged=false`}>{un} issue{un === 1 ? "" : "s"}</Link> : null}
+              {ack > 0 && <Link className={cn("tabular text-fg-muted hover:underline", un > 0 && "ml-1.5")} to={`${href}&acknowledged=true`}>{un > 0 ? "+" : ""}{ack} acknowledged</Link>}</>;
+          })() : <span className="text-fg-subtle">—</span>}</td>
           <td className="pl-2 pr-3.5 py-1.5 text-xs truncate">{i.tickets.length ? i.tickets.slice(0, 3).join(", ") + (i.tickets.length > 3 ? ` +${i.tickets.length - 3}` : "") : i.issue_count > 0 && i.check_id ? <span className="text-warn">no ticket</span> : <span className="text-fg-subtle">—</span>}</td>
         </tr>
       ))}

@@ -324,3 +324,23 @@ def test_acknowledged_issues_can_be_filtered_out_but_stay_open(client, instance)
     assert unack["total"] == 1 and unack["items"][0]["id"] != iid
     assert client.get("/api/issues?state=active").json()["total"] == 2  # still open, still counted
     assert client.get("/api/dashboard/summary").json()["issues"]["critical"] == 2
+
+
+def test_daily_checks_and_summary_report_which_issues_are_unacknowledged(client, instance):
+    """Acknowledging never changes a check's technical result; views get the counts they need to
+    leave acknowledged issues out by default."""
+    _seed(instance)
+    login(client, "engineer")
+    row = [i for i in client.get("/api/daily/checks").json()["items"] if i["check_key"] == "fake.volume.free_space"][0]
+    assert (row["state"], row["issue_count"], row["unacknowledged_count"]) == ("critical", 1, 1)
+    assert client.get("/api/dashboard/summary").json()["issues"]["unacknowledged"] == 2
+    client.post(f"/api/issues/{row['issues'][0]['id']}/actions", json={"action": "acknowledge"})
+    row = [i for i in client.get("/api/daily/checks").json()["items"] if i["check_key"] == "fake.volume.free_space"][0]
+    assert (row["state"], row["issue_count"], row["unacknowledged_count"]) == ("critical", 1, 0)  # still critical
+    assert row["issues"][0]["acknowledged"] is True
+    sm = client.get("/api/dashboard/summary").json()
+    assert sm["issues"]["unacknowledged"] == 1 and sm["issues"]["critical"] == 2 and sm["health"]["state"] == "critical"
+    with session_scope() as s:
+        from app.engines import reporting
+        snap = reporting.generate_daily_report(s)
+        assert sorted(i["acknowledged"] for i in snap.payload["issues"]) == [False, True]

@@ -36,6 +36,9 @@ export function IssuesTable({ tableId, types, instanceId, extra }: { tableId: st
   return (
     <DataTable<Issue> tableId={tableId} endpoint="/issues" columns={ISSUE_COLUMNS} rowKey={(r) => r.id}
       baseParams={{ state: "active", integration_type: types?.join(","), instance_id: instanceId || undefined, ...extra }}
+      defaultFilters={{ acknowledged: "false" }}
+      quickFilters={[{ id: "unack", label: "Not acknowledged", filters: { acknowledged: "false" } }, { id: "acked", label: "Acknowledged", filters: { acknowledged: "true" } },
+        { id: "all", label: "All open", filters: {} }]}
       searchable="Search issues" exportName={tableId} onRowClick={(r) => navigate(`/issues/${r.id}`)}
       emptyTitle="No active issues" emptyBody="No open issues are recorded for this area. Check the data assurance status above before treating this as healthy." />
   );

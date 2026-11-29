@@ -208,15 +208,17 @@ def check_history(cid: uuid.UUID, instance_id: uuid.UUID | None = None, days: in
 def _live_daily(db: Session, now: datetime) -> list[dict]:
     names = {i.id: i for i in db.execute(select(IntegrationInstance).where(IntegrationInstance.deleted_at.is_(None))).scalars()}
     issue_rows = db.execute(
-        select(Issue.check_id, Issue.instance_id, Issue.id, Issue.ref, Issue.title, Issue.severity, Issue.workflow_state)
-        .where(Issue.technical_state != "resolved")).all()
+        select(Issue.check_id, Issue.instance_id, Issue.id, Issue.ref, Issue.title, Issue.severity, Issue.workflow_state,
+               Issue.acknowledged_at)
+        .where(Issue.technical_state != "resolved").order_by(Issue.acknowledged_at.is_not(None), Issue.severity)).all()
     tickets: dict[Any, list[str]] = {}
     for iid, num in db.execute(select(IssueTicket.issue_id, HelpdeskTicket.number).join(HelpdeskTicket, HelpdeskTicket.id == IssueTicket.ticket_id)):
         tickets.setdefault(iid, []).append(num)
     by_check: dict[tuple, list[dict]] = {}
-    for cid, inst, iid, ref, title, sev, wf in issue_rows:
+    for cid, inst, iid, ref, title, sev, wf, acked in issue_rows:
         by_check.setdefault((cid, inst), []).append({"id": str(iid), "ref": f"ISS-{ref}", "title": title, "severity": sev,
-                                                     "workflow_state": wf, "tickets": tickets.get(iid, [])})
+                                                     "workflow_state": wf, "tickets": tickets.get(iid, []),
+                                                     "acknowledged": acked is not None})
     out = []
     q = (select(CheckState, CheckDefinition).join(CheckDefinition, CheckDefinition.id == CheckState.check_id)
          .where(CheckDefinition.enabled.is_(True)).order_by(CheckDefinition.integration_type, CheckDefinition.group_label, CheckDefinition.name))
@@ -234,6 +236,8 @@ def _live_daily(db: Session, now: datetime) -> list[dict]:
             "evaluated_at": st.evaluated_at.isoformat(), "last_valid_at": st.last_valid_at.isoformat() if st.last_valid_at else None,
             "evidence": st.evidence, "remediation": cd.remediation, "origin": (cd.spec or {}).get("origin", "opsiq"),
             "issues": rel[:20], "issue_count": len(rel),
+            # issues on this check nobody has acknowledged yet (unacknowledged ones are listed first)
+            "unacknowledged_count": sum(1 for r in rel if not r["acknowledged"]),
             "tickets": sorted({t for r in rel for t in r["tickets"]}),
         })
     return out

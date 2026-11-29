@@ -123,6 +123,10 @@ def build_summary(s: Session, now: datetime | None = None) -> dict[str, Any]:
         "without_ticket": sum(1 for i in open_issues if i.id not in ticketed),
         "with_ticket": sum(1 for i in open_issues if i.id in ticketed),
         "accepted_risk": sum(1 for i in open_issues if i.workflow_state == "accepted_risk"),
+        # open issues nobody has acknowledged yet - what default views and the top bar show
+        "unacknowledged": sum(1 for i in open_issues if i.acknowledged_at is None and i.technical_state == "open"),
+        "unacknowledged_critical": sum(1 for i in open_issues if i.acknowledged_at is None and i.technical_state == "open"
+                                       and i.severity == "critical"),
         "critical_unacknowledged": sum(1 for i in open_issues if i.severity == "critical"
                                        and i.workflow_state == "new" and i.technical_state == "open"),
         "by_classification": cls_counts,
@@ -304,6 +308,7 @@ def generate_daily_report(s: Session, now: datetime | None = None, schedule: Rep
         "integration_type": i.integration_type, "instance": inst_names.get(str(i.instance_id), "?"),
         "first_detected_at": i.first_detected_at.isoformat(), "last_detected_at": i.last_detected_at.isoformat(),
         "recurrence_count": i.recurrence_count, "tickets": ticket_map.get(i.id, []),
+        "acknowledged": i.acknowledged_at is not None,
         "resolved_at": i.resolved_at.isoformat() if i.resolved_at else None,
     } for i in s.execute(select(Issue).where((Issue.technical_state != "resolved") | (Issue.resolved_at >= day_start))
                          .order_by(Issue.severity, Issue.first_detected_at)).scalars()]

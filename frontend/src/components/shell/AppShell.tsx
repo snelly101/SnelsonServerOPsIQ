@@ -103,8 +103,10 @@ export function AppShell({ children }: { children: ReactNode }) {
     window.addEventListener("keydown", fn);
     return () => window.removeEventListener("keydown", fn);
   }, []);
-  const outstanding = summary.data ? summary.data.issues.critical + summary.data.issues.warning : null;
-  const critical = summary.data?.issues.critical ?? 0;
+  // issues nobody has acknowledged yet (acknowledged ones stay open and are still counted on the overview)
+  const si: any = summary.data?.issues;
+  const outstanding = si ? (si.unacknowledged ?? si.critical + si.warning) : null;
+  const critical = si ? (si.unacknowledged_critical ?? si.critical) : 0;
   const isMac = typeof navigator !== "undefined" && /Mac/i.test(navigator.platform);
 
   return (
@@ -144,8 +146,8 @@ export function AppShell({ children }: { children: ReactNode }) {
           </button>
           <StatusStrip />
           <div className="ml-auto flex items-center gap-1">
-            <Tooltip content={outstanding === null ? "Outstanding issues" : `${outstanding} outstanding issue${outstanding === 1 ? "" : "s"} (${critical} critical)`}>
-              <Link to="/issues?state=active" aria-label={`Outstanding issues${outstanding !== null ? `: ${outstanding}` : ""}`}
+            <Tooltip content={outstanding === null ? "Issues not yet acknowledged" : `${outstanding} issue${outstanding === 1 ? "" : "s"} not yet acknowledged (${critical} critical)`}>
+              <Link to="/issues" aria-label={`Issues not yet acknowledged${outstanding !== null ? `: ${outstanding}` : ""}`}
                 className="relative inline-flex items-center gap-1.5 h-7 rounded px-2 text-xs font-medium text-fg-muted hover:bg-muted hover:text-fg">
                 <TriangleAlert className={cn("size-4", critical ? "text-crit" : outstanding ? "text-warn" : "")} aria-hidden />
                 <span className="tabular">{outstanding ?? "–"}</span>
