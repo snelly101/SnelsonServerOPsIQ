@@ -791,23 +791,28 @@ def test_same_named_replacement_adopts_the_removed_records_asset_without_any_rul
     from app.models import Asset
     b = _two_instances(instance)
     FakeConnector.script["devices"] = CategoryResult(
-        records=[device(443, "ZT4876", serial="NXV1"), device(500, "ZT9000", serial="OLD-HW")], source_reported_count=2)
+        records=[device(443, "ZT4876", serial="NXV1", asset_type="windows_laptop"), device(500, "ZT9000", serial="OLD-HW", asset_type="windows_laptop"), device(600, "SRV01", serial="SRV-HW")], source_reported_count=2)
     collect(instance)
     FakeConnector.script["devices"] = CategoryResult(
-        records=[device(9, "other-name-9", serial="X9"), device(10, "other-name-10", serial="X10")], source_reported_count=2)
+        records=[device(9, "other-name-9", serial="X9", asset_type="windows_laptop"), device(10, "other-name-10", serial="X10", asset_type="windows_laptop"),
+                 device(11, "other-name-11", serial="X11")], source_reported_count=3)
     collect(b)
     with session_scope() as s:  # an engineer linked the other platform's records to them
         by = {r.source_id: r for r in s.execute(select(SourceRecord)).scalars()}
         correlation.manual_link(s, by["9"], s.get(Asset, by["443"].asset_id), audit.Actor(None, "eng"))
         correlation.manual_link(s, by["10"], s.get(Asset, by["500"].asset_id), audit.Actor(None, "eng"))
+        correlation.manual_link(s, by["11"], s.get(Asset, by["600"].asset_id), audit.Actor(None, "eng"))
     FakeConnector.script["devices"] = CategoryResult(  # both re-registered; ZT9000 is now different hardware
-        records=[device(2163, "zt4876", serial="NXV1"), device(501, "ZT9000", serial="NEW-HW")], source_reported_count=2)
+        records=[device(2163, "zt4876", serial="NXV1", asset_type="windows_laptop"),
+                 device(501, "ZT9000", serial="NEW-HW", asset_type="windows_laptop"), device(601, "SRV01", serial="SRV-HW")],
+        source_reported_count=3)
     collect(instance)
     with session_scope() as s:
         by = {r.source_id: r for r in s.execute(select(SourceRecord)).scalars()}
         assert by["2163"].asset_id == by["9"].asset_id == by["443"].asset_id  # adopted, old record kept as history
         assert by["501"].asset_id != by["10"].asset_id  # same name, different serial: not adopted
+        assert by["601"].asset_id != by["11"].asset_id  # servers are never taken over by name
         d = s.execute(select(AssetMatchingDecision).where(AssetMatchingDecision.source_record_id == by["2163"].id,
                                                           AssetMatchingDecision.decision == "auto_linked")).scalar_one()
         assert d.reason["rule"].startswith("Successor") and d.reason["replaces_record_id"] == by["443"].id
-        assert s.execute(select(func.count()).select_from(Asset).where(Asset.status == "active")).scalar_one() == 3
+        assert s.execute(select(func.count()).select_from(Asset).where(Asset.status == "active")).scalar_one() == 5

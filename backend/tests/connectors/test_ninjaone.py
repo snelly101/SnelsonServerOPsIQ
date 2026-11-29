@@ -312,6 +312,13 @@ async def test_duplicate_device_names_keep_only_the_most_recent_contact():
     assert sorted(r.source_id for r in res.records) == ["2163", "7"]
     assert [(s.ref, s.detail["kept_device_id"]) for s in res.skipped] == [("device:443", 2163)]
     assert "superseded by device 2163" in res.skipped[0].reason and res.warnings
+    # servers (Windows or Linux) that share a name are never de-duplicated, nor is a server sharing a workstation's name
+    fake.routes["/v2/devices-detailed"] = by_after([
+        device(1, "WINDOWS_SERVER", systemName="SRV01", lastContact=1.0), device(2, "WINDOWS_SERVER", systemName="SRV01", lastContact=2.0),
+        device(3, "LINUX_SERVER", systemName="lnx01", lastContact=1.0), device(4, "LINUX_SERVER", systemName="lnx01", lastContact=2.0),
+        device(5, "WINDOWS_WORKSTATION", systemName="MIXED", lastContact=1.0), device(6, "WINDOWS_SERVER", systemName="MIXED", lastContact=2.0)])
+    res = await make(fake).collect("devices", None, True)
+    assert len(res.records) == 6 and not res.skipped and not res.warnings
     # the behaviour can be switched off per instance
     fake.routes["/v2/devices-detailed"] = by_after([old, new, other])
     res = await make(fake, latest_contact_wins_for_duplicate_names=False).collect("devices", None, True)

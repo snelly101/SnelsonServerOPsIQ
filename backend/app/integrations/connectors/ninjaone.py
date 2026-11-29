@@ -121,6 +121,9 @@ class NinjaOneConfig(BaseConfig):
     # name (a re-registered or re-imaged machine leaves its old entry behind), collect only the one
     # with the most recent contact; the others are recorded as skipped, with the reason.
     latest_contact_wins_for_duplicate_names: bool = True
+    # ...but only for these NinjaOne device classes. Servers (Windows or Linux) and every other
+    # class are always collected in full, even when two share a name.
+    duplicate_name_node_classes: list[str] = ["WINDOWS_WORKSTATION"]
 
 
 def _chk(key: str, name: str, group: str, category: str, kind: str, evaluator: str, spec: dict,
@@ -348,7 +351,10 @@ class NinjaOneConnector(Connector):
         superseded: dict[Any, tuple[Any, str]] = {}
         if self.config.latest_contact_wins_for_duplicate_names:  # type: ignore[attr-defined]
             by_name: dict[str, list[dict]] = {}
+            classes = {c.upper() for c in self.config.duplicate_name_node_classes}  # type: ignore[attr-defined]
             for d in valid:
+                if str(d.get("nodeClass") or "").upper() not in classes:
+                    continue  # never de-duplicate servers or other classes
                 key = str(d.get("systemName") or d.get("displayName") or d.get("dnsName") or "").strip().lower()
                 if key:
                     by_name.setdefault(key, []).append(d)

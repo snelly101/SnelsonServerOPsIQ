@@ -568,6 +568,9 @@ def sync_asset_presence(s: Session) -> dict[str, int]:
     return {"absent": gone, "returned": back, "succeeded": succeeded}
 
 
+SUCCESSOR_ASSET_TYPES = ("windows_laptop", "windows_desktop")
+
+
 def adopt_successors(s: Session) -> int:
     """A record that replaced a removed one on the same platform takes over its place.
 
@@ -575,7 +578,8 @@ def adopt_successors(s: Session) -> int:
     are linked) disappears and a new entry with the same name appears as a separate asset. If
     the removed record's asset still has live records from other platforms, has no live record
     from this platform, and exactly one live same-named record exists alone in its own asset,
-    that record is moved across. Different hardware re-using a name is not adopted: if both
+    that record is moved across. This applies to Windows laptops and desktops only - never to
+    servers. Different hardware re-using a name is not adopted: if both
     records carry a serial number and they differ, nothing happens."""
     from sqlalchemy import text
     from sqlalchemy.orm import aliased
@@ -586,7 +590,9 @@ def adopt_successors(s: Session) -> int:
                               & (func.lower(new.name) == func.lower(old.name)) & (new.id != old.id))
         .where(old.missing_since.is_not(None), new.missing_since.is_(None), old.asset_type.is_not(None),
                new.asset_type.is_not(None), old.asset_id.is_not(None), new.asset_id.is_not(None),
-               new.asset_id != old.asset_id, old.name != "", new.match_excluded.is_(False))).all()
+               new.asset_id != old.asset_id, old.name != "", new.match_excluded.is_(False),
+               # workstations only: servers are never taken over on the strength of a shared name
+               old.asset_type.in_(SUCCESSOR_ASSET_TYPES), new.asset_type.in_(SUCCESSOR_ASSET_TYPES))).all()
     if not pairs:
         return 0
     per_old: dict[int, list] = defaultdict(list)

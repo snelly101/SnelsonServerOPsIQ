@@ -75,7 +75,8 @@ def device(i: int, name: str | None = None, **attrs) -> Record:
     name = name or f"test-dev-{i:04d}"
     a = {"last_contact_at": utcnow().isoformat(), "os_name": "TestOS", **attrs}
     ids = {"hostname": name, "serial_number": a.pop("serial", f"SN{i:06d}")}
-    return Record(kind="device", source_id=str(i), name=name, asset_type="physical_server", identifiers=ids, attributes=a)
+    asset_type = a.pop("asset_type", "physical_server")
+    return Record(kind="device", source_id=str(i), name=name, asset_type=asset_type, identifiers=ids, attributes=a)
 
 
 def collect(instance_id, category="devices", **kw):
