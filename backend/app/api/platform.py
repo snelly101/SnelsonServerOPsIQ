@@ -251,6 +251,7 @@ SETTING_KEYS = {
     "helpdesk": "Helpdesk ticket number format and URL template",
     "correlation": "Asset correlation thresholds",
     "daily_review": "Daily review reminder",
+    "vdi": "Name-identified devices (VDI desktops): computer-name prefixes",
 }
 
 
@@ -277,6 +278,16 @@ def put_setting(key: str, body: SettingIn, user: User = Depends(require("setting
         tpl = body.value.get("url_template", "")
         if tpl and not tpl.lower().startswith(("https://", "http://")):
             raise HTTPException(400, "URL template must be http(s)")
+    if key == "vdi":
+        from app.engines import naming
+        prefixes = body.value.get("name_prefixes", [])
+        if not isinstance(prefixes, list) or len(prefixes) > 50 or any(not isinstance(p, str) or len(p.strip()) < 2 for p in prefixes):
+            raise HTTPException(400, "name_prefixes must be a list of up to 50 prefixes, each at least 2 characters")
+        days = body.value.get("purge_superseded_after_days", naming.DEFAULTS["purge_superseded_after_days"])
+        if not isinstance(days, int) or not 0 <= days <= 3650:
+            raise HTTPException(400, "purge_superseded_after_days must be a whole number of days (0 = never)")
+        body.value = {"name_prefixes": sorted({p.strip() for p in prefixes}), "purge_superseded_after_days": days,
+                      "exempt_checks": body.value.get("exempt_checks", naming.DEFAULT_EXEMPT_CHECKS)}
     cur = db.get(SystemSetting, key)
     before = cur.value if cur else None
     if cur is None:

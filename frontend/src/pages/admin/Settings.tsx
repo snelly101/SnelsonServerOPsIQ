@@ -20,8 +20,12 @@ export function Settings() {
   const [sample, setSample] = useState("INC-104233");
   const [thr, setThr] = useState("0.85");
   const [hour, setHour] = useState("14");
+  const [vdiPrefixes, setVdiPrefixes] = useState("");
+  const [vdiDays, setVdiDays] = useState("7");
   useEffect(() => {
     if (!q.data) return;
+    setVdiPrefixes((q.data.vdi?.value?.name_prefixes ?? []).join("\n"));
+    setVdiDays(String(q.data.vdi?.value?.purge_superseded_after_days ?? 7));
     setHd({ number_pattern: q.data.helpdesk?.value?.number_pattern ?? "", url_template: q.data.helpdesk?.value?.url_template ?? "" });
     setThr(String(q.data.correlation?.value?.auto_link_threshold ?? 0.85));
     setHour(String(q.data.daily_review?.value?.reminder_hour ?? 14));
@@ -33,6 +37,10 @@ export function Settings() {
   const matches = re ? re.test(sample.trim()) : false;
   const put = (key: string, value: Record<string, unknown>, msg: string) => act.run(() => api.put(`/settings/${key}`, { value: { ...(q.data?.[key]?.value ?? {}), ...value } }), msg, ["/settings"]);
   const t = Number(thr), h = Number(hour);
+  const prefixList = [...new Set(vdiPrefixes.split(/[\n,]/).map((x) => x.trim()).filter(Boolean))];
+  const shortPrefix = prefixList.find((x) => x.length < 2);
+  const vd = Number(vdiDays);
+  const vdiValid = !shortPrefix && prefixList.length <= 50 && Number.isInteger(vd) && vd >= 0 && vd <= 3650;
   return (
     <>
       <PageHeader title="System Settings" description="Application-wide behaviour. Deployment settings such as the Entra tenant, outbound network policy and SMTP server are part of the server's environment configuration and are not editable here." />
@@ -70,6 +78,24 @@ export function Settings() {
               <div className="p-3.5 space-y-3">
                 <Field label="Reminder hour (0–23)" error={!(Number.isInteger(h) && h >= 0 && h <= 23) ? "Enter a whole hour between 0 and 23" : undefined}>{(i) => <Input id={i} type="number" min={0} max={23} className="w-28" disabled={!edit} value={hour} onChange={(e) => setHour(e.target.value)} />}</Field>
                 {edit && <div className="flex justify-end"><Button variant="primary" loading={act.busy} disabled={!(Number.isInteger(h) && h >= 0 && h <= 23)} onClick={() => put("daily_review", { reminder_hour: h }, "Reminder hour saved")}>Save</Button></div>}
+              </div>
+            </Card>
+            <Card>
+              <CardHeader title="VDI desktops (name-identified devices)"
+                description="For machines that are re-provisioned so often that every identifier changes while the computer name stays the same. A device whose name starts with one of these prefixes is identified by its name: a rebuilt desktop stays the same asset instead of appearing as a new one, and existing duplicates are folded together within a few minutes of saving." />
+              <div className="p-3.5 space-y-3">
+                <Field label="Computer-name prefixes" hint="One per line, not case-sensitive, at least 2 characters. Example: VDI- matches VDI-0001, vdi-0002.corp.example…" error={shortPrefix ? `"${shortPrefix}" is too short and would match too many devices` : undefined}>{(i) =>
+                  <textarea id={i} rows={4} disabled={!edit} spellCheck={false} className="w-full rounded border border-border bg-bg px-2.5 py-1.5 font-mono text-sm disabled:opacity-60"
+                    value={vdiPrefixes} onChange={(e) => setVdiPrefixes(e.target.value)} placeholder={"VDI-\nW11VD"} />}</Field>
+                <Field label="Delete old incarnations after (days)" hint="When a desktop is rebuilt, the record of its previous build is removed after this many days. 0 keeps them for the normal retention period.">{(i) =>
+                  <Input id={i} type="number" min={0} max={3650} className="w-28" disabled={!edit} value={vdiDays} onChange={(e) => setVdiDays(e.target.value)} />}</Field>
+                <ul className="list-disc pl-5 text-xs text-fg-muted space-y-1">
+                  <li>If a platform still lists a desktop’s previous build alongside the current one, only the one most recently in contact is collected.</li>
+                  <li>These desktops are left out of the “missing from NinjaOne” checks, because they are not managed there.</li>
+                  <li>Their assets are given the group label <span className="font-medium text-fg">VDI</span>, which can be used to filter the inventory and to scope check policies.</li>
+                </ul>
+                {edit && <div className="flex justify-end"><Button variant="primary" loading={act.busy} disabled={!vdiValid}
+                  onClick={() => put("vdi", { name_prefixes: prefixList, purge_superseded_after_days: vd }, prefixList.length ? `Saved. ${prefixList.length} prefix${prefixList.length === 1 ? "" : "es"} apply from the next collection; existing duplicates are folded together within about five minutes.` : "VDI prefixes cleared")}>Save</Button></div>}
               </div>
             </Card>
             <Card>

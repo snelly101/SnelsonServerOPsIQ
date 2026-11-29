@@ -38,6 +38,7 @@ from app.integrations.base import (
     IntegrationError,
     Record,
     get_connector_class,
+    vmware_bios_uuid_from_serial,
 )
 from app.integrations.http import GuardedClient
 from app.models import (
@@ -134,6 +135,12 @@ def _validate(records: list[Record], spec: CategorySpec) -> tuple[list[Record], 
             rejected.append((ref, f"attributes not serialisable: {e}"))
             continue
         r.identifiers = {str(k): str(v).strip() for k, v in r.identifiers.items() if v not in (None, "") and str(v).strip()}
+        # a VMware guest's "serial number" is its BIOS UUID in disguise: expose it as one, so the
+        # record can be matched to the VM that vCenter reports (whatever platform it came from)
+        if "bios_uuid" not in r.identifiers:
+            derived = vmware_bios_uuid_from_serial(r.identifiers.get("serial_number"))
+            if derived:
+                r.identifiers["bios_uuid"] = derived
         r.name = (r.name or "")[:512]
         key = (r.kind, r.source_id)
         if key in seen:
@@ -142,6 +149,42 @@ def _validate(records: list[Record], spec: CategorySpec) -> tuple[list[Record], 
         seen.add(key)
         valid.append(r)
     return valid, rejected, dups
+
+
+def _latest_incarnation_only(valid: list[Record], prefixes: list[str]) -> tuple[list[Record], list[tuple[str, str]]]:
+    """For name-identified devices (VDI): when a source returns several records of one kind with
+    the same computer name - a re-provisioned desktop and its stale predecessor - keep only the
+    one most recently in contact. Applied only when every record in the group reports a contact
+    time; otherwise all are kept. The dropped ones are counted and itemised on the run."""
+    if not prefixes:
+        return valid, []
+    from app.engines import naming
+    from app.engines.correlation import CANONICAL_ATTRS, _parse_iso
+
+    def contact(r: Record):
+        for k in CANONICAL_ATTRS["last_contact_at"]:
+            ts = _parse_iso(r.attributes.get(k))
+            if ts is not None:
+                return ts
+        return None
+
+    groups: dict[tuple[str, str], list[Record]] = {}
+    for r in valid:
+        if r.asset_type is not None and naming.matches(r.name, prefixes):
+            groups.setdefault((r.kind, naming.norm(r.name)), []).append(r)
+    drop: dict[int, tuple[str, str]] = {}
+    for (kind, name), group in groups.items():
+        if len(group) < 2:
+            continue
+        times = [contact(r) for r in group]
+        if any(t is None for t in times):
+            continue
+        keep = group[max(range(len(group)), key=lambda i: times[i])]
+        for r in group:
+            if r is not keep:
+                drop[id(r)] = (f"{kind}:{r.source_id}",
+                               f"older incarnation of name-identified device '{name}': superseded by {keep.source_id}")
+    return [r for r in valid if id(r) not in drop], list(drop.values())
 
 
 def _json_default(o: Any) -> Any:
@@ -303,6 +346,11 @@ def _run_locked(instance_id, category, trigger, force_full, transport, postproce
 
     assert result is not None
     valid, rejected, dups = _validate(result.records, spec)
+    with session_scope() as s:
+        from app.engines import naming
+        vdi_prefixes = naming.settings(s)["name_prefixes"]
+    valid, superseded_by_name = _latest_incarnation_only(valid, vdi_prefixes)
+    dups += len(superseded_by_name)
     rejected_all = [(i.ref, i.reason) for i in result.rejected] + rejected
     warnings = list(result.warnings)
     received = len(result.records) + len(result.rejected)
@@ -370,6 +418,7 @@ def _run_locked(instance_id, category, trigger, force_full, transport, postproce
         _finish(run, stats)
         rows = [("validate", "record_rejected", ref, reason) for ref, reason in rejected_all]
         rows += [("collect", "record_skipped", i.ref, i.reason) for i in result.skipped]
+        rows += [("validate", "superseded_by_name", ref, reason) for ref, reason in superseded_by_name]
         for stage, ec, ref, reason in rows[:MAX_ERROR_ROWS]:
             s.add(CollectionError(run_id=run_id, instance_id=instance_id, stage=stage, error_class=ec,
                                   message=reason, record_ref=str(ref)[:512]))
@@ -378,9 +427,9 @@ def _run_locked(instance_id, category, trigger, force_full, transport, postproce
                                   error_class="detail_truncated",
                                   message=f"{len(rows) - MAX_ERROR_ROWS} further rejected/skipped records not itemised; "
                                           "totals on the run are complete"))
-        if dups:
-            s.add(CollectionError(run_id=run_id, instance_id=instance_id, stage="validate",
-                                  error_class="duplicates", message=f"{dups} duplicate records returned by source"))
+        if dups - len(superseded_by_name) > 0:
+            s.add(CollectionError(run_id=run_id, instance_id=instance_id, stage="validate", error_class="duplicates",
+                                  message=f"{dups - len(superseded_by_name)} duplicate records returned by source"))
         status = run.status
     if postprocess:
         run_postprocess(run_id)

@@ -658,7 +658,7 @@ def test_built_in_check_improvements_reach_existing_installs_and_respect_edits()
     from app.engines import checks
     from app.models import CheckDefinition, Exclusion, SystemSetting
     key, server_key = "coverage.ninjaone_endpoint_protection", "coverage.ninjaone_server_protection"
-    ws = {"field": "node_class", "op": "in", "value": ["WINDOWS_WORKSTATION"]}
+    ws = {"field": "node_class", "op": "in", "value": ["WINDOWS_WORKSTATION", "MAC"]}
 
     def rewind(applicability, version, revision):
         """Put the database back to how an older release left it."""
@@ -690,6 +690,7 @@ def test_built_in_check_improvements_reach_existing_installs_and_respect_edits()
         assert checks.seed_default_checks(s) == 0  # once only
     c, srv = state()
     assert c.name.startswith("NinjaOne workstations") and ws in c.applicability and len(c.applicability) == 2
+    assert "other" in c.spec["population_asset_types"]  # Macs
     assert srv.applicability[1]["value"] == ["WINDOWS_SERVER", "LINUX_SERVER"] and srv.enabled
     with session_scope() as s:  # an exemption naming the old combined check now covers both halves
         assert s.execute(select(Exclusion.check_keys)).scalar_one() == [key, server_key]
@@ -947,3 +948,158 @@ def test_narrowing_a_coverage_check_closes_issues_for_devices_now_out_of_scope(i
             ("Devices without protection: SERVER-1", "resolved", "The device is no longer in the scope of this check"),
             ("Servers without protection: SERVER-1", "open", None),
         }  # SERVER-EXEMPT never appears under either check
+
+
+# ----------------------------------------------------------------------------- name-identified (VDI) devices
+def _vdi(prefixes=("vdi-",), **extra):
+    from app.models import SystemSetting
+    with session_scope() as s:
+        row = s.get(SystemSetting, "vdi")
+        val = {"name_prefixes": list(prefixes), **extra}
+        if row is None:
+            s.add(SystemSetting(key="vdi", value=val))
+        else:
+            row.value = val
+
+
+def _asset_counts():
+    from app.models import Asset
+    with session_scope() as s:
+        return dict(s.execute(select(Asset.status, func.count()).group_by(Asset.status)).all())
+
+
+def test_reprovisioned_vdi_desktop_stays_one_asset(instance):
+    from app.models import Asset
+    _vdi()
+    vm = lambda sid, name: device(sid, name, asset_type="virtual_machine", serial=f"VMW-{sid}")  # noqa: E731
+    FakeConnector.script["devices"] = CategoryResult(records=[vm(1, "VDI-001"), vm(50, "APP-SRV")], source_reported_count=2)
+    collect(instance)
+    for new_id in (2, 3, 4):  # re-provisioned three times: every identifier changes, the name does not
+        FakeConnector.script["devices"] = CategoryResult(records=[vm(new_id, "VDI-001"), vm(50, "APP-SRV")], source_reported_count=2)
+        collect(instance)
+    assert _asset_counts() == {"active": 2}  # no new asset, no leftovers of any status
+    with session_scope() as s:
+        recs = s.execute(select(SourceRecord).where(func.lower(SourceRecord.name) == "vdi-001")).scalars().all()
+        assert len({r.asset_id for r in recs}) == 1 and sum(r.missing_since is None for r in recs) == 1
+        a = s.get(Asset, recs[0].asset_id)
+        assert a.group_labels == ["VDI"] and a.display_name.lower() == "vdi-001"
+        srv = s.execute(select(SourceRecord).where(SourceRecord.name == "APP-SRV")).scalar_one()
+        assert s.get(Asset, srv.asset_id).group_labels == []  # other machines are untouched
+
+
+def test_stale_vdi_twin_in_a_source_is_superseded_by_the_latest_and_other_sources_share_the_asset(instance):
+    b = _two_instances(instance)
+    _vdi()
+    old = (utcnow() - timedelta(days=20)).isoformat()
+    FakeConnector.script["devices"] = CategoryResult(records=[device(1, "VDI-007", asset_type="virtual_machine")], source_reported_count=1)
+    collect(instance)
+    # the second platform still lists the previous incarnation next to the current one
+    FakeConnector.script["devices"] = CategoryResult(records=[
+        device(70, "vdi-007.corp.example", asset_type="virtual_machine", last_contact_at=old),
+        device(71, "vdi-007.corp.example", asset_type="virtual_machine"),
+        device(80, "LAPTOP-X", asset_type="windows_laptop", last_contact_at=old), device(81, "LAPTOP-X", asset_type="windows_laptop")],
+        source_reported_count=4)
+    out = collect(b)
+    assert _asset_counts() == {"active": 3}  # VDI-007 (one asset, two platforms) + the two LAPTOP-X records, untouched
+    with session_scope() as s:
+        by = {r.source_id: r for r in s.execute(select(SourceRecord)).scalars()}
+        assert "70" not in by and by["71"].asset_id == by["1"].asset_id  # no rule needed: the name is the identity
+        run = s.get(CollectionRun, out.run_id)
+        assert (run.received_count, run.unique_count, run.duplicate_count) == (4, 3, 1)
+        from app.models import CollectionError
+        e = s.execute(select(CollectionError).where(CollectionError.run_id == out.run_id, CollectionError.error_class == "superseded_by_name")).scalar_one()
+        assert "superseded by 71" in e.message
+
+
+def test_existing_vdi_duplicates_are_folded_together_when_prefixes_are_configured_and_old_incarnations_purged(instance):
+    from app.models import Asset, Issue
+    b = _two_instances(instance)
+    old = (utcnow() - timedelta(hours=5)).isoformat()
+    for inst, sid in ((instance, 1), (b, 9)):
+        FakeConnector.script["devices"] = CategoryResult(
+            records=[device(sid, "VDI-042", asset_type="virtual_machine", last_contact_at=old)], source_reported_count=1)
+        collect(inst)
+    FakeConnector.script["devices"] = CategoryResult(records=[device(2, "VDI-042", asset_type="virtual_machine")], source_reported_count=1)
+    collect(instance)  # re-provisioned before anyone configured prefixes: a third asset
+    assert _asset_counts() == {"active": 2, "absent": 1} or sum(_asset_counts().values()) == 3
+    _vdi(purge_superseded_after_days=7)
+    with session_scope() as s:
+        out = correlation.sync_asset_presence(s)
+        assert out["vdi_merged"] == 2
+    assert _asset_counts() == {"active": 1}
+    with session_scope() as s:
+        asset = s.execute(select(Asset)).scalar_one()
+        assert {i.asset_id for i in s.execute(select(Issue)).scalars()} == {asset.id}  # issues followed the device
+        assert s.execute(select(func.count()).select_from(SourceRecord)).scalar_one() == 3
+        s.execute(text("update source_records set missing_since = now() - interval '8 days' where missing_since is not null"))
+    with session_scope() as s:
+        assert correlation.sync_asset_presence(s)["vdi_purged"] == 1  # the old incarnation, 8 days gone
+        assert sorted(r.source_id for r in s.execute(select(SourceRecord)).scalars()) == ["2", "9"]
+
+
+def test_vdi_desktops_are_not_expected_in_the_rmm(instance):
+    from app.core.crypto import encrypt_secrets
+    from app.engines import bootstrap, coverage
+    from app.models import CheckDefinition, CheckState, IntegrationInstance, Issue
+    with session_scope() as s:
+        b = IntegrationInstance(type_key="fake2", name="RMM", config={}, secrets_encrypted=encrypt_secrets({"token": "x"}))
+        s.add(b)
+        s.add(CheckDefinition(key="coverage.test_rmm", name="Devices missing from the RMM", integration_type="fake",
+                              category="coverage", record_kind="*", evaluator="coverage",
+                              spec={"population_asset_types": ["virtual_machine", "physical_server"], "required_type": "fake2", "severity": "warning"},
+                              warning=None, critical=None, freshness_minutes=120))
+        s.flush()
+        bootstrap.sync_schedules(s, b)
+        b_id = b.id
+    _vdi(("vdi-", "w11vd"), exempt_checks=["coverage.test_rmm"])
+    empty = CategoryResult(source_reported_count=0)
+    FakeConnector.script = {"alerts": empty, "volumes": empty, "devices": CategoryResult(records=[
+        device(1, "VDI-001", asset_type="virtual_machine"), device(2, "W11VD-0099", asset_type="virtual_machine"),
+        device(3, "REAL-SERVER")], source_reported_count=3)}
+    collect(instance)
+    FakeConnector.script["devices"] = empty
+    collect(b_id)
+    with session_scope() as s:
+        coverage.evaluate_coverage(s)
+        st = s.execute(select(CheckState).join(CheckDefinition, CheckDefinition.id == CheckState.check_id)
+                       .where(CheckDefinition.key == "coverage.test_rmm")).scalar_one()
+        assert (st.assessed_count, st.affected_count) == (1, 1)
+        assert [i.title for i in s.execute(select(Issue).where(Issue.check_id == st.check_id)).scalars()] == ["Devices missing from the RMM: REAL-SERVER"]
+
+
+def test_vdi_setting_validation(client):
+    from tests.helpers import login
+    login(client, "administrator")
+    assert client.put("/api/settings/vdi", json={"value": {"name_prefixes": ["x"]}}).status_code == 400  # too short: would match half the estate
+    assert client.put("/api/settings/vdi", json={"value": {"name_prefixes": "vdi"}}).status_code == 400
+    r = client.put("/api/settings/vdi", json={"value": {"name_prefixes": [" VDI- ", "W11VD"], "purge_superseded_after_days": 14}})
+    assert r.status_code == 200 and r.json()["value"]["name_prefixes"] == ["VDI-", "W11VD"]
+    assert r.json()["value"]["exempt_checks"] == ["coverage.security_agent_rmm", "coverage.intune_windows_rmm"]
+    login(client, "it_manager")
+    assert client.put("/api/settings/vdi", json={"value": {"name_prefixes": []}}).status_code == 403
+
+
+def test_vm_seen_by_an_agent_platform_is_matched_to_its_vcenter_vm_by_bios_uuid(instance):
+    """Seen live: HQ-FS-01 as one asset from vCenter and another from the RMM/security agent. The
+    agent platforms report the VM's BIOS UUID as a 'VMware-…' serial; vCenter reports the UUID."""
+    from app.integrations.base import Record
+    b = _two_instances(instance)
+    with session_scope() as s:
+        s.add(AssetMatchingRule(name="agent ↔ hypervisor by BIOS UUID", source_type="fake", target_type="fake", confidence=0.95,
+                                conditions=[{"anchor": "bios_uuid", "target_anchor": "vmware_bios_uuid",
+                                             "transforms": ["normalise_uuid"], "required": True}]))
+    FakeConnector.script["devices"] = CategoryResult(records=[Record(
+        kind="device", source_id="vm-101", name="HQ-FS-01", asset_type="virtual_machine",
+        identifiers={"vmware_bios_uuid": "4234CF9C-4F9D-17BA-1022-B42CA760FEC2", "vm_name": "HQ-FS-01"}, attributes={})],
+        source_reported_count=1)
+    collect(instance)
+    FakeConnector.script["devices"] = CategoryResult(records=[Record(
+        kind="device", source_id="agent-7", name="hq-fs-01", asset_type="physical_server",
+        identifiers={"serial_number": "VMware-42 34 cf 9c 4f 9d 17 ba-10 22 b4 2c a7 60 fe c2", "hostname": "hq-fs-01"},
+        attributes={})], source_reported_count=1)
+    collect(b)
+    with session_scope() as s:
+        from app.models import Asset
+        recs = s.execute(select(SourceRecord)).scalars().all()
+        assert len({r.asset_id for r in recs}) == 1
+        assert s.get(Asset, recs[0].asset_id).asset_type == "virtual_machine"

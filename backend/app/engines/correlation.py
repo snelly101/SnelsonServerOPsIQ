@@ -17,11 +17,12 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.core import audit
 from app.core.db import utcnow
+from app.engines import naming
 from app.engines.checks import match_condition
 from app.integrations.base import WEAK_ANCHORS
 from app.models import (
@@ -138,6 +139,8 @@ class Matcher:
         self._asset_types: dict[uuid.UUID, str] = {}
         self._asset_members: dict[uuid.UUID, set[tuple[uuid.UUID, str]]] = defaultdict(set)
         self._rejected: set[tuple[int, uuid.UUID]] = set()
+        self._vdi_prefixes: list[str] = naming.settings(s)["name_prefixes"]
+        self._vdi_assets: dict[str, uuid.UUID] | None = None  # computer name -> its one asset
         self._live_assets: set[uuid.UUID] = set()  # assets with at least one record still present in its source
         self._dormant_assets: set[uuid.UUID] = set()  # assets whose records all report a last contact older than DORMANT_DAYS
         self._loaded = False
@@ -190,6 +193,8 @@ class Matcher:
         """Make a freshly linked record visible to later matches in the same batch
         (incremental update of the already-built indexes; O(identifiers), not O(assets))."""
         self._asset_types[asset_id] = asset_type
+        if self._vdi_assets is not None and naming.matches(rec.name, self._vdi_prefixes):
+            self._vdi_assets.setdefault(naming.norm(rec.name), asset_id)
         if rec.missing_since is None:
             self._asset_members[asset_id].add((rec.instance_id, rec.kind))
             self._live_assets.add(asset_id)
@@ -202,6 +207,19 @@ class Matcher:
                 tv = apply_transforms(rec.identifiers[anchor], self._idx_transforms[key])
                 if tv is not None:
                     idx[tv].add(asset_id)
+
+    def name_identified_asset(self, rec: SourceRecord) -> uuid.UUID | None:
+        """The existing asset for a name-identified (VDI) device, if it has one."""
+        if not self._vdi_prefixes or not naming.matches(rec.name, self._vdi_prefixes):
+            return None
+        self._load()
+        if self._vdi_assets is None:
+            self._vdi_assets = {}
+            for name, aid in _name_identified_primaries(self.s, self._vdi_prefixes).items():
+                if aid in self._asset_types:
+                    self._vdi_assets[name] = aid
+        aid = self._vdi_assets.get(naming.norm(rec.name))
+        return aid if aid is not None and compatible(rec.asset_type, self._asset_types.get(aid)) else None
 
     def propose(self, rec: SourceRecord, ignore_asset: uuid.UUID | None = None) -> Proposal:
         """``ignore_asset``: the record's own single-record asset when simulating it as unlinked."""
@@ -354,6 +372,17 @@ def correlate_records(s: Session, records: list[SourceRecord], matcher: Matcher 
                 if _expected_identifiers(rec) != stored.get(rec.id, {}):
                     _set_identifiers(s, rec, rec.asset_id)  # identifiers changed (rename, re-enrol)
                 touched.add(rec.asset_id)
+                continue
+            vdi_asset = matcher.name_identified_asset(rec)
+            if vdi_asset is not None:
+                # the name is the identity: a re-provisioned desktop joins the asset it already has
+                assign.append((rec, vdi_asset))
+                decision(source_record_id=rec.id, asset_id=vdi_asset, decision="auto_linked", confidence=0.9,
+                         reason={"rule": "Name-identified device (VDI)", "matched": [
+                             {"anchor": "name", "value": naming.norm(rec.name), "required": True}]})
+                matcher.register(rec, vdi_asset, matcher._asset_types[vdi_asset])
+                touched.add(vdi_asset)
+                stats["linked"] += 1
                 continue
             p = matcher.propose(rec)
             if p.outcome == "link":
@@ -555,6 +584,7 @@ def sync_asset_presence(s: Session) -> dict[str, int]:
     counts and matching, but is kept with its history and returns to ``active`` automatically if
     any source reports it again. Manually retired and merged assets are left alone."""
     from sqlalchemy import text
+    consolidated = consolidate_name_identified(s)
     succeeded = adopt_successors(s)
     gone = s.execute(text("""
         update assets a set status = 'absent', updated_at = now()
@@ -565,7 +595,104 @@ def sync_asset_presence(s: Session) -> dict[str, int]:
         update assets a set status = 'active', updated_at = now()
         where a.status = 'absent'
           and exists (select 1 from source_records r where r.asset_id = a.id and r.missing_since is null)""")).rowcount
-    return {"absent": gone, "returned": back, "succeeded": succeeded}
+    return {"absent": gone, "returned": back, "succeeded": succeeded, **consolidated}
+
+
+def _name_identified_primaries(s: Session, prefixes: list[str]) -> dict[str, uuid.UUID]:
+    """computer name -> the asset that represents it (the one with most live records, then the oldest)."""
+    if not prefixes:
+        return {}
+    name_l = func.lower(SourceRecord.name)
+    rows = s.execute(
+        select(SourceRecord.name, SourceRecord.asset_id, SourceRecord.missing_since.is_(None), Asset.created_at)
+        .join(Asset, Asset.id == SourceRecord.asset_id)
+        .where(SourceRecord.asset_type.is_not(None), Asset.status.in_(("active", "absent")),
+               or_(*[name_l.like(p.replace("%", r"\%").replace("_", r"\_") + "%", escape="\\") for p in prefixes]))).all()
+    stats: dict[str, dict[uuid.UUID, list]] = defaultdict(dict)
+    for name, aid, live, created in rows:
+        if not naming.matches(name, prefixes):
+            continue
+        e = stats[naming.norm(name)].setdefault(aid, [0, created])
+        e[0] += 1 if live else 0
+    return {n: min(a, key=lambda k: (-a[k][0], a[k][1], str(k))) for n, a in stats.items()}
+
+
+def consolidate_name_identified(s: Session) -> dict[str, int]:
+    """Keep exactly one asset per name-identified (VDI) device.
+
+    * Assets that share a configured-prefix name are folded into one (records, issues and
+      exemptions move across; the emptied duplicates are deleted).
+    * Old incarnations - records gone from their source while a same-named record of the same
+      kind is present - are deleted after the configured number of days, so hundreds of
+      re-provisioned desktops do not pile up as history."""
+    from sqlalchemy import text
+
+    cfg = naming.settings(s)
+    prefixes = cfg["name_prefixes"]
+    out = {"vdi_merged": 0, "vdi_purged": 0}
+    if not prefixes:
+        return out
+    primaries = _name_identified_primaries(s, prefixes)
+    name_l = func.lower(SourceRecord.name)
+    recs = s.execute(select(SourceRecord).where(
+        SourceRecord.asset_type.is_not(None), SourceRecord.asset_id.is_not(None),
+        or_(*[name_l.like(p.replace("%", r"\%").replace("_", r"\_") + "%", escape="\\") for p in prefixes]))).scalars().all()
+    emptied: set[uuid.UUID] = set()
+    touched: set[uuid.UUID] = set()
+    for rec in recs:
+        if not naming.matches(rec.name, prefixes) or rec.match_excluded:
+            continue
+        target = primaries.get(naming.norm(rec.name))
+        if target is None or rec.asset_id == target:
+            continue
+        tgt = s.get(Asset, target)
+        if tgt is None or not compatible(rec.asset_type, tgt.asset_type):
+            continue
+        prev = rec.asset_id
+        _attach(s, rec, target)
+        s.add(AssetMatchingDecision(source_record_id=rec.id, asset_id=target, previous_asset_id=prev, decision="auto_linked",
+                                    confidence=0.9, reason={"rule": "Name-identified device (VDI)", "matched": [
+                                        {"anchor": "name", "value": naming.norm(rec.name), "required": True}]}))
+        emptied.add(prev)
+        touched.add(target)
+        out["vdi_merged"] += 1
+    s.flush()
+    for aid in emptied:
+        left = s.execute(select(func.count()).select_from(SourceRecord).where(SourceRecord.asset_id == aid)).scalar_one()
+        if left:
+            touched.add(aid)
+            continue
+        target = next((r.asset_id for r in recs if r.asset_id in touched), None)
+        moved_to = s.execute(select(AssetMatchingDecision.asset_id).where(
+            AssetMatchingDecision.previous_asset_id == aid, AssetMatchingDecision.decision == "auto_linked")
+            .order_by(AssetMatchingDecision.id.desc()).limit(1)).scalar() or target
+        s.execute(text("update issues set asset_id = :t where asset_id = :a"), {"t": moved_to, "a": aid})
+        s.execute(text("update exclusions set asset_id = :t where asset_id = :a"), {"t": moved_to, "a": aid})
+        s.execute(text("update asset_matching_decisions set status = 'superseded' where status = 'pending' "
+                       "and (asset_id = :a or previous_asset_id = :a)"), {"a": aid})
+        s.execute(text("delete from assets where id = :a"), {"a": aid})
+    # every asset of a name-identified device carries the group label (usable in filters and check policies)
+    label = cfg.get("group_label") or "VDI"
+    for aid in {r.asset_id for r in recs if naming.matches(r.name, prefixes) and r.asset_id not in emptied} | touched:
+        a = s.get(Asset, aid)
+        if a is not None and label not in (a.group_labels or []):
+            a.group_labels = sorted({*(a.group_labels or []), label})
+    refresh_assets(s, [a for a in touched if a not in emptied or s.get(Asset, a) is not None])
+    # purge old incarnations
+    days = int(cfg.get("purge_superseded_after_days") or 0)
+    if days > 0:
+        cutoff = utcnow() - timedelta(days=days)
+        from sqlalchemy.orm import aliased
+        o, n = aliased(SourceRecord), aliased(SourceRecord)
+        stale = s.execute(select(o.id, o.name).where(
+            o.missing_since.is_not(None), o.missing_since < cutoff, o.asset_type.is_not(None),
+            select(n.id).where(n.instance_id == o.instance_id, n.kind == o.kind, func.lower(n.name) == func.lower(o.name),
+                               n.missing_since.is_(None), n.id != o.id).exists())).all()
+        ids = [i for i, name in stale if naming.matches(name, prefixes)]
+        for i in range(0, len(ids), 2000):
+            s.execute(delete(SourceRecord).where(SourceRecord.id.in_(ids[i:i + 2000])))
+        out["vdi_purged"] = len(ids)
+    return out
 
 
 SUCCESSOR_ASSET_TYPES = ("windows_laptop", "windows_desktop")
@@ -975,6 +1102,10 @@ DEFAULT_RULES: list[dict] = [
      "priority": 50, "confidence": 0.7, "auto_link": False, "asset_types": ["virtual_machine"],
      "conditions": [{"anchor": "vm_name", "transforms": ["lower", "trim"], "required": True}]},
     {"name": "NinjaOne ↔ VMware by BIOS UUID", "source_type": "ninjaone", "target_type": "vmware_vcenter",
+     "priority": 10, "confidence": 0.95,
+     "conditions": [{"anchor": "bios_uuid", "target_anchor": "vmware_bios_uuid", "transforms": ["normalise_uuid"],
+                     "required": True}]},
+    {"name": "Trend ↔ VMware by BIOS UUID", "source_type": "trend_vision_one", "target_type": "vmware_vcenter",
      "priority": 10, "confidence": 0.95,
      "conditions": [{"anchor": "bios_uuid", "target_anchor": "vmware_bios_uuid", "transforms": ["normalise_uuid"],
                      "required": True}]},

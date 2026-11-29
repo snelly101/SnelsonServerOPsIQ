@@ -336,3 +336,15 @@ async def test_cloud_monitors_are_not_collected_as_devices():
     fake.routes["/v2/devices-detailed"] = by_after(devs)
     res = await make(fake, excluded_node_class_prefixes=[]).collect("devices", None, True)
     assert len(res.records) == 4 and not res.skipped
+
+
+async def test_vmware_guest_exposes_its_bios_uuid_for_matching_to_vcenter():
+    from app.integrations.base import vmware_bios_uuid_from_serial
+    assert vmware_bios_uuid_from_serial("VMware-42 34 cf 9c 4f 9d 17 ba-10 22 b4 2c a7 60 fe c2") == "4234cf9c-4f9d-17ba-1022-b42ca760fec2"
+    assert vmware_bios_uuid_from_serial("NXVMPEK001013039CA2N00") is None and vmware_bios_uuid_from_serial("VMware-56 4d aa") is None
+    fake = Fake()
+    fake.routes["/v2/devices-detailed"] = by_after([device(1, "WINDOWS_SERVER", systemName="HQ-FS-01", system={
+        "biosSerialNumber": "VMware-42 34 cf 9c 4f 9d 17 ba-10 22 b4 2c a7 60 fe c2", "virtualMachine": True})])
+    r = (await make(fake).collect("devices", None, True)).records[0]
+    assert r.identifiers["bios_uuid"] == "4234cf9c-4f9d-17ba-1022-b42ca760fec2" and "serial_number" not in r.identifiers
+    assert r.asset_type == "virtual_machine"

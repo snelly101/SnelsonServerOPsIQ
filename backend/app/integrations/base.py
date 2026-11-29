@@ -21,6 +21,7 @@ Rules connectors must follow (enforced where possible by the engine / HTTP clien
 from __future__ import annotations
 
 import abc
+import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
@@ -209,6 +210,20 @@ ANCHORS: dict[str, str] = {
 }
 # Anchors too weak to ever justify an automatic merge on their own.
 WEAK_ANCHORS = frozenset({"ip_address", "username", "user_principal_name", "primary_user"})
+
+
+_VMWARE_SERIAL = re.compile(r"^vmware-((?:[0-9a-f]{2}[ -]?){16})$", re.I)
+
+
+def vmware_bios_uuid_from_serial(serial: Any) -> str | None:
+    """A VMware guest reports its BIOS UUID as its serial number, in the form
+    ``VMware-42 34 cf 9c 4f 9d 17 ba-10 22 b4 2c a7 60 fe c2``. Returns it as the UUID vCenter
+    shows for the VM (``4234cf9c-4f9d-17ba-1022-b42ca760fec2``), or None for any other serial."""
+    m = _VMWARE_SERIAL.match(str(serial or "").strip())
+    if not m:
+        return None
+    h = re.sub(r"[^0-9a-f]", "", m.group(1).lower())
+    return f"{h[0:8]}-{h[8:12]}-{h[12:16]}-{h[16:20]}-{h[20:32]}" if len(h) == 32 else None
 
 
 class BaseConfig(BaseModel):

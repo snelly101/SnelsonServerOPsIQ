@@ -33,6 +33,7 @@ from app.integrations.base import (
     SchemaMismatch,
     UpstreamError,
     register,
+    vmware_bios_uuid_from_serial,
 )
 
 _PLACEHOLDER_IDS = {
@@ -408,14 +409,17 @@ class NinjaOneConnector(Connector):
         # The BIOS serial is the one Windows, Intune and the NinjaOne console report. The chassis
         # serial ("serialNumber") is often an unfilled SMBIOS label such as "Chassis Serial Number".
         serial = clean_id(system.get("biosSerialNumber")) or clean_id(system.get("serialNumber"))
+        bios_uuid = None
         if serial and serial.lower().startswith("vmware-"):
-            serial = None  # VMware guests report a UUID-derived pseudo serial, not a hardware serial
+            bios_uuid = vmware_bios_uuid_from_serial(serial)  # the VM's BIOS UUID, as vCenter reports it
+            serial = None  # ...and not a hardware serial
         macs = [m for m in (clean_id(x) for x in d.get("macAddresses") or []) if m]
         mem = (d.get("memory") or {}).get("capacity") or system.get("totalPhysicalMemory")
         procs = d.get("processors") or []
         identifiers = {k: v for k, v in {
             "ninjaone_device_id": str(d["id"]),
             "serial_number": serial,
+            "bios_uuid": bios_uuid,
             "hostname": host,
             "fqdn": dns if dns and "." in dns else None,
             "mac_address": macs[0] if len(macs) == 1 else None,  # only when unambiguous

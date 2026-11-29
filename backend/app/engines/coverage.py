@@ -58,17 +58,17 @@ COVERAGE_CHECKS: list[dict] = [
         "key": "coverage.ninjaone_endpoint_protection", "integration_type": "ninjaone", "category": "coverage",
         "record_kind": "*", "name": "NinjaOne workstations and laptops without Trend Vision One",
         "group_label": "Security coverage",
-        "description": "Windows workstations and laptops managed by NinjaOne with no correlated Trend Vision One "
+        "description": "Windows workstations, laptops and Macs managed by NinjaOne with no correlated Trend Vision One "
                        "endpoint. Devices that have not contacted NinjaOne for 90 days are left out: Trend Vision One "
                        "removes endpoints that have not connected for the same period, so their absence there is "
                        "expected, not a gap. Servers are covered by a separate check.",
-        "evaluator": "coverage", "revision": 3,
-        "spec": {"population_asset_types": COMPUTERS, "required_type": "trend_vision_one", "severity": "warning",
+        "evaluator": "coverage", "revision": 4,
+        "spec": {"population_asset_types": [*COMPUTERS, "other"], "required_type": "trend_vision_one", "severity": "warning",
                  "title": "{name} is in NinjaOne but has no Trend Vision One agent"},
         "applicability": [{"field": "last_contact_at", "op": "within_days", "value": 90},
-                          {"field": "node_class", "op": "in", "value": ["WINDOWS_WORKSTATION"]}],
+                          {"field": "node_class", "op": "in", "value": ["WINDOWS_WORKSTATION", "MAC"]}],
         # applied even where an administrator has edited the check, so the two checks never overlap
-        "ensure_conditions": [{"field": "node_class", "op": "in", "value": ["WINDOWS_WORKSTATION"]}],
+        "ensure_conditions": [{"field": "node_class", "op": "in", "value": ["WINDOWS_WORKSTATION", "MAC"]}],
         "freshness_minutes": 120,
         "remediation": "Deploy the agent, or exclude the device from this check with a reason.",
     },
@@ -222,7 +222,14 @@ def _evaluate_population(s: Session, ev: Evaluation, spec: dict, excl: Exclusion
                 unmatched_names.add(n)
     severity = spec.get("severity", "warning")
     possible = 0
+    from app.engines import naming
+    vdi = naming.settings(s)
+    vdi_exempt = vdi["name_prefixes"] if check.key in (vdi.get("exempt_checks") or []) else []
     for rec in recs:
+        if vdi_exempt and naming.matches(rec.name, vdi_exempt):
+            ev.not_applicable += 1
+            ev.cleared_ids[rec.id] = "name-identified (VDI) desktops are not expected on this platform (System Settings)"
+            continue
         ex = excl.match(rec, check.key)
         if ex is not None:
             ev.excluded += 1
