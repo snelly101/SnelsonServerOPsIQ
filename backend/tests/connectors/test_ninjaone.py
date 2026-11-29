@@ -300,3 +300,19 @@ async def test_real_serial_is_taken_from_bios_when_chassis_serial_is_an_unfilled
     assert by["1"].identifiers["serial_number"] == "NXVEXAMPLE0001"
     assert "serial_number" not in by["2"].identifiers
     assert by["3"].identifiers["serial_number"] == "BIOS-9"
+
+
+async def test_duplicate_device_names_keep_only_the_most_recent_contact():
+    fake = Fake()
+    old = device(443, "WINDOWS_WORKSTATION", systemName="ZT4876", lastContact=1765893076.0)
+    new = device(2163, "WINDOWS_WORKSTATION", systemName="zt4876", lastContact=1795799872.0)
+    other = device(7, "WINDOWS_WORKSTATION", systemName="ZT0007")
+    fake.routes["/v2/devices-detailed"] = by_after([old, new, other])
+    res = await make(fake).collect("devices", None, True)
+    assert sorted(r.source_id for r in res.records) == ["2163", "7"]
+    assert [(s.ref, s.detail["kept_device_id"]) for s in res.skipped] == [("device:443", 2163)]
+    assert "superseded by device 2163" in res.skipped[0].reason and res.warnings
+    # the behaviour can be switched off per instance
+    fake.routes["/v2/devices-detailed"] = by_after([old, new, other])
+    res = await make(fake, latest_contact_wins_for_duplicate_names=False).collect("devices", None, True)
+    assert len(res.records) == 3 and not res.skipped

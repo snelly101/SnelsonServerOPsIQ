@@ -54,6 +54,13 @@ def clean_id(v: Any) -> str | None:
     return None if s.lower() in _PLACEHOLDER_IDS else s
 
 
+def _num(v: Any) -> float:
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return 0.0
+
+
 def epoch_iso(v: Any) -> str | None:
     """NinjaOne timestamps are epoch seconds (float); tolerate milliseconds and ISO strings."""
     if v is None or v == "":
@@ -110,6 +117,10 @@ class NinjaOneConfig(BaseConfig):
     custom_fields: list[str] = []  # device custom field names to import -> attributes.custom.<name>
     activity_types: list[str] = ["ACTION", "SCRIPTING"]
     activity_lookback_hours: int = 24
+    # Device names are expected to be unique. When NinjaOne holds several devices with the same
+    # name (a re-registered or re-imaged machine leaves its old entry behind), collect only the one
+    # with the most recent contact; the others are recorded as skipped, with the reason.
+    latest_contact_wins_for_duplicate_names: bool = True
 
 
 def _chk(key: str, name: str, group: str, category: str, kind: str, evaluator: str, spec: dict,
@@ -327,12 +338,39 @@ class NinjaOneConnector(Connector):
         locs = await self._names("/v2/locations")
         raw = await self._list_after("/v2/devices-detailed")
         result = CategoryResult()
+        valid: list[dict] = []
         for d in raw:
             if not isinstance(d, dict) or d.get("id") is None:
                 result.rejected.append(RecordIssue(ref=str((d or {}).get("systemName") if isinstance(d, dict) else d),
                                                    reason="device without id"))
                 continue
+            valid.append(d)
+        superseded: dict[Any, tuple[Any, str]] = {}
+        if self.config.latest_contact_wins_for_duplicate_names:  # type: ignore[attr-defined]
+            by_name: dict[str, list[dict]] = {}
+            for d in valid:
+                key = str(d.get("systemName") or d.get("displayName") or d.get("dnsName") or "").strip().lower()
+                if key:
+                    by_name.setdefault(key, []).append(d)
+            for key, group in by_name.items():
+                if len(group) > 1:
+                    # most recent contact wins; with no contact time at all, the newest entry
+                    keep = max(group, key=lambda d: (_num(d.get("lastContact")), _num(d.get("created")), _num(d.get("id"))))
+                    for d in group:
+                        if d is not keep:
+                            superseded[d["id"]] = (keep["id"], key)
+        for d in valid:
+            if d["id"] in superseded:
+                keep_id, key = superseded[d["id"]]
+                result.skipped.append(RecordIssue(
+                    ref=f"device:{d['id']}",
+                    reason=f"duplicate device name '{key}': superseded by device {keep_id}, which has the most recent contact",
+                    detail={"kept_device_id": keep_id, "last_contact": epoch_iso(d.get("lastContact"))}))
+                continue
             result.records.append(self._device_record(d, orgs, locs))
+        if superseded:
+            result.warnings.append(f"{len(superseded)} NinjaOne device(s) share a name with a more recently seen device and "
+                                   "were not collected (listed as skipped records). Remove the stale entries in NinjaOne.")
         return result
 
     def _device_record(self, d: dict, orgs: dict, locs: dict) -> Record:

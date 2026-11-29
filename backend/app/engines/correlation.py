@@ -555,6 +555,7 @@ def sync_asset_presence(s: Session) -> dict[str, int]:
     counts and matching, but is kept with its history and returns to ``active`` automatically if
     any source reports it again. Manually retired and merged assets are left alone."""
     from sqlalchemy import text
+    succeeded = adopt_successors(s)
     gone = s.execute(text("""
         update assets a set status = 'absent', updated_at = now()
         where a.status = 'active'
@@ -564,7 +565,70 @@ def sync_asset_presence(s: Session) -> dict[str, int]:
         update assets a set status = 'active', updated_at = now()
         where a.status = 'absent'
           and exists (select 1 from source_records r where r.asset_id = a.id and r.missing_since is null)""")).rowcount
-    return {"absent": gone, "returned": back}
+    return {"absent": gone, "returned": back, "succeeded": succeeded}
+
+
+def adopt_successors(s: Session) -> int:
+    """A record that replaced a removed one on the same platform takes over its place.
+
+    When a platform re-registers a device, the old entry (to which the other platforms' records
+    are linked) disappears and a new entry with the same name appears as a separate asset. If
+    the removed record's asset still has live records from other platforms, has no live record
+    from this platform, and exactly one live same-named record exists alone in its own asset,
+    that record is moved across. Different hardware re-using a name is not adopted: if both
+    records carry a serial number and they differ, nothing happens."""
+    from sqlalchemy import text
+    from sqlalchemy.orm import aliased
+
+    old, new = aliased(SourceRecord), aliased(SourceRecord)
+    pairs = s.execute(
+        select(old, new).join(new, (new.instance_id == old.instance_id) & (new.kind == old.kind)
+                              & (func.lower(new.name) == func.lower(old.name)) & (new.id != old.id))
+        .where(old.missing_since.is_not(None), new.missing_since.is_(None), old.asset_type.is_not(None),
+               new.asset_type.is_not(None), old.asset_id.is_not(None), new.asset_id.is_not(None),
+               new.asset_id != old.asset_id, old.name != "", new.match_excluded.is_(False))).all()
+    if not pairs:
+        return 0
+    per_old: dict[int, list] = defaultdict(list)
+    per_new: dict[int, list] = defaultdict(list)
+    for o, n in pairs:
+        per_old[o.id].append(n)
+        per_new[n.id].append(o)
+    moved = 0
+    for o, n in pairs:
+        if len(per_old[o.id]) != 1:
+            continue  # several possible successors: leave it to the rules / an engineer
+        targets = {x.asset_id for x in per_new[n.id]}
+        if len(targets) != 1 or n.asset_id == o.asset_id:
+            continue
+        so, sn = (apply_transforms((r.identifiers or {}).get("serial_number"), ["normalise_serial"]) for r in (o, n))
+        if so and sn and so != sn:
+            continue  # same name, different hardware
+        target = s.get(Asset, o.asset_id)
+        if target is None or target.status in ("merged", "retired"):
+            continue
+        live = s.execute(text(
+            "select count(*) filter (where instance_id = :i and kind = :k), count(*) from source_records "
+            "where asset_id = :a and missing_since is null"), {"i": n.instance_id, "k": n.kind, "a": o.asset_id}).one()
+        if live[0] or not live[1]:
+            continue  # the slot is taken, or nothing else is linked there worth joining
+        alone = s.execute(text("select count(*) from source_records where asset_id = :a and missing_since is null"),
+                          {"a": n.asset_id}).scalar_one()
+        if alone != 1:
+            continue
+        if s.execute(select(AssetMatchingDecision.id).where(
+                AssetMatchingDecision.source_record_id == n.id, AssetMatchingDecision.asset_id == o.asset_id,
+                AssetMatchingDecision.decision == "rejected", AssetMatchingDecision.status == "active").limit(1)).first():
+            continue
+        for d in s.execute(select(AssetMatchingDecision).where(AssetMatchingDecision.source_record_id == n.id,
+                                                               AssetMatchingDecision.status == "pending")).scalars():
+            d.status = "superseded"
+        _move_record(s, n, o.asset_id, "auto_linked", "system", reason={
+            "rule": "Successor of a record removed from the same platform",
+            "matched": [{"anchor": "name", "value": (n.name or "").lower(), "required": True}],
+            "replaces_record_id": o.id, "note": f"record {o.source_id} disappeared from the source; {n.source_id} has the same name"})
+        moved += 1
+    return moved
 
 
 def bulk_decide(s: Session, decision_ids: list[int], action: str, actor: audit.Actor) -> dict[str, Any]:
