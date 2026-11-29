@@ -425,3 +425,35 @@ def test_server_addresses_are_normalised_to_https():
     vmware = get_connector_class("vmware_vcenter").config_model
     assert vmware(host="https://vc01.corp.example/ui", username="u").host == "vc01.corp.example"
     assert vmware(host="vc01.corp.example", username="u").host == "vc01.corp.example"
+
+
+def test_new_built_in_rules_reach_existing_installs_without_resurrecting_deleted_ones():
+    from app.models import SystemSetting
+    with session_scope() as s:  # fixture already seeded: simulate an install from before a rule existed
+        victim = s.execute(select(AssetMatchingRule).where(AssetMatchingRule.name.like("NinjaOne ↔ Entra%"))).scalar_one()
+        s.delete(victim)
+        row = s.get(SystemSetting, "correlation.seeded_rules")
+        row.value = [n for n in row.value if not n.startswith("NinjaOne ↔ Entra")]
+        edited = s.execute(select(AssetMatchingRule).where(AssetMatchingRule.name.like("Intune ↔ Entra%"))).scalar_one()
+        edited.confidence = 0.5
+    with session_scope() as s:
+        assert correlation.seed_default_rules(s) == 1  # the missing new rule arrives
+    with session_scope() as s:
+        new = s.execute(select(AssetMatchingRule).where(AssetMatchingRule.name.like("NinjaOne ↔ Entra%"))).scalar_one()
+        assert new.auto_link is False
+        assert s.execute(select(AssetMatchingRule).where(AssetMatchingRule.name.like("Intune ↔ Entra%"))).scalar_one().confidence == 0.5
+        s.delete(new)
+    with session_scope() as s:
+        assert correlation.seed_default_rules(s) == 0  # deliberately deleted: stays deleted
+
+
+def test_chassis_type_comes_from_the_source_that_knows():
+    from app.models import Asset
+    def rec(itype, atype):
+        return SourceRecord(integration_type=itype, asset_type=atype, name="ZT1", identifiers={}, attributes={},
+                            last_seen_at=utcnow(), instance_id=None)
+    a = Asset(asset_type="windows_laptop", display_name="")
+    correlation._resolve_asset(a, [rec("microsoft_entra", "windows_laptop"), rec("ninjaone", "windows_desktop")], {}, None, utcnow())
+    assert a.asset_type == "windows_desktop"
+    correlation._resolve_asset(a, [rec("ninjaone", "physical_server"), rec("vmware_vcenter", "virtual_machine")], {}, None, utcnow())
+    assert a.asset_type == "virtual_machine"

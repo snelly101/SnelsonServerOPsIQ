@@ -653,6 +653,10 @@ TYPE_RANK = ["virtual_machine", "vmware_host", "firewall", "physical_server", "w
              "iphone", "ipad", "cloud_workload", "storage_system", "network_device", "other"]
 
 
+FORM_FACTOR_TYPES = {"windows_laptop", "windows_desktop", "physical_server"}
+FORM_FACTOR_SOURCES = ["ninjaone", "trend_vision_one", "microsoft_intune", "microsoft_entra"]
+
+
 def _source_value(rec: SourceRecord, canonical: str) -> Any:
     if canonical in rec.identifiers:
         return rec.identifiers[canonical]
@@ -719,10 +723,18 @@ def _resolve_asset(asset: Asset, recs: list[SourceRecord], prec: dict, confidenc
                                   "at": r.last_seen_at.isoformat() if r.last_seen_at else None,
                                   "conflicts": conflicts[:5]}
     live = [r for r in recs if r.missing_since is None] or recs
-    types = [r.asset_type for r in live if r.asset_type]
-    if types:
-        # specific device classes win over generic ones (a VM seen by an RMM as "server" is still a VM)
-        asset.asset_type = min(types, key=lambda t: TYPE_RANK.index(t) if t in TYPE_RANK else 99)
+    typed = [r for r in live if r.asset_type]
+    if typed:
+        types = {r.asset_type for r in typed}
+        if types <= FORM_FACTOR_TYPES and len(types) > 1:
+            # laptop / desktop / server disagreement: trust the source that actually reads the chassis
+            # (Entra and Intune only default to "laptop"; an RMM agent knows)
+            best = min(typed, key=lambda r: FORM_FACTOR_SOURCES.index(r.integration_type)
+                       if r.integration_type in FORM_FACTOR_SOURCES else len(FORM_FACTOR_SOURCES))
+            asset.asset_type = best.asset_type
+        else:
+            # specific device classes win over generic ones (a VM seen by an RMM as "server" is still a VM)
+            asset.asset_type = min(types, key=lambda t: TYPE_RANK.index(t) if t in TYPE_RANK else 99)
     name = str(attrs.get("hostname") or live[0].name or asset.display_name)[:512]
     if (asset.attributes, asset.attribute_sources, asset.display_name, asset.match_confidence) != (attrs, sources, name, confidence):
         asset.attributes, asset.attribute_sources = attrs, sources
@@ -762,6 +774,12 @@ DEFAULT_RULES: list[dict] = [
     {"name": "Trend ↔ Intune by serial number", "source_type": "trend_vision_one", "target_type": "microsoft_intune",
      "priority": 30, "confidence": 0.93,
      "conditions": [{"anchor": "serial_number", "transforms": ["normalise_serial"], "required": True}]},
+    # Entra device objects carry no serial number. When a device is not in Intune (which bridges
+    # Entra and the RMM by Entra device ID + serial), the computer name is the only shared
+    # identifier, so this is a suggestion for an engineer to confirm - not an automatic merge.
+    {"name": "NinjaOne ↔ Entra by hostname (suggest only)", "source_type": "ninjaone", "target_type": "microsoft_entra",
+     "priority": 60, "confidence": 0.75, "auto_link": False,
+     "conditions": [{"anchor": "hostname", "transforms": ["lower", "strip_domain"], "required": True}]},
     {"name": "Hostname only (suggest, never auto-link)", "source_type": "trend_vision_one", "target_type": "ninjaone",
      "priority": 90, "confidence": 0.6, "auto_link": False,
      "conditions": [{"anchor": "hostname", "transforms": ["lower", "strip_domain"], "required": True}]},
@@ -772,8 +790,21 @@ DEFAULT_RULES: list[dict] = [
 
 
 def seed_default_rules(s: Session) -> int:
-    if s.execute(select(func.count()).select_from(AssetMatchingRule)).scalar_one():
-        return 0
+    """Add built-in rules that this installation has never been offered. A rule an administrator
+    edited keeps their version; one they deleted is not brought back."""
+    row = s.get(SystemSetting, "correlation.seeded_rules")
+    offered = set(row.value or []) if row else set()
+    existing = set(s.execute(select(AssetMatchingRule.name)).scalars())
+    added = 0
     for d in DEFAULT_RULES:
-        s.add(AssetMatchingRule(built_in=True, description="Illustrative default - adjust to your environment.", **d))
-    return len(DEFAULT_RULES)
+        if d["name"] in offered:
+            continue
+        if d["name"] not in existing:
+            s.add(AssetMatchingRule(built_in=True, description="Illustrative default - adjust to your environment.", **d))
+            added += 1
+        offered.add(d["name"])
+    if row is None:
+        s.add(SystemSetting(key="correlation.seeded_rules", value=sorted(offered)))
+    else:
+        row.value = sorted(offered)
+    return added
