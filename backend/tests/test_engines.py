@@ -505,3 +505,56 @@ def test_duplicate_serial_prefers_record_still_present_and_true_ties_stay_ambigu
         assert tie.asset_id not in (by[(str(instance), "3")].asset_id, by[(str(instance), "4")].asset_id)
         pend = s.execute(select(AssetMatchingDecision).where(AssetMatchingDecision.status == "pending")).scalar_one()
         assert pend.decision == "ambiguous" and pend.source_record_id == tie.id
+
+
+def test_matching_does_not_depend_on_collection_order_and_stale_suggestions_are_withdrawn(instance):
+    """A suggestion raised while two candidates existed must not linger once one of them is gone,
+    and assets that could not be linked when first collected are linked by the scheduled re-evaluation."""
+    b = _two_instances(instance)
+    with session_scope() as s:
+        _serial_rule(s)
+    FakeConnector.script["devices"] = CategoryResult(
+        records=[device(1, "pc-x", serial="SER-X"), device(2, "pc-x", serial="SER-X")], source_reported_count=2)
+    collect(instance)
+    FakeConnector.script["devices"] = CategoryResult(records=[device(9, "pc-x", serial="SER-X")], source_reported_count=1)
+    collect(b)
+    with session_scope() as s:
+        assert s.execute(select(AssetMatchingDecision.decision).where(AssetMatchingDecision.status == "pending")).scalar_one() == "ambiguous"
+    # the duplicate is cleaned up in the source system
+    FakeConnector.script["devices"] = CategoryResult(records=[device(2, "pc-x", serial="SER-X")], source_reported_count=1)
+    collect(instance)
+    with session_scope() as s:
+        out = correlation.apply_rules(s, audit.SYSTEM, audit_when_idle=False)
+        assert out["linked"] == 1 and out["withdrawn"] == 1
+    with session_scope() as s:
+        by = {(str(r.instance_id), r.source_id): r for r in s.execute(select(SourceRecord)).scalars()}
+        assert by[(str(b), "9")].asset_id == by[(str(instance), "2")].asset_id
+        assert s.execute(select(func.count()).select_from(AssetMatchingDecision).where(AssetMatchingDecision.status == "pending")).scalar_one() == 0
+        assert correlation.apply_rules(s, audit.SYSTEM, audit_when_idle=False) == {"linked": 0, "suggested": 0, "ambiguous": 0, "withdrawn": 0}
+        assert s.execute(select(func.count()).select_from(AuditLog).where(AuditLog.action == "correlation.apply_rules")).scalar_one() == 1
+
+
+def test_bulk_confirm_skips_ambiguous_and_is_audited(client, instance):
+    from tests.helpers import login
+    b = _two_instances(instance)
+    with session_scope() as s:
+        s.add(AssetMatchingRule(name="host", source_type="fake", target_type="fake", confidence=0.6, auto_link=False,
+                                conditions=[{"anchor": "hostname", "transforms": ["lower"], "required": True}]))
+    FakeConnector.script["devices"] = CategoryResult(
+        records=[device(1, "h1", serial="A1"), device(2, "h2", serial="A2"), device(3, "dup", serial="A3"), device(4, "dup", serial="A4")],
+        source_reported_count=4)
+    collect(instance)
+    FakeConnector.script["devices"] = CategoryResult(
+        records=[device(7, "h1", serial="B1"), device(8, "h2", serial="B2"), device(9, "dup", serial="B3")], source_reported_count=3)
+    collect(b)
+    login(client, "engineer")
+    items = client.get("/api/correlation/decisions?status=pending&page_size=50").json()["items"]
+    assert sorted(i["decision"] for i in items) == ["ambiguous", "suggested", "suggested"]
+    assert client.get("/api/correlation/decisions?status=pending&rule=host").json()["total"] == 3
+    r = client.post("/api/correlation/decisions/bulk", json={"ids": [i["id"] for i in items], "action": "confirm"}).json()
+    assert r["done"] == 2 and len(r["skipped"]) == 1 and "ambiguous" in r["skipped"][0]["reason"]
+    with session_scope() as s:
+        assert len({x.asset_id for x in s.execute(select(SourceRecord)).scalars()}) == 5  # 7 records, two pairs merged
+        assert s.execute(select(func.count()).select_from(AuditLog).where(AuditLog.action == "asset.confirm_match")).scalar_one() == 2
+    login(client, "viewer")
+    assert client.post("/api/correlation/decisions/bulk", json={"ids": [1], "action": "reject"}).status_code == 403

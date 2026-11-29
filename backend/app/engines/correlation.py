@@ -429,45 +429,111 @@ def dry_run(s: Session, rules: list[AssetMatchingRule], limit_examples: int = 50
     return out
 
 
-def apply_rules(s: Session, actor: audit.Actor) -> dict[str, int]:
-    """Re-evaluate single-record assets against the current rules (safe direction only:
-    creates links/suggestions; never splits existing links automatically)."""
+def apply_rules(s: Session, actor: audit.Actor, audit_when_idle: bool = True) -> dict[str, int]:
+    """Re-evaluate single-record assets against the current rules and refresh pending suggestions.
+
+    Safe direction only: it creates links and suggestions and never splits an existing link.
+    It also runs on the scheduler, so the result does not depend on the order in which
+    integrations were first collected, and a suggestion that has been overtaken by events
+    (its record was linked elsewhere, or a candidate asset no longer exists) is withdrawn or
+    replaced instead of lingering in the review queue."""
     matcher = Matcher(s)
-    stats = {"linked": 0, "suggested": 0, "ambiguous": 0}
+    matcher._load()
+    stats = {"linked": 0, "suggested": 0, "ambiguous": 0, "withdrawn": 0}
+    pending_by_rec: dict[int, list[AssetMatchingDecision]] = defaultdict(list)
+    for d in s.execute(select(AssetMatchingDecision).where(AssetMatchingDecision.status == "pending")).scalars():
+        pending_by_rec[d.source_record_id].append(d)
+
+    def withdraw(decisions: list[AssetMatchingDecision], why: str) -> None:
+        for d in decisions:
+            d.status = "superseded"
+            d.reason = {**(d.reason or {}), "superseded": why}
+            stats["withdrawn"] += 1
+
     singles = s.execute(
         select(SourceRecord).where(SourceRecord.asset_type.is_not(None), SourceRecord.match_excluded.is_(False),
                                    SourceRecord.asset_id.in_(
                                        select(SourceRecord.asset_id).where(SourceRecord.asset_id.is_not(None))
                                        .group_by(SourceRecord.asset_id).having(func.count() == 1)))).scalars().all()
+    evaluated: set[int] = set()
     for rec in singles:
         own = rec.asset_id
-        matcher._load()
         if len(matcher._asset_members[own]) > 1:
             continue  # gained a member earlier in this batch - no longer a single-source asset
+        evaluated.add(rec.id)
+        pending = pending_by_rec.get(rec.id, [])
         matcher._asset_members[own].discard((rec.instance_id, rec.kind))
         p = matcher.propose(rec, ignore_asset=own)
         matcher._asset_members[own].add((rec.instance_id, rec.kind))
         if p.outcome == "new" or p.asset_id == own:
+            withdraw(pending, "no rule proposes a match any more")
             continue
-        pending = s.execute(select(AssetMatchingDecision).where(
-            AssetMatchingDecision.source_record_id == rec.id, AssetMatchingDecision.status == "pending")).scalars().all()
         if p.outcome == "link":
-            for d in pending:
-                d.status = "reverted"
+            withdraw(pending, "linked automatically")
             _move_record(s, rec, p.asset_id, "auto_linked", "system", p)
             matcher._asset_types.pop(own, None)  # emptied and retired
             matcher._asset_members.pop(own, None)
+            matcher._live_assets.discard(own)
             matcher.register(rec, p.asset_id, matcher._asset_types[p.asset_id])
             stats["linked"] += 1
-        elif not pending:
-            s.add(AssetMatchingDecision(
-                source_record_id=rec.id, asset_id=p.asset_id, previous_asset_id=own,
-                decision="suggested" if p.outcome == "suggest" else "ambiguous", status="pending",
-                rule_id=p.rule.id if p.rule else None, rule_version=p.rule.version if p.rule else None,
-                confidence=p.confidence, reason={**p.reason, "candidates": p.candidates}))
-            stats["suggested" if p.outcome == "suggest" else "ambiguous"] += 1
-    audit.record(s, actor, "correlation.apply_rules", "asset_matching_rules", "", None, stats)
+            continue
+        kind = "suggested" if p.outcome == "suggest" else "ambiguous"
+        same = [d for d in pending if d.decision == kind and d.asset_id == p.asset_id
+                and sorted((d.reason or {}).get("candidates", [])) == p.candidates]
+        if same:
+            withdraw([d for d in pending if d is not same[0]], "replaced by a newer evaluation")
+            continue
+        withdraw(pending, "replaced by a newer evaluation")
+        s.add(AssetMatchingDecision(
+            source_record_id=rec.id, asset_id=p.asset_id, previous_asset_id=own, decision=kind, status="pending",
+            rule_id=p.rule.id if p.rule else None, rule_version=p.rule.version if p.rule else None,
+            confidence=p.confidence, reason={**p.reason, "candidates": p.candidates}))
+        stats[kind] += 1
+    # suggestions for records that are no longer alone in their asset: the question has been answered
+    stale_ids = [rid for rid in pending_by_rec if rid not in evaluated and rid is not None]
+    for i in range(0, len(stale_ids), 5000):
+        for rec in s.execute(select(SourceRecord).where(SourceRecord.id.in_(stale_ids[i:i + 5000]))).scalars():
+            for d in pending_by_rec[rec.id]:
+                targets = {str(d.asset_id)} if d.asset_id else set((d.reason or {}).get("candidates", []))
+                active = {t for t in targets if uuid.UUID(t) in matcher._asset_types}
+                partner_types = set(s.execute(select(SourceRecord.integration_type).where(
+                    SourceRecord.asset_id == rec.asset_id, SourceRecord.id != rec.id).distinct()).scalars())
+                if str(rec.asset_id) in targets:
+                    withdraw([d], "the record is now linked to the suggested asset")
+                elif (d.reason or {}).get("target_type") in partner_types:
+                    withdraw([d], "the record has since been linked to a record from that platform")
+                elif not active:
+                    withdraw([d], "the suggested asset no longer exists")
+                elif rec.match_excluded:
+                    withdraw([d], "the record was excluded from matching")
+    if audit_when_idle or any(stats.values()):
+        audit.record(s, actor, "correlation.apply_rules", "asset_matching_rules", "", None, stats)
     return stats
+
+
+def bulk_decide(s: Session, decision_ids: list[int], action: str, actor: audit.Actor) -> dict[str, Any]:
+    """Confirm or reject many pending suggestions. Ambiguous suggestions are never bulk-confirmed:
+    choosing between candidate assets needs a person looking at that case."""
+    done, skipped = 0, []
+    rows = {d.id: d for d in s.execute(select(AssetMatchingDecision).where(AssetMatchingDecision.id.in_(decision_ids))).scalars()}
+    for did in decision_ids:
+        d = rows.get(did)
+        if d is None or d.status != "pending":
+            skipped.append({"id": did, "reason": "not pending any more"})
+            continue
+        if action == "confirm" and d.asset_id is None:
+            skipped.append({"id": did, "reason": "ambiguous - choose the asset individually"})
+            continue
+        try:
+            with s.begin_nested():
+                if action == "confirm":
+                    confirm_suggestion(s, d, actor)
+                else:
+                    reject_suggestion(s, d, actor)
+            done += 1
+        except ValueError as e:
+            skipped.append({"id": did, "reason": str(e)})
+    return {"done": done, "skipped": skipped}
 
 
 # ----------------------------------------------------------------------------- manual operations

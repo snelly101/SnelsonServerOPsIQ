@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import PlainTextResponse
@@ -256,7 +256,7 @@ def match_exclusion(rid: int, body: ExcludeIn, user: User = Depends(correlate), 
 
 
 @router.get("/correlation/decisions", tags=["correlation"])
-def decisions(page: Page = Depends(), status: str = "", decision: str = "", user: User = Depends(read), db: Session = Depends(get_db)):
+def decisions(page: Page = Depends(), status: str = "", decision: str = "", rule: str = "", user: User = Depends(read), db: Session = Depends(get_db)):
     q = select(AssetMatchingDecision, SourceRecord.name, SourceRecord.integration_type, SourceRecord.identifiers, Asset.display_name) \
         .outerjoin(SourceRecord, SourceRecord.id == AssetMatchingDecision.source_record_id) \
         .outerjoin(Asset, Asset.id == AssetMatchingDecision.asset_id)
@@ -264,6 +264,8 @@ def decisions(page: Page = Depends(), status: str = "", decision: str = "", user
         q = q.where(AssetMatchingDecision.status == status)
     if decision:
         q = q.where(AssetMatchingDecision.decision.in_(decision.split(",")))
+    if rule:
+        q = q.where(func.jsonb_extract_path_text(AssetMatchingDecision.reason, "rule") == rule)
     q = apply_sort(q, page.sort, {"created_at": AssetMatchingDecision.created_at, "confidence": AssetMatchingDecision.confidence},
                    [AssetMatchingDecision.created_at.desc(), AssetMatchingDecision.id.desc()])
     return paginate(db, q, page, lambda d, rn, rt, ids, an: row(d, record_name=rn, record_type=rt, record_identifiers=ids, asset_name=an))
@@ -271,6 +273,17 @@ def decisions(page: Page = Depends(), status: str = "", decision: str = "", user
 
 class ConfirmIn(BaseModel):
     asset_id: uuid.UUID | None = None  # required for ambiguous suggestions
+
+
+class BulkDecisionIn(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=1000)
+    action: Literal["confirm", "reject"]
+
+
+@router.post("/correlation/decisions/bulk", tags=["correlation"])
+def bulk_decisions(body: BulkDecisionIn, user: User = Depends(correlate), db: Session = Depends(get_db)):
+    """Confirm or reject many suggestions at once; each one is audited individually and reversible."""
+    return correlation.bulk_decide(db, body.ids, body.action, actor(user))
 
 
 @router.post("/correlation/decisions/{did}/confirm", tags=["correlation"])

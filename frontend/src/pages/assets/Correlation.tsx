@@ -77,6 +77,19 @@ export function Correlation() {
     onError: (e) => toast.error((e as Error).message),
   });
 
+  const rules = useQuery<{ name: string }[]>({ queryKey: ["/correlation/rules"], queryFn: () => api.get("/correlation/rules") });
+  const bulk = useMutation({
+    mutationFn: ({ ids, action }: { ids: number[]; action: "confirm" | "reject" }) =>
+      api.post<{ done: number; skipped: { id: number; reason: string }[] }>("/correlation/decisions/bulk", { ids, action }),
+    onSuccess: (r, v) => {
+      ["/correlation/decisions", "/assets"].forEach((k) => qc.invalidateQueries({ queryKey: [k] }));
+      const verb = v.action === "confirm" ? "confirmed" : "rejected";
+      const skipped = r.skipped.length ? ` ${r.skipped.length} skipped (${r.skipped[0].reason}).` : "";
+      toast.success(`${r.done} suggestion${r.done === 1 ? "" : "s"} ${verb}; each is audited and can be reverted from the decision history.${skipped}`);
+    },
+    onError: (e) => toast.error((e as Error).message),
+  });
+
   const recordCol: Column<Decision> = { id: "record", header: "Source record", pinned: true, minWidth: 230, cell: (d) => (
     <div className="min-w-0">{d.source_record_id ? <Link className="font-medium hover:underline" to={`/records/${d.source_record_id}`}>{d.record_name ?? `Record ${d.source_record_id}`}</Link> : <span className="text-fg-subtle">—</span>}
       <div className="text-2xs text-fg-subtle">{d.record_type ? names[d.record_type] ?? d.record_type : ""}</div></div>) };
@@ -117,6 +130,21 @@ export function Correlation() {
       <div className="pt-3">
         {view === "pending" ? (
           <DataTable<Decision> key="pending" tableId="correlation-pending" endpoint="/correlation/decisions" columns={pendingCols} rowKey={(d) => d.id} baseParams={{ status: "pending" }}
+            filters={[{ key: "decision", label: "Type", type: "select", options: [{ value: "suggested", label: "Suggested match" }, { value: "ambiguous", label: "Ambiguous" }] },
+              { key: "rule", label: "Rule", type: "select", options: (rules.data ?? []).map((r) => ({ value: r.name, label: r.name })) }]}
+            selectable={canAct}
+            bulkActions={(rows, clear) => {
+              const ids = rows.map((d) => d.id);
+              const ambiguous = rows.filter((d) => !d.asset_id).length;
+              const run = (action: "confirm" | "reject") => bulk.mutate({ ids, action }, { onSuccess: clear });
+              return (
+                <>
+                  <Button size="sm" variant="primary" loading={bulk.isPending} disabled={ambiguous === rows.length} onClick={() => run("confirm")}><Check /> Confirm {rows.length - ambiguous} selected</Button>
+                  <Button size="sm" loading={bulk.isPending} onClick={() => run("reject")}><X /> Reject selected</Button>
+                  {ambiguous > 0 && <span className="text-xs text-fg-muted">{ambiguous} ambiguous {ambiguous === 1 ? "item needs" : "items need"} an individual choice and will be skipped.</span>}
+                </>
+              );
+            }}
             defaultSort="-confidence" exportName={false} emptyTitle="No suggested matches awaiting review"
             emptyBody="Either every record matched confidently, or no rule produced a candidate. Matching rules are managed under Administration → Asset Matching Rules." />
         ) : (

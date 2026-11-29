@@ -63,10 +63,12 @@ def _in_session(fn: Callable) -> Callable[[], None]:
 
 
 def tick(now: datetime | None = None, enqueue: Callable[[str, str, bool], None] | None = None) -> dict:
+    from app.core import audit
     from app.engines import (
         assurance,
         checks,
         collection,
+        correlation,
         coverage,
         issues,
         notifications,
@@ -89,6 +91,9 @@ def tick(now: datetime | None = None, enqueue: Callable[[str, str, bool], None] 
     _gated("reaper", 2 * m, now, _in_session(lambda s: collection.reap_abandoned(s, now)))
     _gated("freshness", 5 * m, now, _in_session(lambda s: assurance.freshness_sweep(s, now)))
     _gated("check_sweep", 15 * m, now, _in_session(lambda s: checks.sweep(s, now)))
+    # keep matching independent of the order integrations were collected in, and the review queue current
+    _gated("recorrelate", 5 * m, now, _in_session(
+        lambda s: correlation.apply_rules(s, audit.SYSTEM, audit_when_idle=False)))
     _gated("coverage", 5 * m, now, _in_session(lambda s: coverage.evaluate_coverage(s, now)))
     _gated("partitions", timedelta(hours=12), now, _in_session(lambda s: retention.ensure_partitions(s, now)))
     _gated("rollups", timedelta(hours=1), now, _in_session(lambda s: retention.rollup_metrics(s, now)))
