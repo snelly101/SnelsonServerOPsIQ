@@ -93,7 +93,7 @@ def tick(now: datetime | None = None, enqueue: Callable[[str, str, bool], None] 
     _gated("check_sweep", 15 * m, now, _in_session(lambda s: checks.sweep(s, now)))
     # keep matching independent of the order integrations were collected in, and the review queue current
     _gated("recorrelate", 5 * m, now, _in_session(
-        lambda s: correlation.apply_rules(s, audit.SYSTEM, audit_when_idle=False)))
+        lambda s: (correlation.sync_asset_presence(s), correlation.apply_rules(s, audit.SYSTEM, audit_when_idle=False))))
     _gated("coverage", 5 * m, now, _in_session(lambda s: coverage.evaluate_coverage(s, now)))
     _gated("partitions", timedelta(hours=12), now, _in_session(lambda s: retention.ensure_partitions(s, now)))
     _gated("rollups", timedelta(hours=1), now, _in_session(lambda s: retention.rollup_metrics(s, now)))

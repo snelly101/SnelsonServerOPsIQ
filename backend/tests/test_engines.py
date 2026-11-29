@@ -696,3 +696,24 @@ def test_re_registered_device_matches_the_twin_that_is_still_reporting(instance)
         d = s.execute(select(AssetMatchingDecision).where(AssetMatchingDecision.decision == "auto_linked")).scalar_one()
         assert "no contact for 90+ days" in d.reason["tie_break"]
         assert s.execute(select(func.count()).select_from(AssetMatchingDecision).where(AssetMatchingDecision.status == "pending")).scalar_one() == 0
+
+
+def test_asset_leaves_active_inventory_when_no_source_reports_it_and_returns_if_one_does(instance, client):
+    from app.models import Asset
+    from tests.helpers import login
+    two = CategoryResult(records=[device(443, "zt4876"), device(2163, "zt4876")], source_reported_count=2)
+    FakeConnector.script["devices"] = two
+    collect(instance)
+    FakeConnector.script["devices"] = CategoryResult(records=[device(2163, "zt4876")], source_reported_count=1)  # 443 merged away at source
+    collect(instance)
+    with session_scope() as s:
+        by = {r.source_id: r for r in s.execute(select(SourceRecord)).scalars()}
+        assert s.get(Asset, by["443"].asset_id).status == "absent" and s.get(Asset, by["2163"].asset_id).status == "active"
+        assert s.execute(select(func.count()).select_from(Asset)).scalar_one() == 2  # kept, not deleted
+    login(client, "engineer")
+    assert client.get("/api/assets?q=zt4876").json()["total"] == 1  # default view: active only
+    assert client.get("/api/assets?q=zt4876&status=absent").json()["total"] == 1
+    assert client.get("/api/dashboard/summary").json()["assets"]["total"] == 1
+    FakeConnector.script["devices"] = two  # it reappears
+    collect(instance)
+    assert client.get("/api/assets?q=zt4876").json()["total"] == 2

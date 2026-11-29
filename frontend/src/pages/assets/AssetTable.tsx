@@ -50,7 +50,7 @@ export function AssetTable({ tableId, baseParams, quickFilters, typeOptions, emp
   const columns: Column<AssetRow>[] = useMemo(() => [
     { id: "name", header: "Asset", sortKey: "display_name", pinned: true, minWidth: 220, cell: (r) => (
       <span className="flex items-center gap-1.5 min-w-0"><Link to={`/assets/${r.id}`} className="font-medium hover:underline truncate" onClick={(e) => e.stopPropagation()}>{r.display_name || r.ref}</Link>
-        {r.status !== "active" && <Badge tone="outline">{r.status}</Badge>}</span>) },
+        {r.status !== "active" && <Badge tone="outline">{r.status === "absent" ? "no longer in any source" : r.status}</Badge>}</span>) },
     { id: "ref", header: "OpsIQ ID", sortKey: "ref", width: 100, defaultHidden: true, cell: (r) => <span className="tabular text-xs text-fg-muted">{r.ref}</span> },
     { id: "type", header: "Type", sortKey: "asset_type", width: 140, cell: (r) => assetTypeLabel(r.asset_type) },
     { id: "sources", header: "Sources", width: 240, cell: (r) => <SourceBadges sources={r.sources} names={names} /> },
@@ -72,7 +72,7 @@ export function AssetTable({ tableId, baseParams, quickFilters, typeOptions, emp
     { key: "asset_type", label: "Asset type", type: "select", options: (typeOptions ?? Object.keys(ASSET_TYPE_LABELS)).map((v) => ({ value: v, label: ASSET_TYPE_LABELS[v] ?? v })) },
     { key: "has", label: "Present in", type: "select", options: intOptions },
     { key: "missing", label: "Missing from", type: "select", options: intOptions },
-    { key: "status", label: "Status", type: "select", options: [{ value: "active", label: "Active" }, { value: "retired", label: "Retired" }, { value: "merged", label: "Merged" }] },
+    { key: "status", label: "Status", type: "select", options: [{ value: "active", label: "Active" }, { value: "absent", label: "No longer in any source" }, { value: "retired", label: "Retired" }, { value: "merged", label: "Merged" }] },
     { key: "group", label: "Group", type: "text", placeholder: "Group label" },
   ];
   return (

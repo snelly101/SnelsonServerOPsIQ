@@ -542,6 +542,7 @@ def run_postprocess(run_id: uuid.UUID) -> None:
         ok = run.status in ("success", "partial")
     if ok:
         stage("correlation", lambda s: correlation.correlate_run(s, run_id))
+        stage("presence", lambda s: correlation.sync_asset_presence(s))
     evaluated = stage("checks", lambda s: checks.evaluate_for_run(s, run_id))
     stage("assurance", lambda s: assurance.evaluate_run(s, run_id, evaluated))
     stage("notifications", lambda s: notifications.on_run_finished(s, run_id))

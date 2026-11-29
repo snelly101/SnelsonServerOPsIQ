@@ -170,6 +170,7 @@ export function AssetDetail() {
           {can("policies.write") && <Button size="sm" onClick={() => setExclOpen(true)}><ShieldOff /> Create exclusion</Button>}
           {canCorrelate && a.status === "active" && <Button size="sm" onClick={() => setAction({ kind: "merge" })}><Merge /> Merge into…</Button>}
         </>} />
+      {a.status === "absent" && <div className="mb-3 rounded border border-border bg-muted/40 px-3 py-2 text-sm">No connected platform reports this device any more (it was deleted or merged at the source). It is kept here with its history, left out of the active inventory and checks, and becomes active again automatically if a platform reports it.</div>}
       {a.status === "merged" && a.merged_into_id && <div className="mb-3 rounded border border-border bg-muted/40 px-3 py-2 text-sm">This asset was merged into <Link className="text-accent hover:underline" to={`/assets/${a.merged_into_id}`}>another asset</Link>. The merge can be reverted from that asset's Matching tab.</div>}
 
       <div className="flex gap-4 border-b border-border overflow-x-auto" role="tablist">

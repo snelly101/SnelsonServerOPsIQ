@@ -199,6 +199,8 @@ def patch_asset(aid: uuid.UUID, body: AssetPatch, user: User = Depends(correlate
     if body.group_labels is not None:
         a.group_labels = sorted({g.strip()[:64] for g in body.group_labels if g.strip()})
     if body.status is not None:
+        if body.status == "active" and a.status == "absent":
+            raise HTTPException(422, "this asset is absent because no source reports it; it becomes active again automatically if one does")
         if body.status not in ("active", "retired"):
             raise HTTPException(422, "status must be active or retired")
         a.status = body.status

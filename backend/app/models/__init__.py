@@ -287,7 +287,8 @@ class Asset(Base):
     ref: Mapped[int] = mapped_column(BigInteger, unique=True, server_default=text("nextval('asset_ref_seq')"))
     asset_type: Mapped[str] = mapped_column(String(32), index=True)
     display_name: Mapped[str] = mapped_column(String(512), default="")
-    status: Mapped[str] = mapped_column(String(16), default="active")  # active | retired | merged
+    # active | absent (no source reports it any more; automatic, reversible) | retired (manual) | merged
+    status: Mapped[str] = mapped_column(String(16), default="active")
     merged_into_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     group_labels: Mapped[list[str]] = mapped_column(ARRAY(String(64)), server_default=text("'{}'"))
     attributes: Mapped[dict] = _json()  # resolved by precedence: {attr: value}

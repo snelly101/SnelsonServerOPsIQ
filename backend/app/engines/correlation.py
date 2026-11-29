@@ -545,6 +545,24 @@ def apply_rules(s: Session, actor: audit.Actor, audit_when_idle: bool = True) ->
     return stats
 
 
+def sync_asset_presence(s: Session) -> dict[str, int]:
+    """Assets follow their sources. An asset whose every source record has disappeared from its
+    source (device deleted or merged there) becomes ``absent``: it leaves the active inventory,
+    counts and matching, but is kept with its history and returns to ``active`` automatically if
+    any source reports it again. Manually retired and merged assets are left alone."""
+    from sqlalchemy import text
+    gone = s.execute(text("""
+        update assets a set status = 'absent', updated_at = now()
+        where a.status = 'active'
+          and exists (select 1 from source_records r where r.asset_id = a.id)
+          and not exists (select 1 from source_records r where r.asset_id = a.id and r.missing_since is null)""")).rowcount
+    back = s.execute(text("""
+        update assets a set status = 'active', updated_at = now()
+        where a.status = 'absent'
+          and exists (select 1 from source_records r where r.asset_id = a.id and r.missing_since is null)""")).rowcount
+    return {"absent": gone, "returned": back}
+
+
 def bulk_decide(s: Session, decision_ids: list[int], action: str, actor: audit.Actor) -> dict[str, Any]:
     """Confirm or reject many pending suggestions. Ambiguous suggestions are never bulk-confirmed:
     choosing between candidate assets needs a person looking at that case."""
