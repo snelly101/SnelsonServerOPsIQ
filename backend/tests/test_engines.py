@@ -1074,7 +1074,8 @@ def test_vdi_setting_validation(client):
     assert client.put("/api/settings/vdi", json={"value": {"name_prefixes": "vdi"}}).status_code == 400
     r = client.put("/api/settings/vdi", json={"value": {"name_prefixes": [" VDI- ", "W11VD"], "purge_superseded_after_days": 14}})
     assert r.status_code == 200 and r.json()["value"]["name_prefixes"] == ["VDI-", "W11VD"]
-    assert r.json()["value"]["exempt_checks"] == ["coverage.security_agent_rmm", "coverage.intune_windows_rmm"]
+    assert "coverage.vm_endpoint_protection" in r.json()["value"]["exempt_checks"]
+    assert r.json()["value"]["exempt_platforms"] == ["trend_vision_one"]
     login(client, "it_manager")
     assert client.put("/api/settings/vdi", json={"value": {"name_prefixes": []}}).status_code == 403
 
@@ -1103,3 +1104,27 @@ def test_vm_seen_by_an_agent_platform_is_matched_to_its_vcenter_vm_by_bios_uuid(
         recs = s.execute(select(SourceRecord)).scalars().all()
         assert len({r.asset_id for r in recs}) == 1
         assert s.get(Asset, recs[0].asset_id).asset_type == "virtual_machine"
+
+
+def test_vdi_desktops_are_left_out_of_trend_checks_even_on_installs_that_saved_the_setting_earlier(instance):
+    from app.engines import naming
+    from app.models import CheckDefinition, CheckState, Issue
+    # a setting saved by the release before Trend exemptions existed
+    _vdi(("vdi-",), exempt_checks=["coverage.security_agent_rmm", "coverage.intune_windows_rmm"])
+    with session_scope() as s:
+        cfg = naming.settings(s)
+        assert {"coverage.vm_endpoint_protection", "coverage.ninjaone_endpoint_protection",
+                "coverage.ninjaone_server_protection"} <= set(cfg["exempt_checks"])
+        assert cfg["exempt_platforms"] == ["trend_vision_one"]
+    # the platform's own device checks: here the test platform stands in for Trend
+    _vdi(("vdi-",), exempt_platforms=["fake"])
+    old = (utcnow() - timedelta(hours=5)).isoformat()
+    FakeConnector.script["devices"] = CategoryResult(records=[
+        device(1, "VDI-001", asset_type="virtual_machine", last_contact_at=old),
+        device(2, "REAL-SRV", last_contact_at=old)], source_reported_count=2)
+    collect(instance)
+    with session_scope() as s:
+        st = s.execute(select(CheckState).join(CheckDefinition, CheckDefinition.id == CheckState.check_id)
+                       .where(CheckDefinition.key == "fake.device.offline")).scalar_one()
+        assert (st.assessed_count, st.affected_count) == (1, 1)
+        assert [i.title for i in s.execute(select(Issue)).scalars()] == ["Device offline: REAL-SRV"]

@@ -394,11 +394,18 @@ def evaluate_check(s: Session, check: CheckDefinition, instance: IntegrationInst
 
     resolver = PolicyResolver(s, check)
     spec = check.spec or {}
+    from app.engines import naming
+    vdi = naming.settings(s)
+    vdi_prefixes = vdi["name_prefixes"] if instance.type_key in vdi["exempt_platforms"] else []
     recs = s.execute(select(SourceRecord).where(
         SourceRecord.instance_id == instance.id, SourceRecord.category == check.category,
         SourceRecord.kind == check.record_kind, SourceRecord.missing_since.is_(None))).scalars()
     samples: list[dict] = []
     for rec in recs:
+        if vdi_prefixes and rec.asset_type is not None and naming.matches(rec.name, vdi_prefixes):
+            ev.not_applicable += 1
+            ev.cleared_ids[rec.id] = "name-identified (VDI) desktops are left out of this platform's checks (System Settings)"
+            continue
         ex = excl.match(rec, check.key)
         if ex is not None:
             ev.excluded += 1

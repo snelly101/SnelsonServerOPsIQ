@@ -13,14 +13,25 @@ from sqlalchemy.orm import Session
 
 from app.models import SystemSetting
 
-DEFAULT_EXEMPT_CHECKS = ["coverage.security_agent_rmm", "coverage.intune_windows_rmm"]
-DEFAULTS: dict[str, Any] = {"name_prefixes": [], "exempt_checks": DEFAULT_EXEMPT_CHECKS, "purge_superseded_after_days": 7,
-                            "group_label": "VDI"}
+# Coverage checks that never apply to name-identified (VDI) desktops: they are not managed in the
+# RMM and are not expected to carry the endpoint-security agent.
+DEFAULT_EXEMPT_CHECKS = [
+    "coverage.security_agent_rmm", "coverage.intune_windows_rmm",
+    "coverage.vm_endpoint_protection", "coverage.ninjaone_endpoint_protection", "coverage.ninjaone_server_protection",
+]
+# Platforms whose own device checks (agent contact, agent version, protection state …) are not
+# applied to these desktops either.
+DEFAULT_EXEMPT_PLATFORMS = ["trend_vision_one"]
+DEFAULTS: dict[str, Any] = {"name_prefixes": [], "exempt_checks": DEFAULT_EXEMPT_CHECKS,
+                            "exempt_platforms": DEFAULT_EXEMPT_PLATFORMS, "purge_superseded_after_days": 7, "group_label": "VDI"}
 
 
 def settings(s: Session) -> dict[str, Any]:
     row = s.get(SystemSetting, "vdi")
     val = {**DEFAULTS, **((row.value or {}) if row else {})}
+    # built-in exemptions always apply, including on installations that saved this setting before they existed
+    val["exempt_checks"] = sorted({*(val.get("exempt_checks") or []), *DEFAULT_EXEMPT_CHECKS})
+    val["exempt_platforms"] = sorted({*(val.get("exempt_platforms") or []), *DEFAULT_EXEMPT_PLATFORMS})
     val["name_prefixes"] = [p.strip().lower() for p in val.get("name_prefixes") or [] if isinstance(p, str) and len(p.strip()) >= 2]
     return val
 

@@ -287,7 +287,8 @@ def put_setting(key: str, body: SettingIn, user: User = Depends(require("setting
         if not isinstance(days, int) or not 0 <= days <= 3650:
             raise HTTPException(400, "purge_superseded_after_days must be a whole number of days (0 = never)")
         body.value = {"name_prefixes": sorted({p.strip() for p in prefixes}), "purge_superseded_after_days": days,
-                      "exempt_checks": body.value.get("exempt_checks", naming.DEFAULT_EXEMPT_CHECKS)}
+                      "exempt_checks": body.value.get("exempt_checks", naming.DEFAULT_EXEMPT_CHECKS),
+                      "exempt_platforms": body.value.get("exempt_platforms", naming.DEFAULT_EXEMPT_PLATFORMS)}
     cur = db.get(SystemSetting, key)
     before = cur.value if cur else None
     if cur is None:

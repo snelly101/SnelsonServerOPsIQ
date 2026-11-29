@@ -92,6 +92,7 @@ export function Settings() {
                 <ul className="list-disc pl-5 text-xs text-fg-muted space-y-1">
                   <li>If a platform still lists a desktop’s previous build alongside the current one, only the one most recently in contact is collected.</li>
                   <li>These desktops are left out of the “missing from NinjaOne” checks, because they are not managed there.</li>
+                  <li>They are also left out of every Trend Vision One check: the “without Trend Vision One” coverage checks, and Trend’s own agent checks if an agent does report in.</li>
                   <li>Their assets are given the group label <span className="font-medium text-fg">VDI</span>, which can be used to filter the inventory and to scope check policies.</li>
                 </ul>
                 {edit && <div className="flex justify-end"><Button variant="primary" loading={act.busy} disabled={!vdiValid}
