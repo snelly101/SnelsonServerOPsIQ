@@ -94,6 +94,8 @@ def repl(state: str = "UP_TO_DATE", *, replicated: datetime | None = None, thres
     return {"isSource": True, "isDisabled": kw.get("disabled", False), "isPaused": paused, "alertThresholdMinutes": threshold,
             "path": {"displayName": dest, "destinationIp": ip, "destinationPassphrase": "SECRET-PASSPHRASE-3"},
             "latestReplicatedSnapshotTime": (replicated or NOW - timedelta(hours=3)).strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+            "latestReplicatedSnapshot": {"description": kw.get("schedule", "hourly scheduled"), "type": "SCHEDULED_SNAPSHOT",
+                                         "replicaRetentionMinutes": kw.get("retention", 720)},
             "replicationState": state}
 
 
@@ -116,7 +118,7 @@ def vm(n: int, name: str, **kw: Any) -> dict[str, Any]:
 
 OLD = NOW - timedelta(days=2)
 VMS = [vm(1, "TEST-APP-01", state="UP_TO_DATE", outgoing=[repl()]), vm(2, "_OLD_TEST-02", live=False), vm(3, "TEST-TPL", template=True),
-       vm(4, "TEST-DELETED", deleted=True), vm(5, "TEST-ERR-05", errors=[{"x": 1}, {"x": 2}], state="RUNNING", outgoing=[repl("RUNNING", replicated=OLD)]),
+       vm(4, "TEST-DELETED", deleted=True), vm(5, "TEST-ERR-05", errors=[{"x": 1}, {"x": 2}], state="RUNNING", outgoing=[repl("RUNNING", replicated=OLD, schedule="daily scheduled", retention=4320)]),
        vm(6, "TEST-HV-06", hv="HYPERV", outgoing=[repl("SOME_FAULT_STATE", paused=True), repl(disabled=True)]),
        vm(7, "TEST-BACK-07", on=B, outgoing=[repl(dest="other-name", ip="192.0.2.1")]),
        {"vmware": {"name": "no uuid"}}]
@@ -237,6 +239,7 @@ async def test_replication_counts_come_from_the_vms_and_never_store_the_passphra
     assert (link["vms_with_replication_error"], link["vms_lagging_over_threshold"], link["vms_paused"]) == (1, 1, 1)
     assert link["affected_vms"] == "TEST-ERR-05, TEST-HV-06" and link["link_status"] == "UNKNOWN"
     assert link["oldest_replicated_snapshot_at"] == OLD.strftime("%Y-%m-%dT%H:%M:%SZ") and link["throttle_enabled"] is True
+    assert link["replica_schedule"] == "hourly scheduled (2), daily scheduled (1)" and link["replica_retention"] == "12 h, 3 d"
     back = next(r for r in res.records if r.source_id == "RPL-2")  # matched by destination address, not by name
     assert back.name == "TEST-TT-02 → TEST-TT-01" and back.attributes["vms_replicating"] == 1
     assert back.attributes["vms_with_replication_error"] == 0 and back.attributes["affected_vms"] is None
@@ -254,6 +257,8 @@ async def test_virtual_machines_only_live_vms_become_assets():
         if (app := by["TEST-APP-01"]) else False
     assert app.attributes["replication_lagging"] is False and by["TEST-ERR-05"].attributes["replication_lagging"] is True
     assert by["TEST-HV-06"].attributes["replication_paused"] is True
+    assert (app.attributes["replica_schedule"], app.attributes["replica_retention"]) == ("hourly scheduled", "12 h")
+    assert by["_OLD_TEST-02"].attributes["replica_schedule"] is None
     assert by["_OLD_TEST-02"].attributes["replication_target_count"] == 0 and by["_OLD_TEST-02"].attributes["replication_lagging"] is None
     assert "SECRET-PASSPHRASE" not in repr(res.records)
     app = by["TEST-APP-01"]

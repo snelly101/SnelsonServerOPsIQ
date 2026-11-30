@@ -127,6 +127,25 @@ def _chk(key: str, name: str, category: str, kind: str, evaluator: str, spec: di
 REPLICATION_OK_STATES = ("UP_TO_DATE", "RUNNING")
 
 
+def _schedule_summary(targets: list[dict[str, Any]]) -> str | None:
+    """'hourly scheduled (44), daily scheduled (3)' - most common first."""
+    counts: dict[str, int] = {}
+    for x in targets:
+        if x["replica_schedule"]:
+            counts[x["replica_schedule"]] = counts.get(x["replica_schedule"], 0) + 1
+    if not counts:
+        return None
+    ordered = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+    return ", ".join(f"{name} ({n})" if len(targets) > 1 else name for name, n in ordered)
+
+
+def _retention_summary(targets: list[dict[str, Any]]) -> str | None:
+    mins = sorted({x["replica_retention_minutes"] for x in targets if x["replica_retention_minutes"]})
+    def fmt(m: int) -> str:
+        return f"{m // 1440} d" if m % 1440 == 0 else f"{m // 60} h" if m % 60 == 0 else f"{m} min"
+    return ", ".join(fmt(m) for m in mins) or None
+
+
 def _replication_targets(vm: dict[str, Any], now: datetime) -> list[dict[str, Any]]:
     """One entry per enabled outgoing replication of a VM.
 
@@ -150,7 +169,11 @@ def _replication_targets(vm: dict[str, Any], now: datetime) -> list[dict[str, An
         if latest_snapshot and threshold and (replicated is None or replicated < latest_snapshot):
             waiting = now - datetime.fromisoformat(latest_snapshot.replace("Z", "+00:00"))
             lagging = waiting > timedelta(minutes=threshold)
+        last = _d(cfg.get("latestReplicatedSnapshot"))
         out.append({"link_name": link_name, "destination_ip": dest_ip, "state": state,
+                    # e.g. "hourly scheduled": which snapshot schedule the newest replica came from
+                    "replica_schedule": _s(last.get("description")), "replica_type": _s(last.get("type")),
+                    "replica_retention_minutes": _int(last.get("replicaRetentionMinutes")),
                     "state_ok": None if state is None else state in REPLICATION_OK_STATES,
                     "paused": cfg.get("isPaused") is True, "lagging": lagging, "replicated_at": replicated,
                     "threshold_minutes": threshold})
@@ -553,6 +576,8 @@ class TintriGlobalCenterConnector(Connector):
                     "vms_lagging_over_threshold": len(lagging),
                     "vms_paused": sum(1 for _n, m in members if m["paused"]),
                     "affected_vms": ", ".join(sorted(set(bad) | set(lagging))[:15]) or None,
+                    "replica_schedule": _schedule_summary([m for _n, m in members]),
+                    "replica_retention": _retention_summary([m for _n, m in members]),
                     "oldest_replicated_snapshot_at": min(replicated) if replicated else None,
                     "paused": _bool(stat.get("paused")),
                     "throttle_enabled": _bool(_d(raw.get("linkThrottle")).get("isEnabled")),
@@ -622,6 +647,8 @@ class TintriGlobalCenterConnector(Connector):
                     "replication_target_count": len(targets),
                     "replication_targets": ", ".join(sorted({(x["link_name"] or x["destination_ip"]).split(":")[0]
                                                              for x in targets})) or None,
+                    "replica_schedule": _schedule_summary(targets[:1]) if targets else None,
+                    "replica_retention": _retention_summary(targets),
                     "replication_lagging": any(x["lagging"] for x in targets) if targets else None,
                     "replication_paused": any(x["paused"] for x in targets) if targets else None,
                     "policy_error_count": len(errors) if isinstance(errors, list) else None,
