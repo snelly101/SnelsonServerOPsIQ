@@ -14,6 +14,7 @@ relying on the results. Capability detail: [../capability-matrix.md](../capabili
 | Microsoft Entra ID | `microsoft_entra` | [entra.md](entra.md) |
 | Microsoft 365 | `microsoft_365` | [m365.md](m365.md) |
 | Trend Vision One | `trend_vision_one` | [trend-vision-one.md](trend-vision-one.md) |
+| Tintri Global Center | `tintri_tgc` | [tintri.md](tintri.md) |
 | WatchGuard Cloud | `watchguard_cloud` | [watchguard.md](watchguard.md) |
 | Fortinet FortiGate | `fortinet_fortigate` | [fortinet.md](fortinet.md) |
 

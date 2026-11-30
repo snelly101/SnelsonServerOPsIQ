@@ -31,6 +31,7 @@ export const NAV: NavGroup[] = [
     { id: "vmware", label: "VMware", path: "/infrastructure/vmware", icon: Server, keywords: "vcenter esxi vm vsan" },
     { id: "backup", label: "Backup & Replication", path: "/infrastructure/backup", icon: Database, keywords: "veeam" },
     { id: "storage", label: "Storage", path: "/infrastructure/storage", icon: HardDrive, keywords: "datastore vsan" },
+    { id: "tintri", label: "Tintri Storage", path: "/infrastructure/tintri", icon: HardDrive, keywords: "tintri vmstore global center tgc" },
     { id: "network", label: "Network Infrastructure", path: "/infrastructure/network", icon: Network },
     { id: "firewalls", label: "Firewalls", path: "/infrastructure/firewalls", icon: Flame, keywords: "watchguard fortinet fortigate" },
   ] },

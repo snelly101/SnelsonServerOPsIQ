@@ -35,6 +35,7 @@ was (or could not be) checked against.
 | Microsoft Entra ID | `microsoft_entra` | 7 | 9 | 7 | no |
 | Microsoft Intune | `microsoft_intune` | 4 | 12 | 14 | no |
 | NinjaOne | `ninjaone` | 6 | 8 | 9 | no |
+| Tintri Global Center | `tintri_tgc` | 4 | 8 | 10 | no |
 | Trend Vision One | `trend_vision_one` | 2 | 10 | 10 | no |
 | Veeam Backup & Replication | `veeam_vbr` | 8 | 12 | 13 | no |
 | VMware vCenter | `vmware_vcenter` | 7 | 10 | 36 | no |
@@ -204,6 +205,35 @@ was (or could not be) checked against.
 | Failed automation / script activities (`activities`) | `limited` | Filtered client-side from the activity log by type and FAILURE result. |
 | Selected device custom fields (`custom_fields`) | `limited` | Only fields listed on the instance are imported; secure fields are never requested. The API application must be granted read access to each field in NinjaOne. |
 | Installed software inventory (`software`) | `unsupported` | Not collected in this version. |
+
+## Tintri Global Center (`tintri_tgc`)
+
+- **Vendor:** Tintri
+- **Documentation checked:** Built from real read-only output of Tintri Global Center 5.0.0.1 (API v310.101) and Tintri's REST API reference index (v310). The connector itself has not yet been validated against a live system.
+- **Live validated:** no
+- **Default checks shipped:** 10
+
+### Data categories
+
+| Category | Label | Record kinds | Inventory | Incremental | Default interval (min) |
+|---|---|---|---|---|---|
+| `vmstores` | VMstores | `vmstore` | yes | no | 15 |
+| `alerts` | Alerts | `storage_alert` | no | no | 15 |
+| `replication` | Replication links | `replication_link` | no | no | 30 |
+| `virtual_machines` | Virtual machines | `storage_vm` | yes | no | 60 |
+
+### Capabilities
+
+| Capability | Status | Note |
+|---|---|---|
+| VMstore inventory, controller state, redundancy, connection to Global Center (`vmstores`) | `supported` | GET /v310/vmstore, /v310/appliance. Controller states other than 'OK' were not present in the output this was built from; any other value is treated as a fault. |
+| Physical capacity and performance reserve per VMstore (`capacity`) | `supported` | GET /v310/datastore (latest statistics). |
+| Individual disks, fans, power supplies, temperatures (`hardware_components`) | `limited` | Global Center 5.0 returns controller-level state only (component lists are empty); component faults surface as Tintri alerts. |
+| Tintri alerts and notices (`alerts`) | `supported` | GET /v310/alert. Alert states seen: NEW, ACKNOWLEDGED; any other state is shown as unknown. |
+| Replication links: VMs in error, lagging or paused (`replication`) | `limited` | GET /v310/replTopology. The link status field read 'UNKNOWN' on every link in the output this was built from, so it is stored but not used for a check; the per-link VM error and lag counts are. |
+| Per-VM space, latest snapshot, replication state, policy errors (`virtual_machines`) | `supported` | GET /v310/vm. VMs are matched to vCenter VMs by VMware instance UUID. |
+| Licence expiry (`licences`) | `unsupported` | Only licence counts are exposed in the summary; not collected. |
+| Historic performance statistics (`performance_history`) | `unsupported` | Deliberately not collected; OpsIQ stores the latest sample only. |
 
 ## Trend Vision One (`trend_vision_one`)
 

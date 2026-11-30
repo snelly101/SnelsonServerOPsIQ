@@ -9,7 +9,7 @@ import { ALL_NAV_ITEMS } from "./nav";
 import { AssetDetail, Correlation, Duplicates, Inventory, InventoryChanges, Unmatched } from "./pages/assets";
 import {
   BackupPage, EndpointProtectionPage, EntraPage, FirewallsPage, IntunePage, IosDevices, M365Page, NetworkPage, NinjaOnePage, RecordDetail, SecurityCoverage,
-  SecurityOverview, StoragePage, TrendPage, VmwarePage, VulnerabilitiesPage, WindowsDevices,
+  SecurityOverview, StoragePage, TintriPage, TrendPage, VmwarePage, VulnerabilitiesPage, WindowsDevices,
 } from "./pages/domain";
 import { DailyAssurance } from "./pages/DailyAssurance";
 import { DailyChecks } from "./pages/DailyChecks";
@@ -31,6 +31,7 @@ export const PAGES: Record<string, ReactNode> = {
   "/infrastructure/vmware": <VmwarePage />,
   "/infrastructure/backup": <BackupPage />,
   "/infrastructure/storage": <StoragePage />,
+  "/infrastructure/tintri": <TintriPage />,
   "/infrastructure/network": <NetworkPage />,
   "/infrastructure/firewalls": <FirewallsPage />,
   "/security": <SecurityOverview />,

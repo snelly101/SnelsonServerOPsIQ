@@ -1,4 +1,4 @@
-import { BACKUP, ENDPOINT_PROTECTION, ENTRA, FIREWALLS, INTUNE, M365, NETWORK, NINJAONE, STORAGE, TREND, VMWARE, VULNERABILITIES } from "./configs";
+import { BACKUP, ENDPOINT_PROTECTION, ENTRA, FIREWALLS, INTUNE, M365, NETWORK, NINJAONE, STORAGE, TINTRI_PAGE, TREND, VMWARE, VULNERABILITIES } from "./configs";
 import { DomainPage } from "./DomainPage";
 
 export { IosDevices, WindowsDevices } from "./DevicePages";
@@ -8,6 +8,7 @@ export { SecurityCoverage, SecurityOverview } from "./SecurityPages";
 export const VmwarePage = () => <DomainPage config={VMWARE} />;
 export const BackupPage = () => <DomainPage config={BACKUP} />;
 export const StoragePage = () => <DomainPage config={STORAGE} />;
+export const TintriPage = () => <DomainPage config={TINTRI_PAGE} />;
 export const NetworkPage = () => <DomainPage config={NETWORK} />;
 export const FirewallsPage = () => <DomainPage config={FIREWALLS} />;
 export const TrendPage = () => <DomainPage config={TREND} />;

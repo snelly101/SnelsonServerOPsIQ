@@ -1158,6 +1158,10 @@ DEFAULT_RULES: list[dict] = [
     {"name": "Intune ↔ Entra by Entra device ID", "source_type": "microsoft_intune", "target_type": "microsoft_entra",
      "priority": 10, "confidence": 0.98,
      "conditions": [{"anchor": "entra_device_id", "transforms": ["lower"], "required": True}]},
+    {"name": "Tintri ↔ VMware by VM instance UUID", "source_type": "tintri_tgc", "target_type": "vmware_vcenter",
+     "priority": 10, "confidence": 0.97, "asset_types": ["virtual_machine"],
+     "conditions": [{"anchor": "vmware_instance_uuid", "transforms": ["lower"], "required": True},
+                    {"anchor": "vm_name", "transforms": ["lower", "trim"], "required": False}]},
     # A managed object reference (vm-123) is only unique within one vCenter, so it is never
     # sufficient alone: the VM inventory name must agree as well.
     {"name": "Veeam ↔ VMware by object reference + VM name", "source_type": "veeam_vbr",
