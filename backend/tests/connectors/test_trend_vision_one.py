@@ -245,3 +245,35 @@ async def test_default_checks_reference_real_attributes():
     assert_checks_reference_real_data(TrendVisionOneConnector, records)
     assert TrendVisionOneConnector.live_validated is False
     assert "OpenAPI" in TrendVisionOneConnector.docs_verified  # checked against the spec, not a live tenant
+
+
+async def test_stale_twin_with_the_same_serial_is_skipped_not_collected():
+    """Seen live: a laptop listed twice in Trend (re-registered agent, sometimes renamed) with one serial."""
+    def ep(n: int, name: str, serial: str | None, seen: str | None) -> dict[str, Any]:
+        e: dict[str, Any] = {"agentGuid": f"aaaaaaaa-1111-2222-3333-{n:012d}", "endpointName": name, "type": "desktop",
+                             "osName": "Windows 11", "edrSensor": {"connectivity": "connected"}}
+        if serial:
+            e["serialNumber"] = serial
+        if seen:
+            e["edrSensor"]["lastConnectedDateTime"] = seen
+        return e
+    items = [ep(1, "ZT-4179", "5J684H4", "2026-03-01T08:00:00Z"), ep(2, "ZT6622", "5j684h4", "2026-11-27T08:00:00Z"),
+             ep(3, "TIE-A", "TIE1", "2026-11-27T08:00:00Z"), ep(4, "TIE-B", "TIE1", "2026-11-27T08:00:00Z"),
+             ep(5, "NOSEEN-A", "NS1", None), ep(6, "NOSEEN-B", "NS1", "2026-11-27T08:00:00Z"),
+             *[ep(10 + i, f"WHITEBOX-{i}", "DEFAULT-STRING-X", f"2026-11-2{i}T08:00:00Z") for i in range(4)],
+             ep(20, "SOLO", "S20", None)]
+    conn, _ = make({EP: {"items": items, "totalCount": len(items)}})
+    await conn.authenticate()
+    res = await conn.collect("endpoints", None, True)
+    names = {r.name for r in res.records}
+    assert "ZT6622" in names and "ZT-4179" not in names  # most recent connection wins
+    assert len(res.skipped) == 1 and "5J684H4" in res.skipped[0].reason and "ZT6622" in res.skipped[0].reason
+    # no basis to choose (tie, missing time) or not a unique serial (4 machines): everything is kept
+    assert {"TIE-A", "TIE-B", "NOSEEN-A", "NOSEEN-B", "SOLO"} <= names and sum(n.startswith("WHITEBOX") for n in names) == 4
+    assert len(res.records) + len(res.skipped) == len(items)
+    assert any("share a serial number" in w for w in res.warnings) and any("could not be told apart" in w for w in res.warnings)
+
+    cls = TrendVisionOneConnector
+    conn2 = cls(cls.config_model(latest_contact_wins_for_duplicate_serials=False), {"api_key": "test-key"}, conn.http, "test")
+    await conn2.authenticate()
+    assert len((await conn2.collect("endpoints", None, True)).records) == len(items)

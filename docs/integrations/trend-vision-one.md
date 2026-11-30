@@ -18,6 +18,7 @@ Read-only, Trend Vision One public API **v3.0**, Bearer API key.
 | `page_size` | `top` for the endpoint list: 10, 50, 100, 200 (default), 500 or 1000 - the only values Trend accepts |
 | `alert_lookback_days` | Workbench window (default 30) |
 | `workstation_default_asset_type` | Asset type for Windows workstations (no form factor in the API) |
+| `latest_contact_wins_for_duplicate_serials` | Default on. When two or three Trend entries share a serial number (a re-registered agent), only the one that connected most recently is collected; the rest are listed as skipped records |
 
 ## Role permissions for the API key
 

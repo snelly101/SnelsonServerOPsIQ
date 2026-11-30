@@ -69,6 +69,11 @@ class TrendConfig(BaseConfig):
     page_size: int = 200
     alert_lookback_days: int = 30
     workstation_default_asset_type: str = "windows_laptop"  # the API exposes no form factor
+    # A reinstalled or re-registered agent leaves its old entry behind in Trend under the same
+    # hardware serial number. Only the entry that connected most recently is collected; the others
+    # are listed as skipped records. Serials shared by more than a few entries are treated as not
+    # unique (placeholder / cloned values) and never de-duplicated.
+    latest_contact_wins_for_duplicate_serials: bool = True
 
     @field_validator("region")
     @classmethod
@@ -468,7 +473,51 @@ class TrendVisionOneConnector(Connector):
                     "last_connected_at": max(seen) if seen else None,
                 },  # IP addresses and the last logged-on user are deliberately not stored
             ))
+        if cfg.latest_contact_wins_for_duplicate_serials:
+            self._drop_stale_serial_twins(res)
         return res
+
+    @staticmethod
+    def _drop_stale_serial_twins(res: CategoryResult) -> None:
+        groups: dict[str, list[Record]] = {}
+        for r in res.records:
+            serial = (r.identifiers.get("serial_number") or "").strip().upper()
+            if serial:
+                groups.setdefault(serial, []).append(r)
+        drop: dict[str, tuple[Record, str]] = {}
+        shared = 0
+        for serial, group in groups.items():
+            if len(group) < 2:
+                continue
+            seen = [r.attributes.get("last_connected_at") for r in group]
+            # more than three entries on one serial is not one machine re-registered; and without a
+            # connection time on every entry, or with a tie, there is no basis to choose - keep all
+            if len(group) > 3 or any(not t for t in seen) or sorted(seen)[-1] == sorted(seen)[-2]:
+                shared += 1
+                continue
+            keep = max(group, key=lambda r: r.attributes["last_connected_at"])
+            for r in group:
+                if r is not keep:
+                    drop[r.source_id] = (keep, serial)
+        if drop:
+            kept: list[Record] = []
+            for r in res.records:
+                if r.source_id in drop:
+                    keep, serial = drop[r.source_id]
+                    res.skipped.append(RecordIssue(
+                        ref=f"endpoint:{r.source_id}",
+                        reason=f"duplicate serial number '{serial}' ({r.name}): superseded by endpoint {keep.name} "
+                               f"({keep.source_id}), which connected most recently",
+                        detail={"kept_endpoint_id": keep.source_id, "last_connected_at": r.attributes.get("last_connected_at")}))
+                else:
+                    kept.append(r)
+            res.records = kept
+            res.warnings.append(f"{len(drop)} Trend endpoint(s) share a serial number with a more recently connected endpoint "
+                                "and were not collected (listed as skipped records). Remove the stale entries in Trend "
+                                "Vision One Endpoint Inventory.")
+        if shared:
+            res.warnings.append(f"{shared} serial number(s) are shared by several Trend endpoints that could not be told "
+                                "apart by connection time; all of those endpoints were kept.")
 
     # ------------------------------------------------------------------ workbench
     async def _alerts(self) -> CategoryResult:
