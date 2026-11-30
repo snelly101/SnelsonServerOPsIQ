@@ -19,7 +19,7 @@ import { Logo } from "./Logo";
 function Sidebar({ collapsed, onNavigate }: { collapsed: boolean; onNavigate?: () => void }) {
   const { can } = useAuth();
   return (
-    <nav aria-label="Primary" className="flex-1 overflow-y-auto px-2 py-2 space-y-3">
+    <nav aria-label="Primary" className="relative flex-1 overflow-y-auto px-2 py-2 space-y-3">
       {visibleNav(can).map((g) => (
         <div key={g.id}>
           {collapsed ? <div className="mx-2 mb-1 border-t border-sidebar-border" /> : <div className="px-2 pb-1 text-2xs font-medium uppercase tracking-wider text-sidebar-muted">{g.label}</div>}
@@ -110,7 +110,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const isMac = typeof navigator !== "undefined" && /Mac/i.test(navigator.platform);
 
   return (
-    <div className="flex h-screen overflow-hidden">
+    <div className="relative flex h-screen overflow-hidden">
       <a href="#main" className="sr-only focus:not-sr-only focus:fixed focus:z-[80] focus:top-2 focus:left-2 focus:bg-accent focus:text-accent-fg focus:px-3 focus:py-1.5 focus:rounded">Skip to content</a>
       {mobileOpen && <div className="fixed inset-0 z-30 bg-black/50 lg:hidden" onClick={() => setMobileOpen(false)} aria-hidden />}
       <aside className={cn(
@@ -174,7 +174,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             </DropdownMenu>
           </div>
         </header>
-        <main id="main" tabIndex={-1} className="flex-1 overflow-y-auto focus:outline-none">
+        <main id="main" tabIndex={-1} className="relative flex-1 overflow-y-auto focus:outline-none">
           <div className="mx-auto max-w-[1680px] px-4 py-4 lg:px-5"><ErrorBoundary resetKey={loc.pathname}>{children}</ErrorBoundary></div>
         </main>
       </div>
