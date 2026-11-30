@@ -189,7 +189,9 @@ def freshness_sweep(s: Session, now: datetime | None = None) -> int:
         if latest.status in ("stale", "not_collected", "failed"):
             continue
         ref = last_ok or latest.evaluated_at
-        if now - ref > timedelta(minutes=inst.stale_after_minutes):
+        from app.engines.checks import freshness_limit
+        limit = freshness_limit(sched.interval_minutes, inst.stale_after_minutes)  # relative to the schedule
+        if now - ref > timedelta(minutes=limit):
             age = int((now - ref).total_seconds() // 60)
             _store(s, AssuranceResult(
                 run_id=latest.run_id, instance_id=inst.id, category=sched.category, evaluated_at=now, status="stale",
@@ -199,7 +201,8 @@ def freshness_sweep(s: Session, now: datetime | None = None) -> int:
                 evaluated_count=latest.evaluated_count, excluded_count=latest.excluded_count,
                 previous_count=latest.previous_count, pct_change=latest.pct_change, last_success_at=last_ok,
                 exceptions=[{"code": "stale", "message": f"last usable collection was {age} minutes ago "
-                             f"(threshold {inst.stale_after_minutes}){'' if inst.enabled else '; integration is disabled'}"}],
+                             f"(threshold {limit}; collected every {sched.interval_minutes} minutes)"
+                             f"{'' if inst.enabled else '; integration is disabled'}"}],
                 evidence={"previous_status": latest.status, "previous_result_id": latest.id}))
             if inst.enabled:
                 from app.engines import notifications

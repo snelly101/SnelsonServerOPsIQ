@@ -339,6 +339,24 @@ class Evaluation:
     run_id: uuid.UUID | None = None
 
 
+def freshness_limit(interval_minutes: int | None, configured_minutes: int) -> int:
+    """Minutes after which a category's data counts as stale.
+
+    Staleness means "a collection that should have happened did not" - so it is measured against
+    how often the category is scheduled, not only against a fixed limit. A category collected every
+    six hours is not stale five hours after a good run. The allowance is one and a half intervals
+    plus 15 minutes for the run itself, and never less than the configured limit."""
+    if not interval_minutes:
+        return max(configured_minutes, 1)
+    return max(configured_minutes, int(interval_minutes * 1.5) + 15, 1)
+
+
+def schedule_interval(s: Session, instance_id: Any, category: str) -> int | None:
+    from app.models import CollectionSchedule
+    return s.execute(select(CollectionSchedule.interval_minutes).where(
+        CollectionSchedule.instance_id == instance_id, CollectionSchedule.category == category)).scalar_one_or_none()
+
+
 def data_condition(s: Session, instance: IntegrationInstance, category: str, freshness_minutes: int,
                    now: datetime) -> tuple[str, CollectionRun | None, CollectionRun | None, str]:
     """-> (condition, last usable run, last finished run, explanation). condition is one of
@@ -355,7 +373,7 @@ def data_condition(s: Session, instance: IntegrationInstance, category: str, fre
         if last is not None and last.status == "failed":
             why = f"collection is failing: {last.error_class}: {last.error_message}"
         return "never", None, last, why
-    limit = max(freshness_minutes, 1)
+    limit = freshness_limit(schedule_interval(s, instance.id, category), freshness_minutes)
     age = (now - (usable.finished_at or usable.started_at)).total_seconds() / 60
     if age > limit:
         why = f"last successful collection was {int(age)} minutes ago (limit {limit})"

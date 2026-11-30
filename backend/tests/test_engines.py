@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select, text, update
 
 from app.core import audit
 from app.core.db import session_scope, utcnow
@@ -1252,3 +1252,30 @@ def test_phones_and_tablets_are_never_reported_as_missing_an_agent(instance):
         assert (st.assessed_count, st.affected_count) == (1, 1)
         assert [i.title for i in s.execute(select(Issue).where(Issue.technical_state == "open")).scalars()] == \
             ["Devices missing from RMM: LT-1"]
+
+
+def test_a_category_collected_every_six_hours_is_not_stale_between_its_scheduled_runs(instance):
+    """Seen live: 'stale' warnings that cleared on every manual sync. Categories scheduled hourly or every
+    six hours were being judged against a fixed 60 minute limit, so they were stale most of the time."""
+    from app.engines import assurance, checks
+    from app.models import AssuranceResult, CollectionSchedule, IntegrationInstance
+    assert checks.freshness_limit(15, 60) == 60 and checks.freshness_limit(60, 60) == 105
+    assert checks.freshness_limit(360, 60) == 555 and checks.freshness_limit(None, 60) == 60
+    assert checks.freshness_limit(15, 240) == 240  # a longer configured limit is still honoured
+    with session_scope() as s:
+        s.execute(update(CollectionSchedule).where(CollectionSchedule.instance_id == instance,
+                                                    CollectionSchedule.category == "devices").values(interval_minutes=360))
+    FakeConnector.script["devices"] = CategoryResult(records=[device(1)], source_reported_count=1)
+    collect(instance)
+
+    def state(at):
+        with session_scope() as s:
+            assurance.freshness_sweep(s, at)
+            inst = s.get(IntegrationInstance, instance)
+            a = s.execute(select(AssuranceResult.status).where(AssuranceResult.is_latest.is_(True), AssuranceResult.instance_id == instance,
+                                                                AssuranceResult.category == "devices")).scalar_one()
+            return a, checks.data_condition(s, inst, "devices", 60, at)[0]
+
+    assert state(utcnow() + timedelta(hours=5)) != ("stale", "stale") and state(utcnow() + timedelta(hours=5))[1] == "ok"
+    assert state(utcnow() + timedelta(hours=5))[0] != "stale"
+    assert state(utcnow() + timedelta(hours=10)) == ("stale", "stale")  # a scheduled run really was missed
