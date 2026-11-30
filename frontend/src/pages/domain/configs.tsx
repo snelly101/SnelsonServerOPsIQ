@@ -3,6 +3,7 @@
  * backend/app/integrations/connectors/*.py - keep them in step when a connector changes.
  */
 import { Link } from "react-router-dom";
+import { BackupPriorityPivot } from "./BackupPriorityPivot";
 import { VmwareHierarchy } from "./VmwareHierarchy";
 import type { QuickFilter } from "@/components/table/DataTable";
 import { sel, type AttrCol, type DomainConfig, type DomainTab } from "./shared";
@@ -16,6 +17,7 @@ const VM_TAB: DomainTab = {
   columns: [
     { attr: "power_state", header: "Power", type: "enum" }, { attr: "overall_status", header: "Status", type: "enum" },
     { attr: "guest_os", header: "Guest OS", width: 200 }, { attr: "tools_status", header: "VMware Tools", type: "enum" },
+    { attr: "backup_priority", header: "Backup Priority" }, { attr: "trend_required", header: "Trend Required", hidden: true }, { attr: "tnr_reason", header: "TNR Reason", hidden: true },
     { attr: "tools_version_status", header: "Tools version status", hidden: true }, { attr: "tools_version", header: "Tools version", hidden: true },
     { attr: "snapshot_count", header: "Snapshots", type: "num" }, { attr: "snapshot_oldest_at", header: "Oldest snapshot", type: "rel" },
     { attr: "snapshot_size_bytes", header: "Snapshot size", type: "bytes", hidden: true }, { attr: "consolidation_needed", header: "Needs consolidation", type: "bool" },
@@ -28,13 +30,15 @@ const VM_TAB: DomainTab = {
     { attr: "boot_at", header: "Booted", type: "rel", hidden: true },
   ],
   filters: [sel("f.power_state", "Power state", [["poweredOn", "Powered on"], ["poweredOff", "Powered off"], ["suspended", "Suspended"]]), vsphereStatus("f.overall_status"),
-    sel("f.tools_status", "VMware Tools", ["toolsOk", "toolsOld", "toolsNotRunning", "toolsNotInstalled"]), yesNo("f.consolidation_needed", "Needs consolidation")],
+    sel("f.tools_status", "VMware Tools", ["toolsOk", "toolsOld", "toolsNotRunning", "toolsNotInstalled"]), yesNo("f.consolidation_needed", "Needs consolidation"),
+    { key: "f.backup_priority", label: "Backup Priority", type: "text", placeholder: "Backup Priority (exact value)" }, { key: "f.trend_required", label: "Trend Required", type: "text", placeholder: "Trend Required (exact value)" },
+    yesNo("f.is_template", "Template")],
   quickFilters: [
     { id: "on", label: "Powered on", filters: { "f.power_state": "poweredOn" } }, { id: "off", label: "Powered off", filters: { "f.power_state": "poweredOff" } },
     { id: "snap", label: "Has snapshots", filters: { "f.snapshot_count__gt": "0" } }, { id: "consol", label: "Needs consolidation", filters: { "f.consolidation_needed": "true" } },
     { id: "tools", label: "Tools not running / not installed", filters: { "f.tools_status": "toolsNotRunning|toolsNotInstalled" } },
   ],
-  passthrough: { "f.host_moref": "On host" },
+  passthrough: { "f.host_moref": "On host", "f.backup_priority__null": "Backup Priority not set" },
   note: "A powered-off virtual machine is not a fault by itself. Expected power states and exclusions are configured under Thresholds & Policies.",
 };
 const HOST_TAB: DomainTab = {
@@ -184,6 +188,7 @@ export const BACKUP: DomainConfig = {
     { label: "Jobs disabled", tab: "jobs", field: "is_disabled", values: ["true"], info: "Informational: a disabled job is flagged by its own check when policy requires it to run." },
   ],
   extraCheckKeys: ["coverage.vm_backup"],
+  extraTabs: [{ id: "priority", label: "Backup priority", render: () => <BackupPriorityPivot /> }],
 };
 
 export const STORAGE: DomainConfig = {

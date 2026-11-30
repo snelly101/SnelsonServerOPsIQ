@@ -85,3 +85,17 @@ Not supported in this version (reported as such, never as healthy):
 ## Dependency
 
 `pyvmomi==9.1.2.0` (includes the vSAN Management API bindings).
+
+## Custom attributes
+
+vCenter custom attributes on virtual machines are collected on every VM collection
+(`customValue` / `availableField`). All of them are kept, by their vCenter name, in the VM record's
+`custom_attributes`. Three are surfaced as first-class attributes (matched by name, ignoring case):
+
+| vCenter custom attribute | OpsIQ attribute | Shown |
+|---|---|---|
+| Backup Priority | `backup_priority` | VM list column and filter, asset card, *Backup & Replication → Backup priority* count table |
+| Trend Required | `trend_required` | VM list (optional column) and filter, asset card |
+| TNR Reason | `tnr_reason` | VM list (optional column), asset card |
+
+A VM with no value for an attribute shows it as "Not set"; nothing is assumed.

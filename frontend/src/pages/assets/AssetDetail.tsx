@@ -39,7 +39,7 @@ const SECTIONS: { title: string; attrs: [string, string][] }[] = [
   { title: "Identity & hardware", attrs: [["hostname", "Hostname"], ["serial_number", "Serial number"], ["manufacturer", "Manufacturer"], ["model", "Model"], ["ip_addresses", "IP addresses"], ["location", "Location"], ["power_state", "Power state"]] },
   { title: "Operating system & patching", attrs: [["os_name", "Operating system"], ["os_version", "OS version / build"], ["pending_reboot", "Pending reboot"]] },
   { title: "Management & compliance", attrs: [["management_state", "Management state"], ["compliance_state", "Compliance"], ["join_type", "Directory join type"], ["encryption_state", "Encryption"], ["primary_user", "Primary user"], ["last_contact_at", "Last check-in (authoritative source)"]] },
-  { title: "Security & backup", attrs: [["protection_status", "Endpoint protection"], ["agent_version", "Security agent version"], ["last_restore_point_at", "Latest restore point"]] },
+  { title: "Security & backup", attrs: [["protection_status", "Endpoint protection"], ["agent_version", "Security agent version"], ["last_restore_point_at", "Latest restore point"], ["backup_priority", "Backup Priority (vCenter)"], ["trend_required", "Trend Required (vCenter)"], ["tnr_reason", "TNR Reason (vCenter)"]] },
 ];
 
 function Provenance({ attr, src, names }: { attr: string; src?: AttrSource; names: Record<string, string> }) {

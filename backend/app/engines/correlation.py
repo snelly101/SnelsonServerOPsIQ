@@ -1041,6 +1041,10 @@ CANONICAL_ATTRS: dict[str, tuple[str, ...]] = {
     "location": ("location", "site", "organization", "organisation"),
     "pending_reboot": ("pending_reboot", "needs_reboot"),
     "encryption_state": ("is_encrypted", "encryption_state"),
+    # vCenter custom attributes maintained by the infrastructure team
+    "backup_priority": ("backup_priority",),
+    "trend_required": ("trend_required",),
+    "tnr_reason": ("tnr_reason",),
 }
 DEFAULT_PRECEDENCE: dict[str, list[str]] = {
     "compliance_state": ["microsoft_intune"],
@@ -1056,6 +1060,9 @@ DEFAULT_PRECEDENCE: dict[str, list[str]] = {
     "last_restore_point_at": ["veeam_vbr"],
     "pending_reboot": ["ninjaone"],
     "encryption_state": ["microsoft_intune"],
+    "backup_priority": ["vmware_vcenter"],
+    "trend_required": ["vmware_vcenter"],
+    "tnr_reason": ["vmware_vcenter"],
 }
 TYPE_RANK = ["virtual_machine", "vmware_host", "firewall", "physical_server", "windows_laptop", "windows_desktop",
              "iphone", "ipad", "cloud_workload", "storage_system", "network_device", "other"]

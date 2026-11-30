@@ -113,8 +113,12 @@ VM_PROPS = [
     "runtime.maxCpuUsage", "guest.toolsStatus", "guest.toolsRunningStatus", "guest.toolsVersionStatus2",
     "guest.toolsVersion", "guest.hostName", "guest.ipAddress", "guest.net", "guest.disk",
     "guest.guestFullName", "summary.quickStats", "summary.overallStatus", "summary.storage", "snapshot",
-    "layoutEx.file", "triggeredAlarmState",
+    "layoutEx.file", "triggeredAlarmState", "customValue", "availableField",
 ]
+# vCenter custom attributes surfaced as first-class VM attributes (matched by name, ignoring case).
+# Every custom attribute is also kept, by its own name, under ``custom_attributes``.
+PROMOTED_CUSTOM_ATTRIBUTES = {"backup priority": "backup_priority", "trend required": "trend_required",
+                              "tnr reason": "tnr_reason"}
 DATASTORE_PROPS = ["name", "summary", "overallStatus", "host", "triggeredAlarmState"]
 CLUSTER_PROPS = ["name", "summary", "configurationEx", "overallStatus", "host", "triggeredAlarmState"]
 DVS_PROPS = ["name", "summary", "overallStatus", "runtime", "triggeredAlarmState"]
@@ -333,7 +337,17 @@ def normalise_vm(obj: Any, p: dict[str, Any]) -> tuple[Record, list[Metric]]:
     cpu_pct = pct(g(qs, "overallCpuUsage"), p.get("runtime.maxCpuUsage")) if running else None
     mem_pct = pct(g(qs, "guestMemoryUsage"), p.get("config.hardware.memoryMB")) if running else None
     storage = p.get("summary.storage")
+    field_names = {g(f, "key"): str(g(f, "name")).strip() for f in p.get("availableField") or [] if g(f, "name")}
+    custom: dict[str, str] = {}
+    for cv in p.get("customValue") or []:
+        fname, value = field_names.get(g(cv, "key")), g(cv, "value")
+        if fname and isinstance(value, str) and value.strip():
+            custom[fname] = value.strip()
+    promoted = {fname.lower(): v for fname, v in custom.items()}
     attrs: dict[str, Any] = {
+        "custom_attributes": custom or None,
+        # None = the attribute is not set on this VM in vCenter
+        **{key: promoted.get(label) for label, key in PROMOTED_CUSTOM_ATTRIBUTES.items()},
         "is_template": template,
         "power_state": power,
         "connection_state": p.get("runtime.connectionState") and str(p["runtime.connectionState"]),

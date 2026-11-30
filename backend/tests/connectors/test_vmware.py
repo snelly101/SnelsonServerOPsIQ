@@ -282,6 +282,25 @@ async def test_vms(conn):
     assert all(m.source_id == "vm-101" for m in res.metrics)
 
 
+def test_vm_custom_attributes_are_collected_by_name():
+    """vCenter custom attributes come back as (key, value) pairs plus a separate key -> name list."""
+    from app.integrations.connectors.vmware import VM_PROPS, normalise_vm
+    assert {"customValue", "availableField"} <= set(VM_PROPS)
+    fields = [NS(key=101, name="Backup Priority"), NS(key=102, name="trend required"), NS(key=103, name="TNR Reason"),
+              NS(key=104, name="Owner")]
+    rec, _ = normalise_vm(mo("vm-900"), vm_props(availableField=fields, customValue=[
+        NS(key=101, value="Gold "), NS(key=102, value="No"), NS(key=103, value="Appliance - vendor managed"),
+        NS(key=104, value="Finance"), NS(key=999, value="orphan value"), NS(key=104, value="")]))
+    a = rec.attributes
+    assert (a["backup_priority"], a["trend_required"], a["tnr_reason"]) == ("Gold", "No", "Appliance - vendor managed")
+    assert a["custom_attributes"] == {"Backup Priority": "Gold", "trend required": "No",
+                                      "TNR Reason": "Appliance - vendor managed", "Owner": "Finance"}
+    bare, _ = normalise_vm(mo("vm-901"), vm_props(availableField=fields, customValue=[]))  # defined but not set on this VM
+    assert bare.attributes["backup_priority"] is None and bare.attributes["custom_attributes"] is None
+    none, _ = normalise_vm(mo("vm-902"), vm_props())
+    assert none.attributes["trend_required"] is None and none.attributes["tnr_reason"] is None
+
+
 async def test_vm_snapshot_sizes_can_be_disabled(conn):
     conn.config.collect_snapshot_sizes = False
     FakeSession.data = {"VirtualMachine": []}
