@@ -530,7 +530,7 @@ def test_matching_does_not_depend_on_collection_order_and_stale_suggestions_are_
         by = {(str(r.instance_id), r.source_id): r for r in s.execute(select(SourceRecord)).scalars()}
         assert by[(str(b), "9")].asset_id == by[(str(instance), "2")].asset_id
         assert s.execute(select(func.count()).select_from(AssetMatchingDecision).where(AssetMatchingDecision.status == "pending")).scalar_one() == 0
-        assert correlation.apply_rules(s, audit.SYSTEM, audit_when_idle=False) == {"linked": 0, "suggested": 0, "ambiguous": 0, "withdrawn": 0}
+        assert correlation.apply_rules(s, audit.SYSTEM, audit_when_idle=False) == {"linked": 0, "suggested": 0, "ambiguous": 0, "withdrawn": 0, "merged": 0}
         assert s.execute(select(func.count()).select_from(AuditLog).where(AuditLog.action == "correlation.apply_rules")).scalar_one() == 1
 
 
