@@ -20,9 +20,9 @@ export interface Decision {
 export const DECISION_LABELS: Record<string, string> = {
   created: "New asset created", auto_linked: "Linked automatically by rule", suggested: "Suggested match", ambiguous: "Ambiguous - several candidates",
   confirmed: "Match confirmed by engineer", confirmed_suggestion: "Suggestion confirmed", rejected: "Match rejected", manual_link: "Linked manually",
-  manual_merge: "Assets merged manually", manual_split: "Record split into its own asset", excluded: "Excluded from matching", included: "Re-included in matching", reverted: "Reverted",
+  manual_merge: "Assets merged manually", auto_merged: "Assets merged automatically by rule", manual_split: "Record split into its own asset", excluded: "Excluded from matching", included: "Re-included in matching", reverted: "Reverted",
 };
-export const REVERTIBLE = new Set(["auto_linked", "manual_link", "confirmed", "manual_split", "manual_merge", "rejected"]);
+export const REVERTIBLE = new Set(["auto_linked", "manual_link", "confirmed", "manual_split", "manual_merge", "auto_merged", "rejected"]);
 
 /** The exact reason two records were correlated: rule, version, anchors and the values that matched. */
 export function MatchReason({ d }: { d: Pick<Decision, "reason" | "confidence" | "rule_version"> }) {

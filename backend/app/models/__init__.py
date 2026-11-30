@@ -347,7 +347,7 @@ class AssetMatchingDecision(Base):
     asset_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), index=True)
     previous_asset_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     # created | auto_linked | suggested | confirmed | rejected | manual_link | manual_merge |
-    # manual_split | excluded | ambiguous | reverted
+    # manual_split | excluded | ambiguous | reverted | auto_merged
     decision: Mapped[str] = mapped_column(String(24))
     status: Mapped[str] = mapped_column(String(12), default="active")  # active | pending | reverted
     rule_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))

@@ -267,12 +267,12 @@ def test_unchanged_inventory_is_not_restored_every_cycle(instance):
 
 
 # ----------------------------------------------------------------------------- correlation rules
-def _two_instances(instance):
+def _two_instances(instance, name: str = "Fake B"):
     from app.core.crypto import encrypt_secrets
     from app.engines import bootstrap
     from app.models import IntegrationInstance
     with session_scope() as s:
-        b = IntegrationInstance(type_key="fake", name="Fake B", config={}, secrets_encrypted=encrypt_secrets({"token": "x"}))
+        b = IntegrationInstance(type_key="fake", name=name, config={}, secrets_encrypted=encrypt_secrets({"token": "x"}))
         s.add(b)
         s.flush()
         bootstrap.sync_schedules(s, b)
@@ -1153,3 +1153,67 @@ def test_disabled_tls_verification_is_a_warning_that_does_not_lower_data_assuran
         a = s.execute(select(AssuranceResult).where(AssuranceResult.run_id == out.run_id)).scalar_one()
         assert a.status == "verified" and a.exceptions == []
         assert a.evidence["notices"] == ["TLS certificate verification is disabled for this instance"]
+
+
+def test_two_multi_platform_assets_for_the_same_vm_are_merged_and_the_merge_can_be_undone(instance):
+    """Seen live: HQ-1T-41 as one asset from vCenter + Veeam and another from NinjaOne + Trend. Both
+    halves were linked before the BIOS UUID joined them, and neither was a single-record asset."""
+    from app.integrations.base import Record
+    from app.models import Asset, AssetMatchingDecision
+    ids = [instance, *(_two_instances(instance, f"Fake {n}") for n in "BCD")]
+    shapes = [  # hypervisor, backup, RMM agent, security agent
+        ("vm-41", "virtual_machine", {"vmware_bios_uuid": "421954AD-98BF-72BB-7FCB-5D7F80BAEC4C", "vm_name": "HQ-1T-41"}),
+        ("bk-41", "virtual_machine", {"vm_name": "HQ-1T-41"}),
+        ("rmm-41", "virtual_machine", {"serial_number": "VMware-42 19 54 ad 98 bf 72 bb-7f cb 5d 7f 80 ba ec 4c", "hostname": "hq-1t-41"}),
+        ("sec-41", "virtual_machine", {"hostname": "hq-1t-41"}),
+    ]
+    for inst, (sid, at, idents) in zip(ids, shapes, strict=True):
+        FakeConnector.script["devices"] = CategoryResult(records=[Record(
+            kind="device", source_id=sid, name="HQ-1T-41", asset_type=at, identifiers=idents, attributes={})],
+            source_reported_count=1)
+        collect(inst)
+    actor = audit.Actor(None, "admin")
+    with session_scope() as s:
+        by = {r.source_id: r for r in s.execute(select(SourceRecord)).scalars()}
+        assert len({r.asset_id for r in by.values()}) == 4
+        correlation.manual_link(s, by["bk-41"], s.get(Asset, by["vm-41"].asset_id), actor)
+        correlation.manual_link(s, by["sec-41"], s.get(Asset, by["rmm-41"].asset_id), actor)
+        s.add(AssetMatchingRule(name="agent ↔ hypervisor by BIOS UUID", source_type="fake", target_type="fake", confidence=0.95,
+                                conditions=[{"anchor": "bios_uuid", "target_anchor": "vmware_bios_uuid",
+                                             "transforms": ["normalise_uuid"], "required": True}]))
+    with session_scope() as s:
+        assert correlation.apply_rules(s, actor)["merged"] == 1
+    with session_scope() as s:
+        assert len({r.asset_id for r in s.execute(select(SourceRecord)).scalars()}) == 1
+        assert s.execute(select(func.count()).select_from(Asset).where(Asset.status == "active")).scalar_one() == 1
+        d = s.execute(select(AssetMatchingDecision).where(AssetMatchingDecision.decision == "auto_merged")).scalar_one()
+        assert len(d.reason["moved_record_ids"]) == 2 and d.reason["rule"] == "agent ↔ hypervisor by BIOS UUID"
+        correlation.revert_decision(s, d, actor)  # transparent and reversible
+    with session_scope() as s:
+        assert len({r.asset_id for r in s.execute(select(SourceRecord)).scalars()}) == 2
+        assert correlation.apply_rules(s, actor)["merged"] == 0  # an engineer undid it: not merged again
+        assert len({r.asset_id for r in s.execute(select(SourceRecord)).scalars()}) == 2
+
+
+def test_assets_holding_records_from_the_same_platform_are_never_merged_automatically(instance):
+    from app.integrations.base import Record
+    from app.models import Asset
+    b = _two_instances(instance)
+    uuid_ = "421954AD-98BF-72BB-7FCB-5D7F80BAEC4C"
+    for inst, recs in ((instance, [("a1", {"vmware_bios_uuid": uuid_}), ("a2", {"hostname": "clone"})]),
+                       (b, [("b1", {"hostname": "orig"}), ("b2", {"bios_uuid": uuid_})])):
+        FakeConnector.script["devices"] = CategoryResult(records=[Record(
+            kind="device", source_id=sid, name=sid, asset_type="virtual_machine", identifiers=i, attributes={})
+            for sid, i in recs], source_reported_count=2)
+        collect(inst)
+    actor = audit.Actor(None, "admin")
+    with session_scope() as s:
+        by = {r.source_id: r for r in s.execute(select(SourceRecord)).scalars()}
+        correlation.manual_link(s, by["b1"], s.get(Asset, by["a1"].asset_id), actor)  # asset 1: a1 + b1
+        correlation.manual_link(s, by["b2"], s.get(Asset, by["a2"].asset_id), actor)  # asset 2: a2 + b2
+        s.add(AssetMatchingRule(name="bios", source_type="fake", target_type="fake", confidence=0.95,
+                                conditions=[{"anchor": "bios_uuid", "target_anchor": "vmware_bios_uuid",
+                                             "transforms": ["normalise_uuid"], "required": True}]))
+    with session_scope() as s:
+        assert correlation.apply_rules(s, actor)["merged"] == 0
+        assert len({r.asset_id for r in s.execute(select(SourceRecord)).scalars()}) == 2

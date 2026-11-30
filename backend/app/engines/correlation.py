@@ -492,7 +492,11 @@ def dry_run(s: Session, rules: list[AssetMatchingRule], limit_examples: int = 50
 
 
 def apply_rules(s: Session, actor: audit.Actor, audit_when_idle: bool = True) -> dict[str, int]:
-    """Re-evaluate single-record assets against the current rules and refresh pending suggestions.
+    """Re-evaluate assets against the current rules and refresh pending suggestions.
+
+    Single-record assets are linked, suggested or left alone. Assets that already hold records
+    from several platforms are only ever *merged whole* into another asset, and only on an
+    automatic-link strength match (see ``_merge_groups``).
 
     Safe direction only: it creates links and suggestions and never splits an existing link.
     It also runs on the scheduler, so the result does not depend on the order in which
@@ -501,7 +505,7 @@ def apply_rules(s: Session, actor: audit.Actor, audit_when_idle: bool = True) ->
     replaced instead of lingering in the review queue."""
     matcher = Matcher(s)
     matcher._load()
-    stats = {"linked": 0, "suggested": 0, "ambiguous": 0, "withdrawn": 0}
+    stats = {"linked": 0, "suggested": 0, "ambiguous": 0, "withdrawn": 0, "merged": 0}
     pending_by_rec: dict[int, list[AssetMatchingDecision]] = defaultdict(list)
     for d in s.execute(select(AssetMatchingDecision).where(AssetMatchingDecision.status == "pending")).scalars():
         pending_by_rec[d.source_record_id].append(d)
@@ -556,6 +560,7 @@ def apply_rules(s: Session, actor: audit.Actor, audit_when_idle: bool = True) ->
             rule_id=p.rule.id if p.rule else None, rule_version=p.rule.version if p.rule else None,
             confidence=p.confidence, reason={**p.reason, "candidates": p.candidates}))
         stats[kind] += 1
+    stats["merged"] = _merge_groups(s, matcher)
     # suggestions for records that are no longer alone in their asset: the question has been answered
     stale_ids = [rid for rid in pending_by_rec if rid not in evaluated and rid is not None]
     for i in range(0, len(stale_ids), 5000):
@@ -576,6 +581,64 @@ def apply_rules(s: Session, actor: audit.Actor, audit_when_idle: bool = True) ->
     if audit_when_idle or any(stats.values()):
         audit.record(s, actor, "correlation.apply_rules", "asset_matching_rules", "", None, stats)
     return stats
+
+
+def _merge_groups(s: Session, matcher: Matcher) -> int:
+    """Merge two multi-platform assets that turn out to be the same device.
+
+    Seen live: a VM held as one asset from vCenter + Veeam and as another from NinjaOne + Trend.
+    Each pair was linked before the identifier joining the two halves (the BIOS UUID derived from
+    the agent's 'VMware-…' serial) was available, and neither half was a single-record asset any
+    more, so nothing re-evaluated them.
+
+    Deliberately narrow: only a rule that links automatically at or above the threshold merges
+    assets; the two assets must not both hold a record from the same platform instance (that
+    would be two different devices there); and an engineer's earlier rejection or reverted merge
+    between them is respected. The merge is recorded as its own decision and can be reverted."""
+    groups: dict[uuid.UUID, list[SourceRecord]] = defaultdict(list)
+    for rec in s.execute(select(SourceRecord).where(
+            SourceRecord.asset_id.is_not(None), SourceRecord.missing_since.is_(None)).order_by(SourceRecord.id)).scalars():
+        groups[rec.asset_id].append(rec)
+    merged = 0
+    for own in [a for a, recs in groups.items() if len(recs) > 1]:
+        recs = groups.get(own) or []
+        if own not in matcher._asset_types or len(recs) < 2:
+            continue  # merged away earlier in this batch
+        for rec in recs:
+            if rec.match_excluded or rec.asset_type is None:
+                continue
+            p = matcher.propose(rec, ignore_asset=own)
+            target = p.asset_id
+            if p.outcome != "link" or target is None or target == own or target not in matcher._asset_types:
+                continue
+            if not compatible(matcher._asset_types[own], matcher._asset_types[target]):
+                continue
+            if matcher._asset_members[own] & matcher._asset_members[target]:
+                continue  # both hold a record from the same platform instance: different devices there
+            theirs = groups.get(target, [])
+            if any((r.id, target) in matcher._rejected for r in recs) or any((r.id, own) in matcher._rejected for r in theirs):
+                continue
+            moved = s.execute(select(SourceRecord).where(SourceRecord.asset_id == own)).scalars().all()
+            for r in moved:
+                _attach(s, r, target)
+            s.add(AssetMatchingDecision(
+                source_record_id=rec.id, asset_id=target, previous_asset_id=own, decision="auto_merged", actor="system",
+                rule_id=p.rule.id if p.rule else None, rule_version=p.rule.version if p.rule else None,
+                confidence=p.confidence, reason={**p.reason, "moved_record_ids": [r.id for r in moved]}))
+            src = s.get(Asset, own)
+            src.status, src.merged_into_id = "merged", target
+            s.flush()
+            refresh_asset(s, target)
+            matcher._asset_types.pop(own, None)
+            matcher._asset_members.pop(own, None)
+            matcher._live_assets.discard(own)
+            for r in recs:
+                matcher.register(r, target, matcher._asset_types[target])
+            groups[target] = [*theirs, *recs]
+            groups.pop(own, None)
+            merged += 1
+            break
+    return merged
 
 
 def sync_asset_presence(s: Session) -> dict[str, int]:
@@ -900,13 +963,16 @@ def revert_decision(s: Session, d: AssetMatchingDecision, actor: audit.Actor) ->
         raise ValueError("decision is not active")
     if d.decision == "rejected":
         d.status = "reverted"
-    elif d.decision == "manual_merge":
+    elif d.decision in ("manual_merge", "auto_merged"):
         src = s.get(Asset, d.previous_asset_id)
         src.status, src.merged_into_id = "active", None
         for rid in (d.reason or {}).get("moved_record_ids", []):
             r = s.get(SourceRecord, rid)
             if r is not None and r.asset_id == d.asset_id:
                 _attach(s, r, src.id)
+                if d.decision == "auto_merged":  # an engineer undid it: do not merge them again automatically
+                    s.add(AssetMatchingDecision(source_record_id=r.id, asset_id=d.asset_id, decision="rejected",
+                                                actor=actor.name, reason={"note": "automatic merge reverted"}))
         d.status = "reverted"
         s.flush()
         refresh_asset(s, src.id)
