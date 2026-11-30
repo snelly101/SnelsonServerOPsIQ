@@ -76,16 +76,25 @@ ALERTS = [
      "notifiedTimestamp": ms(NOW - timedelta(days=1)), "sourceApplianceUuid": A},
     {"message": "no uuid"},
 ]
-LINKS = [
+ZERO = {"sortedStats": [{"faultReasons": ["NO_FAULT"], "aggregatedLinkStatus": "UNKNOWN", "maxLag": 0, "testedWhen": ms(NOW),
+                         "numOfVmsWithReplError": 0, "numOfVmsLaggingOverThreshold": 0, "numOfVmsPaused": 0,
+                         "numOfVmsReplicating": 0, "paused": False}]}
+LINKS = [  # as seen live: Global Center reports status UNKNOWN and zero counters on every link
     {"uuid": uid("RPL-1"), "sourceClusterMemberId": A, "destClusterMemberId": B, "sourceIp": "192.0.2.1", "destIp": "192.0.2.2",
      "destPassphrase": "SECRET-PASSPHRASE-2", "displayName": "test-tt-02:data:192.0.2.2", "type": "OUTGOING",
-     "linkThrottle": {"isEnabled": True},
-     "stat": {"sortedStats": [{"faultReasons": ["NO_FAULT"], "aggregatedLinkStatus": "UNKNOWN", "maxLag": 0,
-                               "testedWhen": ms(NOW), "numOfVmsWithReplError": 2, "numOfVmsLaggingOverThreshold": 1,
-                               "numOfVmsPaused": 0, "numOfVmsReplicating": 5, "paused": False}]}},
-    {"uuid": uid("RPL-2"), "displayName": "bare link", "type": "OUTGOING"},
+     "linkThrottle": {"isEnabled": True}, "stat": ZERO},
+    {"uuid": uid("RPL-2"), "sourceClusterMemberId": B, "destClusterMemberId": A, "destIp": "192.0.2.1",
+     "displayName": "test-tt-01:data:192.0.2.1", "type": "OUTGOING", "stat": ZERO},
     {"displayName": "no uuid"},
 ]
+
+
+def repl(state: str = "UP_TO_DATE", *, replicated: datetime | None = None, threshold: int = 120, paused: bool = False,
+         dest: str = "test-tt-02:data:192.0.2.2", ip: str = "192.0.2.2", **kw: Any) -> dict[str, Any]:
+    return {"isSource": True, "isDisabled": kw.get("disabled", False), "isPaused": paused, "alertThresholdMinutes": threshold,
+            "path": {"displayName": dest, "destinationIp": ip, "destinationPassphrase": "SECRET-PASSPHRASE-3"},
+            "latestReplicatedSnapshotTime": (replicated or NOW - timedelta(hours=3)).strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+            "replicationState": state}
 
 
 def vm(n: int, name: str, **kw: Any) -> dict[str, Any]:
@@ -93,17 +102,23 @@ def vm(n: int, name: str, **kw: Any) -> dict[str, Any]:
             "vmware": {"name": name, "instanceUuids": [f"5019AAAA-0000-0000-0000-{n:012d}"], "mor": f"vm-{n}",
                        "vcenterName": "vc.corp.example.test", "isPowered": True, "isTemplate": kw.pop("template", False),
                        "hypervisorType": kw.pop("hv", "VMWARE"), "folderPath": "DC > Prod"},
-            "replication": {"isEnabled": True, "replicationState": "REPLICATING"},
+            "replication": {"isEnabled": bool(kw.get("outgoing")), "replicationState": kw.get("state", "NOT_CONFIGURED"),
+                            "configurationsOutgoing": kw.pop("outgoing", [{"isSource": True, "isDisabled": True,
+                                                                           "replicationState": "NOT_CONFIGURED"}])},
             "snapshot": {"latest": {"createTime": ms(NOW - timedelta(hours=3))},
                          "latestReplicatedSnapshotTime": "1970-01-01T00:00:00.000Z"},
             "stat": {"sortedStats": [{"spaceUsedGiB": 100.123456, "spaceUsedPhysicalGiB": 40.0, "spaceProvisionedGiB": 200.0,
                                       "latencyTotalMs": 1.5, "operationsTotalIops": 12}]},
             "isLive": kw.pop("live", True), "isDeleted": kw.pop("deleted", False), "vmstoreName": "TEST-TT-01",
+            "vmstoreTintriUuid": kw.pop("on", A),
             "provisionedType": "THIN", "policyErrors": kw.pop("errors", [])}
 
 
-VMS = [vm(1, "TEST-APP-01"), vm(2, "_OLD_TEST-02", live=False), vm(3, "TEST-TPL", template=True),
-       vm(4, "TEST-DELETED", deleted=True), vm(5, "TEST-ERR-05", errors=[{"x": 1}, {"x": 2}]), vm(6, "TEST-HV-06", hv="HYPERV"),
+OLD = NOW - timedelta(days=2)
+VMS = [vm(1, "TEST-APP-01", state="UP_TO_DATE", outgoing=[repl()]), vm(2, "_OLD_TEST-02", live=False), vm(3, "TEST-TPL", template=True),
+       vm(4, "TEST-DELETED", deleted=True), vm(5, "TEST-ERR-05", errors=[{"x": 1}, {"x": 2}], state="RUNNING", outgoing=[repl("RUNNING", replicated=OLD)]),
+       vm(6, "TEST-HV-06", hv="HYPERV", outgoing=[repl("SOME_FAULT_STATE", paused=True), repl(disabled=True)]),
+       vm(7, "TEST-BACK-07", on=B, outgoing=[repl(dest="other-name", ip="192.0.2.1")]),
        {"vmware": {"name": "no uuid"}}]
 
 
@@ -211,37 +226,36 @@ async def test_paging_walks_every_page():
     assert len(res.records) + len(res.rejected) == 5
 
 
-async def test_replication_links_never_store_the_passphrase():
+async def test_replication_counts_come_from_the_vms_and_never_store_the_passphrase():
     conn, _, _ = make()
     res = await conn.collect("replication", None, True)
     assert len(res.records) == 2 and len(res.rejected) == 1
-    link = next(r for r in res.records if r.source_id == "RPL-1")
-    assert link.name == "TEST-TT-01 → TEST-TT-02" and link.attributes["vms_with_replication_error"] == 2
-    assert link.attributes["vms_lagging_over_threshold"] == 1 and link.attributes["fault_reasons"] is None
-    assert link.attributes["link_status"] == "UNKNOWN" and link.attributes["throttle_enabled"] is True
-    assert link.attributes["statistics_reported"] is True  # counters present, so they are believed
-    bare = next(r for r in res.records if r.source_id == "RPL-2")
-    assert bare.name == "bare link" and bare.attributes["vms_with_replication_error"] is None
+    link = next(r for r in res.records if r.source_id == "RPL-1").attributes
+    # TEST-APP-01 up to date, TEST-ERR-05 running but its newest snapshot has waited 3 h (> 120 min) to replicate,
+    # TEST-HV-06 in a state OpsIQ does not know (never counted as working) and paused; its disabled target is ignored
+    assert (link["vms_replicating"], link["vms_up_to_date"], link["vms_running"]) == (3, 1, 1)
+    assert (link["vms_with_replication_error"], link["vms_lagging_over_threshold"], link["vms_paused"]) == (1, 1, 1)
+    assert link["affected_vms"] == "TEST-ERR-05, TEST-HV-06" and link["link_status"] == "UNKNOWN"
+    assert link["oldest_replicated_snapshot_at"] == OLD.strftime("%Y-%m-%dT%H:%M:%SZ") and link["throttle_enabled"] is True
+    back = next(r for r in res.records if r.source_id == "RPL-2")  # matched by destination address, not by name
+    assert back.name == "TEST-TT-02 → TEST-TT-01" and back.attributes["vms_replicating"] == 1
+    assert back.attributes["vms_with_replication_error"] == 0 and back.attributes["affected_vms"] is None
     assert "SECRET-PASSPHRASE" not in repr(res.records)
-
-    # seen live: status UNKNOWN and every counter zero although VMs replicate -> "not reported", never a healthy 0
-    silent = [{**LINKS[0], "stat": {"sortedStats": [{"faultReasons": ["NO_FAULT"], "aggregatedLinkStatus": "UNKNOWN",
-              "numOfVmsWithReplError": 0, "numOfVmsLaggingOverThreshold": 0, "numOfVmsPaused": 0,
-              "numOfVmsReplicating": 0, "paused": False}]}}]
-    conn, _, _ = make({"/api/v310/replTopology": silent})
-    res = await conn.collect("replication", None, True)
-    at = res.records[0].attributes
-    assert at["statistics_reported"] is False and at["vms_replicating"] is None and at["vms_with_replication_error"] is None
-    assert any("no replication statistics" in w for w in res.warnings)
 
 
 async def test_virtual_machines_only_live_vms_become_assets():
     conn, _, _ = make()
     res = await conn.collect("virtual_machines", None, True)
     by = {r.name: r for r in res.records}
-    assert set(by) == {"TEST-APP-01", "_OLD_TEST-02", "TEST-TPL", "TEST-ERR-05", "TEST-HV-06"}
+    assert set(by) == {"TEST-APP-01", "_OLD_TEST-02", "TEST-TPL", "TEST-ERR-05", "TEST-HV-06", "TEST-BACK-07"}
     assert len(res.rejected) == 1 and len(res.skipped) == 1 and res.skipped[0].detail == {"count": 1}
-    assert res.source_reported_count == 7 and res.pagination_complete is True
+    assert res.source_reported_count == 8 and res.pagination_complete is True
+    assert (app.attributes["replication_target_count"], app.attributes["replication_targets"]) == (1, "test-tt-02") \
+        if (app := by["TEST-APP-01"]) else False
+    assert app.attributes["replication_lagging"] is False and by["TEST-ERR-05"].attributes["replication_lagging"] is True
+    assert by["TEST-HV-06"].attributes["replication_paused"] is True
+    assert by["_OLD_TEST-02"].attributes["replication_target_count"] == 0 and by["_OLD_TEST-02"].attributes["replication_lagging"] is None
+    assert "SECRET-PASSPHRASE" not in repr(res.records)
     app = by["TEST-APP-01"]
     assert app.asset_type == "virtual_machine"
     assert app.identifiers == {"vmware_instance_uuid": "5019aaaa-0000-0000-0000-000000000001", "vm_name": "TEST-APP-01"}

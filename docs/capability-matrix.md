@@ -230,7 +230,7 @@ was (or could not be) checked against.
 | Physical capacity and performance reserve per VMstore (`capacity`) | `supported` | GET /v310/datastore (latest statistics). |
 | Individual disks, fans, power supplies, temperatures (`hardware_components`) | `limited` | Global Center 5.0 returns controller-level state only (component lists are empty); component faults surface as Tintri alerts. |
 | Tintri alerts and notices (`alerts`) | `supported` | GET /v310/alert. Alert states seen: NEW, ACKNOWLEDGED; any other state is shown as unknown. |
-| Replication links: VMs in error, lagging or paused (`replication`) | `limited` | GET /v310/replTopology. The link status field read 'UNKNOWN' on every link in the output this was built from, so it is stored but not used for a check; the per-link VM error and lag counts are. |
+| Replication links: VMs in error, lagging or paused (`replication`) | `supported` | Links from GET /v310/replTopology; VM counts per link are built from each VM's own replication settings (GET /v310/vm) because Global Center 5.0 reports zero for its link counters. Working states seen: UP_TO_DATE, RUNNING; any other state counts as an error. |
 | Per-VM space, latest snapshot, replication state, policy errors (`virtual_machines`) | `supported` | GET /v310/vm. VMs are matched to vCenter VMs by VMware instance UUID. |
 | Licence expiry (`licences`) | `unsupported` | Only licence counts are exposed in the summary; not collected. |
 | Historic performance statistics (`performance_history`) | `unsupported` | Deliberately not collected; OpsIQ stores the latest sample only. |

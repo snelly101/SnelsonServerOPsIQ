@@ -124,6 +124,39 @@ def _chk(key: str, name: str, category: str, kind: str, evaluator: str, spec: di
             "freshness_minutes": 60, "remediation": remediation}
 
 
+REPLICATION_OK_STATES = ("UP_TO_DATE", "RUNNING")
+
+
+def _replication_targets(vm: dict[str, Any], now: datetime) -> list[dict[str, Any]]:
+    """One entry per enabled outgoing replication of a VM.
+
+    ``lagging``: the VM has a snapshot newer than the last one replicated to this target, and that
+    snapshot has been waiting longer than the alert threshold configured for the replication in
+    Tintri. ``state_ok``: True for UP_TO_DATE / RUNNING (the only working states seen), False for
+    any other state - an unrecognised state is never counted as working."""
+    out: list[dict[str, Any]] = []
+    latest_snapshot = _iso(_d(_d(vm.get("snapshot")).get("latest")).get("createTime"))
+    for cfg in _d(vm.get("replication")).get("configurationsOutgoing") or []:
+        if not isinstance(cfg, dict) or cfg.get("isSource") is False or cfg.get("isDisabled") is True:
+            continue
+        path = _d(cfg.get("path"))
+        link_name, dest_ip = _s(path.get("displayName")), _s(path.get("destinationIp"))
+        state = (_s(cfg.get("replicationState")) or "").upper() or None
+        if not (link_name or dest_ip) or state == "NOT_CONFIGURED":
+            continue
+        replicated = _iso(cfg.get("latestReplicatedSnapshotTime"))
+        threshold = _int(cfg.get("alertThresholdMinutes"))
+        lagging = False
+        if latest_snapshot and threshold and (replicated is None or replicated < latest_snapshot):
+            waiting = now - datetime.fromisoformat(latest_snapshot.replace("Z", "+00:00"))
+            lagging = waiting > timedelta(minutes=threshold)
+        out.append({"link_name": link_name, "destination_ip": dest_ip, "state": state,
+                    "state_ok": None if state is None else state in REPLICATION_OK_STATES,
+                    "paused": cfg.get("isPaused") is True, "lagging": lagging, "replicated_at": replicated,
+                    "threshold_minutes": threshold})
+    return out
+
+
 @register
 class TintriGlobalCenterConnector(Connector):
     type_key = "tintri_tgc"
@@ -155,10 +188,10 @@ class TintriGlobalCenterConnector(Connector):
                    "faults surface as Tintri alerts."),
         Capability("alerts", "Tintri alerts and notices", CapabilityStatus.SUPPORTED,
                    "GET /v310/alert. Alert states seen: NEW, ACKNOWLEDGED; any other state is shown as unknown."),
-        Capability("replication", "Replication links: VMs in error, lagging or paused", CapabilityStatus.LIMITED,
-                   "GET /v310/replTopology. Global Center 5.0 returns status UNKNOWN and zero counters for links "
-                   "although VMs are replicating; such links are shown as 'statistics not reported' and are not "
-                   "assessed. Per-VM replication state is collected with the virtual machines."),
+        Capability("replication", "Replication links: VMs in error, lagging or paused", CapabilityStatus.SUPPORTED,
+                   "Links from GET /v310/replTopology; VM counts per link are built from each VM's own "
+                   "replication settings (GET /v310/vm) because Global Center 5.0 reports zero for its link "
+                   "counters. Working states seen: UP_TO_DATE, RUNNING; any other state counts as an error."),
         Capability("virtual_machines", "Per-VM space, latest snapshot, replication state, policy errors",
                    CapabilityStatus.SUPPORTED,
                    "GET /v310/vm. VMs are matched to vCenter VMs by VMware instance UUID."),
@@ -217,19 +250,20 @@ class TintriGlobalCenterConnector(Connector):
              group="Storage alerts"),
         _chk("replication.vm_errors", "Replication link has VMs in error", "replication", "replication_link",
              "threshold",
-             {"field": "vms_with_replication_error", "value_type": "number", "operator": "gt", "missing": "not_applicable",
+             {"field": "vms_with_replication_error", "value_type": "number", "operator": "gt", "missing": "unknown",
               "title": "{value} VM(s) failing to replicate over {name}"},
-             "Number of VMs on the link that Tintri reports with a replication error. Links for which Global "
-             "Center returns no statistics are not assessed (shown as not reported), never as healthy.",
+             "Number of VMs replicating over the link whose replication state is anything other than up to date "
+             "or running. Counted from each VM's own replication settings.",
              "Check the link and the affected VMs' replication status in Global Center.", warning=0,
-             capability="replication", revision=2, group="Storage replication"),
+             capability="replication", revision=3, group="Storage replication"),
         _chk("replication.vm_lag", "Replication link has VMs lagging", "replication", "replication_link",
              "threshold",
-             {"field": "vms_lagging_over_threshold", "value_type": "number", "operator": "gt", "missing": "not_applicable",
+             {"field": "vms_lagging_over_threshold", "value_type": "number", "operator": "gt", "missing": "unknown",
               "title": "{value} VM(s) lagging over threshold on {name}"},
-             "Number of VMs on the link whose replica is older than their configured alert threshold.",
+             "Number of VMs with a snapshot that has been waiting to replicate over this link for longer than "
+             "the alert threshold set for that VM's replication in Tintri.",
              "Check link throughput and throttling, and the size of the changes being replicated.", warning=0,
-             capability="replication", revision=2, group="Storage replication"),
+             capability="replication", revision=3, group="Storage replication"),
         _chk("vm.policy_errors", "VM has Tintri policy errors", "virtual_machines", "storage_vm", "threshold",
              {"field": "policy_error_count", "value_type": "number", "operator": "gt", "missing": "unknown",
               "title": "{name} has {value} Tintri policy error(s)"},
@@ -466,9 +500,25 @@ class TintriGlobalCenterConnector(Connector):
 
     # ------------------------------------------------------------------ replication
     async def _replication(self) -> CategoryResult:
+        """Links come from ``replTopology``; what is happening on them comes from the VMs.
+
+        Seen live on Global Center 5.0: ``replTopology`` reports every link with status UNKNOWN and
+        all counters at zero while dozens of VMs replicate. The per-VM replication settings do
+        carry real state, so each link's counts are built from the VMs that replicate over it."""
         res = CategoryResult()
         names = await self._names()
-        unreported = 0
+        vms, _total, complete = await self._paged("/v310/vm")
+        res.pagination_complete = complete
+        now = datetime.now(UTC)
+        by_link: dict[tuple[str, str], list[tuple[str, dict[str, Any]]]] = {}
+        for vm in vms:
+            if vm.get("isDeleted") is True:
+                continue
+            src = _s(vm.get("vmstoreTintriUuid")) or ""
+            for target in _replication_targets(vm, now):
+                for key in {target["link_name"], target["destination_ip"]} - {None}:
+                    by_link.setdefault((src, str(key).lower()), []).append((_s(_d(vm.get("vmware")).get("name")) or "?", target))
+        matched = 0
         for raw in await self._list("/v310/replTopology"):
             lid = _uuid(raw)
             name = _s(raw.get("displayName")) or ""
@@ -476,21 +526,15 @@ class TintriGlobalCenterConnector(Connector):
                 res.rejected.append(RecordIssue(name or "?", "replication link without uuid"))
                 continue
             stat = _latest_stat(raw)
-            src = names.get(_s(raw.get("sourceClusterMemberId")) or "")
+            src_id = _s(raw.get("sourceClusterMemberId")) or ""
+            src = names.get(src_id)
             dst = names.get(_s(raw.get("destClusterMemberId")) or "")
             faults = [f for f in stat.get("faultReasons") or [] if isinstance(f, str) and f != "NO_FAULT"]
-            status = _s(stat.get("aggregatedLinkStatus"))
-            counts = {k: _int(stat.get(src_key)) for k, src_key in (
-                ("vms_with_replication_error", "numOfVmsWithReplError"),
-                ("vms_lagging_over_threshold", "numOfVmsLaggingOverThreshold"),
-                ("vms_paused", "numOfVmsPaused"), ("vms_replicating", "numOfVmsReplicating"))}
-            # Seen live on Global Center 5.0: every link reads status UNKNOWN with all counters 0 although
-            # VMs are replicating. Those zeros are "not reported", not "nothing wrong" - never show them
-            # as a healthy count.
-            reported = not ((status or "UNKNOWN").upper() == "UNKNOWN" and not any(counts.values()))
-            if not reported:
-                counts = dict.fromkeys(counts)
-                unreported += 1
+            members = by_link.get((src_id, name.lower())) or by_link.get((src_id, (_s(raw.get("destIp")) or "").lower())) or []
+            matched += len(members)
+            bad = sorted({n for n, m in members if m["state_ok"] is False})
+            lagging = sorted({n for n, m in members if m["lagging"]})
+            replicated = [m["replicated_at"] for _n, m in members if m["replicated_at"]]
             res.records.append(Record(
                 kind="replication_link", source_id=lid,
                 name=f"{src} → {dst}" if src and dst else name,
@@ -499,19 +543,24 @@ class TintriGlobalCenterConnector(Connector):
                     "direction": _s(raw.get("type")),
                     "source_vmstore": src,
                     "destination_vmstore": dst,
-                    "link_status": status,
-                    "statistics_reported": reported,
+                    "link_status": _s(stat.get("aggregatedLinkStatus")),
+                    "counts_basis": "per-VM replication settings",
                     "fault_reasons": ", ".join(faults) or None,
-                    **counts,
-                    "max_lag": _int(stat.get("maxLag")),
+                    "vms_replicating": len(members),
+                    "vms_up_to_date": sum(1 for _n, m in members if m["state"] == "UP_TO_DATE"),
+                    "vms_running": sum(1 for _n, m in members if m["state"] == "RUNNING"),
+                    "vms_with_replication_error": len(bad),
+                    "vms_lagging_over_threshold": len(lagging),
+                    "vms_paused": sum(1 for _n, m in members if m["paused"]),
+                    "affected_vms": ", ".join(sorted(set(bad) | set(lagging))[:15]) or None,
+                    "oldest_replicated_snapshot_at": min(replicated) if replicated else None,
                     "paused": _bool(stat.get("paused")),
                     "throttle_enabled": _bool(_d(raw.get("linkThrottle")).get("isEnabled")),
                     "tested_at": _iso(stat.get("testedWhen")),
                 },  # destPassphrase is deliberately never stored
             ))
-        if unreported:
-            res.warnings.append(f"Global Center returned no replication statistics for {unreported} link(s) (status "
-                                "UNKNOWN, all counters zero). Their VM counts are shown as not reported.")
+        res.warnings.append("VM counts per link are built from each VM's own replication settings; Global Center's "
+                            "link-level counters are not used (they read zero on this version).")
         return res
 
     # ------------------------------------------------------------------ virtual machines
@@ -521,6 +570,7 @@ class TintriGlobalCenterConnector(Connector):
         items, total, complete = await self._paged("/v310/vm")
         res.source_reported_count, res.pagination_complete = total, complete
         deleted = 0
+        now = datetime.now(UTC)
         for raw in items:
             vid = _uuid(raw)
             vmw = _d(raw.get("vmware"))
@@ -535,6 +585,7 @@ class TintriGlobalCenterConnector(Connector):
             stat = _latest_stat(raw)
             snap = _d(raw.get("snapshot"))
             repl = _d(raw.get("replication"))
+            targets = _replication_targets(raw, now)
             errors = raw.get("policyErrors")
             ids: dict[str, str] = {}
             instance = next((u for u in vmw.get("instanceUuids") or [] if isinstance(u, str) and u.strip()), None)
@@ -568,6 +619,11 @@ class TintriGlobalCenterConnector(Connector):
                     "latest_replicated_snapshot_at": _iso(snap.get("latestReplicatedSnapshotTime")),
                     "replication_enabled": _bool(repl.get("isEnabled")),
                     "replication_state": _s(repl.get("replicationState")),
+                    "replication_target_count": len(targets),
+                    "replication_targets": ", ".join(sorted({(x["link_name"] or x["destination_ip"]).split(":")[0]
+                                                             for x in targets})) or None,
+                    "replication_lagging": any(x["lagging"] for x in targets) if targets else None,
+                    "replication_paused": any(x["paused"] for x in targets) if targets else None,
                     "policy_error_count": len(errors) if isinstance(errors, list) else None,
                 },
             ))

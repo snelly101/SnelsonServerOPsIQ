@@ -46,7 +46,7 @@ called, and a Read Only account could not perform them anyway.
 | Disks, fans, power supplies, temperatures | Limited | TGC 5.0 returns empty component lists; component faults surface as alerts |
 | Physical capacity, performance reserve | Supported | latest sample |
 | Alerts and notices | Supported | states seen: `NEW`, `ACKNOWLEDGED`; any other is *unknown* |
-| Replication links | Limited | Tintri's link status reads `UNKNOWN` on TGC 5.0; VM error / lag counts are used instead |
+| Replication links | Supported | Links from `replTopology`; VM counts per link are built from each VM's own replication settings, because TGC 5.0 reports zero for its link counters |
 | Per-VM space, snapshots, replication, policy errors | Supported | |
 | Licence expiry | Not supported | only licence counts are exposed |
 | Performance history | Not supported | deliberately not collected |
@@ -80,3 +80,15 @@ Thresholds can be changed under Thresholds & Policies.
 Replication passphrases (`passphrase`, `destPassphrase`), which the API returns in clear text, are
 never stored, nor is the appliances' network configuration. A replication link's display name, as
 Tintri shows it, can contain the destination address and is kept.
+
+## How replication is judged
+
+Global Center 5.0 returns status `UNKNOWN` and zero counters for every replication link, even while
+VMs replicate over it. OpsIQ therefore counts from the VMs: each VM lists its outgoing replications
+with a destination, a state, an alert threshold and the time of the last replicated snapshot.
+
+* **VMs replicating** - VMs with an enabled outgoing replication over the link.
+* **In error** - replication state other than `UP_TO_DATE` or `RUNNING` (the only working states
+  seen). An unrecognised state is never counted as working.
+* **Lagging** - the VM has a snapshot newer than the last one replicated, and that snapshot has been
+  waiting longer than the alert threshold set for the replication in Tintri.
