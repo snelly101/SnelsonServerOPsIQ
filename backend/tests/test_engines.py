@@ -1217,3 +1217,38 @@ def test_assets_holding_records_from_the_same_platform_are_never_merged_automati
     with session_scope() as s:
         assert correlation.apply_rules(s, actor)["merged"] == 0
         assert len({r.asset_id for r in s.execute(select(SourceRecord)).scalars()}) == 2
+
+
+def test_phones_and_tablets_are_never_reported_as_missing_an_agent(instance):
+    """iOS / iPadOS / Android devices from Intune or Entra never run the RMM or security agent - even
+    when a device-category mapping has given one a computer asset type."""
+    from app.core.crypto import encrypt_secrets
+    from app.engines import bootstrap, coverage
+    from app.models import CheckDefinition, CheckState, IntegrationInstance, Issue
+    with session_scope() as s:
+        b = IntegrationInstance(type_key="fake2", name="RMM", config={}, secrets_encrypted=encrypt_secrets({"token": "x"}))
+        s.add(b)
+        s.add(CheckDefinition(key="coverage.test_rmm", name="Devices missing from RMM", integration_type="fake",
+                              category="coverage", record_kind="*", evaluator="coverage",
+                              spec={"population_asset_types": ["windows_laptop", "iphone"], "required_type": "fake2",
+                                    "severity": "warning"}, warning=None, critical=None, freshness_minutes=120))
+        s.flush()
+        bootstrap.sync_schedules(s, b)
+        b_id = b.id
+    FakeConnector.script = {"devices": CategoryResult(records=[
+        device(1, "LT-1", asset_type="windows_laptop"),
+        device(2, "Sam's iPhone", asset_type="iphone"),
+        device(3, "Mis-mapped iPad", asset_type="windows_laptop", platform="ios"),
+        device(4, "Pixel", asset_type="windows_laptop", os_name="Android")], source_reported_count=4),
+        "alerts": CategoryResult(source_reported_count=0), "volumes": CategoryResult(source_reported_count=0)}
+    collect(instance)
+    FakeConnector.script["devices"] = CategoryResult(source_reported_count=0)
+    collect(b_id)
+    with session_scope() as s:
+        coverage.evaluate_coverage(s)
+    with session_scope() as s:
+        st = s.execute(select(CheckState).join(CheckDefinition, CheckDefinition.id == CheckState.check_id)
+                       .where(CheckDefinition.key == "coverage.test_rmm")).scalar_one()
+        assert (st.assessed_count, st.affected_count) == (1, 1)
+        assert [i.title for i in s.execute(select(Issue).where(Issue.technical_state == "open")).scalars()] == \
+            ["Devices missing from RMM: LT-1"]

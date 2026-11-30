@@ -184,6 +184,18 @@ def evaluate_coverage(s: Session, now: datetime | None = None) -> int:
     return n
 
 
+MOBILE_ASSET_TYPES = {"iphone", "ipad", "android_phone", "android_tablet", "android"}
+MOBILE_PLATFORMS = {"ios", "ipados", "android"}
+
+
+def is_mobile(rec: SourceRecord) -> bool:
+    """Phones and tablets never run an RMM or endpoint-security agent, whatever asset type a device
+    category mapping gave them: they are outside every agent coverage check."""
+    attrs = rec.attributes or {}
+    seen = {str(attrs.get(k) or "").strip().lower() for k in ("platform", "os_platform", "os_name", "operating_system")}
+    return rec.asset_type in MOBILE_ASSET_TYPES or bool(seen & MOBILE_PLATFORMS)
+
+
 def _norm_name(v: object) -> str | None:
     if not v or not isinstance(v, str):
         return None
@@ -229,6 +241,10 @@ def _evaluate_population(s: Session, ev: Evaluation, spec: dict, excl: Exclusion
         if vdi_exempt and naming.matches(rec.name, vdi_exempt):
             ev.not_applicable += 1
             ev.cleared_ids[rec.id] = "name-identified (VDI) desktops are not expected on this platform (System Settings)"
+            continue
+        if is_mobile(rec):
+            ev.not_applicable += 1
+            ev.cleared_ids[rec.id] = "phones and tablets do not run this agent"
             continue
         ex = excl.match(rec, check.key)
         if ex is not None:
