@@ -647,7 +647,7 @@ class TintriGlobalCenterConnector(Connector):
                     "replication_target_count": len(targets),
                     "replication_targets": ", ".join(sorted({(x["link_name"] or x["destination_ip"]).split(":")[0]
                                                              for x in targets})) or None,
-                    "replica_schedule": _schedule_summary(targets[:1]) if targets else None,
+                    "replica_schedule": ", ".join(sorted({x["replica_schedule"] for x in targets if x["replica_schedule"]})) or None,
                     "replica_retention": _retention_summary(targets),
                     "replication_lagging": any(x["lagging"] for x in targets) if targets else None,
                     "replication_paused": any(x["paused"] for x in targets) if targets else None,

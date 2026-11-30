@@ -4,6 +4,7 @@
  */
 import { Link } from "react-router-dom";
 import { BackupPriorityPivot } from "./BackupPriorityPivot";
+import { TintriReplicaSchedules } from "./TintriReplicaSchedules";
 import { VmwareHierarchy } from "./VmwareHierarchy";
 import type { QuickFilter } from "@/components/table/DataTable";
 import { sel, type AttrCol, type DomainConfig, type DomainTab } from "./shared";
@@ -256,6 +257,7 @@ export const TINTRI_PAGE: DomainConfig = {
   ],
   tiles: [{ label: "VMstores disconnected", tab: "vmstores", field: "tgc_connected", values: ["false"], tone: "crit" }, { label: "Controller faults", tab: "vmstores", field: "controllers_ok", values: ["false"], tone: "crit" },
     { label: "New alerts", tab: "alerts", field: "is_open", values: ["true"], tone: "warn" }],
+  extraTabs: [{ id: "schedules", label: "Replica schedules", render: ({ instanceId }) => <TintriReplicaSchedules instanceId={instanceId} /> }],
 };
 
 export const NETWORK: DomainConfig = {

@@ -120,7 +120,8 @@ OLD = NOW - timedelta(days=2)
 VMS = [vm(1, "TEST-APP-01", state="UP_TO_DATE", outgoing=[repl()]), vm(2, "_OLD_TEST-02", live=False), vm(3, "TEST-TPL", template=True),
        vm(4, "TEST-DELETED", deleted=True), vm(5, "TEST-ERR-05", errors=[{"x": 1}, {"x": 2}], state="RUNNING", outgoing=[repl("RUNNING", replicated=OLD, schedule="daily scheduled", retention=4320)]),
        vm(6, "TEST-HV-06", hv="HYPERV", outgoing=[repl("SOME_FAULT_STATE", paused=True), repl(disabled=True)]),
-       vm(7, "TEST-BACK-07", on=B, outgoing=[repl(dest="other-name", ip="192.0.2.1")]),
+       vm(7, "TEST-BACK-07", on=B, outgoing=[repl(dest="other-name", ip="192.0.2.1"),
+                                             repl(dest="third:data:192.0.2.9", ip="192.0.2.9", schedule="daily scheduled")]),
        {"vmware": {"name": "no uuid"}}]
 
 
@@ -259,6 +260,7 @@ async def test_virtual_machines_only_live_vms_become_assets():
     assert by["TEST-HV-06"].attributes["replication_paused"] is True
     assert (app.attributes["replica_schedule"], app.attributes["replica_retention"]) == ("hourly scheduled", "12 h")
     assert by["_OLD_TEST-02"].attributes["replica_schedule"] is None
+    assert by["TEST-BACK-07"].attributes["replica_schedule"] == "daily scheduled, hourly scheduled"  # one per destination
     assert by["_OLD_TEST-02"].attributes["replication_target_count"] == 0 and by["_OLD_TEST-02"].attributes["replication_lagging"] is None
     assert "SECRET-PASSPHRASE" not in repr(res.records)
     app = by["TEST-APP-01"]
