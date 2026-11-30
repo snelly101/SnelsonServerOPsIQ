@@ -219,9 +219,20 @@ async def test_replication_links_never_store_the_passphrase():
     assert link.name == "TEST-TT-01 → TEST-TT-02" and link.attributes["vms_with_replication_error"] == 2
     assert link.attributes["vms_lagging_over_threshold"] == 1 and link.attributes["fault_reasons"] is None
     assert link.attributes["link_status"] == "UNKNOWN" and link.attributes["throttle_enabled"] is True
+    assert link.attributes["statistics_reported"] is True  # counters present, so they are believed
     bare = next(r for r in res.records if r.source_id == "RPL-2")
     assert bare.name == "bare link" and bare.attributes["vms_with_replication_error"] is None
     assert "SECRET-PASSPHRASE" not in repr(res.records)
+
+    # seen live: status UNKNOWN and every counter zero although VMs replicate -> "not reported", never a healthy 0
+    silent = [{**LINKS[0], "stat": {"sortedStats": [{"faultReasons": ["NO_FAULT"], "aggregatedLinkStatus": "UNKNOWN",
+              "numOfVmsWithReplError": 0, "numOfVmsLaggingOverThreshold": 0, "numOfVmsPaused": 0,
+              "numOfVmsReplicating": 0, "paused": False}]}}]
+    conn, _, _ = make({"/api/v310/replTopology": silent})
+    res = await conn.collect("replication", None, True)
+    at = res.records[0].attributes
+    assert at["statistics_reported"] is False and at["vms_replicating"] is None and at["vms_with_replication_error"] is None
+    assert any("no replication statistics" in w for w in res.warnings)
 
 
 async def test_virtual_machines_only_live_vms_become_assets():
