@@ -1298,3 +1298,27 @@ def test_ages_in_issue_titles_read_in_hours_and_days():
     assert title({"value_type": "age_minutes", "title": "{name} last contacted {value} min ago"}, 200) == "HQ-CV-01 last contacted 3 hours ago"
     # other kinds of value are left exactly as they are
     assert title({"value_type": "number", "title": "{name} has {value} minutes of lag"}, 500) == "HQ-CV-01 has 500 minutes of lag"
+
+
+def test_open_issues_are_reworded_at_start_up_without_waiting_for_the_next_evaluation(instance):
+    from app.engines import bootstrap
+    from app.models import CheckDefinition, Issue
+    with session_scope() as s:
+        s.add(CheckDefinition(key="fake.device.age", name="Device contact age", integration_type="fake", category="devices",
+                              record_kind="device", evaluator="threshold", warning=60, critical=None, freshness_minutes=120,
+                              spec={"field": "last_contact_at", "value_type": "age_minutes", "operator": "gt",
+                                    "title": "{name} last made contact {value} minutes ago"}))
+    old = (utcnow() - timedelta(days=316)).isoformat()
+    FakeConnector.script["devices"] = CategoryResult(records=[device(1, "OLD-SRV", last_contact_at=old)], source_reported_count=1)
+    collect(instance)
+    with session_scope() as s:
+        issue = s.execute(select(Issue).where(Issue.title.like("OLD-SRV last made contact%"))).scalar_one()
+        assert issue.title == "OLD-SRV last made contact 316 days ago"
+        issue.title = "OLD-SRV last made contact 455020.5 minutes ago"  # as written by the release before
+        value = issue.evidence["value"]
+    with session_scope() as s:
+        assert bootstrap.seed(s)["issue_titles_reworded"] == 1
+    with session_scope() as s:
+        issue = s.execute(select(Issue).where(Issue.title.like("OLD-SRV last made contact%"))).scalar_one()
+        assert issue.title == "OLD-SRV last made contact 316 days ago" and issue.evidence["value"] == value
+        assert bootstrap.seed(s)["issue_titles_reworded"] == 0

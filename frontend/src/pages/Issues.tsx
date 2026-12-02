@@ -92,6 +92,9 @@ export function Issues() {
         {r.origin === "native" && <Badge tone="outline" className="ml-2">Vendor alert</Badge>}
       </div>
     ) },
+    { id: "asset", header: "Asset", width: 170, cell: (r) => r.asset_id
+      ? <Link to={`/assets/${r.asset_id}`} onClick={(e) => e.stopPropagation()} className="text-accent hover:underline" title="Open the unified asset">{r.asset_name || "Open asset"}</Link>
+      : <span className="text-fg-subtle" title="This issue is not about a device in the unified inventory">—</span> },
     { id: "technical", header: "Technical state", sortKey: "technical_state", width: 120, cell: (r) => <TechnicalStateTag issue={r} /> },
     { id: "classification", header: "Classification", width: 150, cell: (r) => <span className="text-xs">{CLASSIFICATION_LABELS[r.classification] ?? r.classification}{r.recurrence_count > 0 && r.classification !== "recurring" ? <span className="text-fg-subtle"> · recurred ×{r.recurrence_count}</span> : null}</span> },
     { id: "workflow", header: "Workflow", sortKey: "workflow_state", width: 140, defaultHidden: true, cell: (r) => <span className="text-xs">{WORKFLOW_LABELS[r.workflow_state] ?? r.workflow_state}</span> },

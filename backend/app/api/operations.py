@@ -436,8 +436,14 @@ def _add_ninjaone_contact(db: Session, items: list[dict]) -> list[dict]:
             SourceRecord.asset_id.in_(asset_ids), SourceRecord.integration_type == "ninjaone", SourceRecord.kind == "device",
             SourceRecord.missing_since.is_(None)).group_by(SourceRecord.asset_id)
         seen = {str(a): t for a, t in db.execute(q) if t}
+    names: dict[str, tuple[str, str]] = {}
+    if asset_ids:
+        names = {str(a): (n, at) for a, n, at in db.execute(
+            select(Asset.id, Asset.display_name, Asset.asset_type).where(Asset.id.in_(asset_ids)))}
     for i in items:
         i["ninjaone_last_contact_at"] = seen.get(i.get("asset_id") or "")
+        # the unified asset behind the issue (None for issues that are not about a device)
+        i["asset_name"], i["asset_type"] = names.get(i.get("asset_id") or "", (None, None))
     return items
 
 

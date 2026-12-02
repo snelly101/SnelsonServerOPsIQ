@@ -90,6 +90,8 @@ def test_every_read_endpoint_responds(client, instance):
     assert client.get("/api/records?q=SN000001").json()["total"] == 1  # identifier search
     assert client.get("/api/issues?sort=-ninjaone_last_contact_at").status_code == 200
     assert "ninjaone_last_contact_at" in client.get("/api/issues").json()["items"][0]
+    first = client.get("/api/issues").json()["items"][0]
+    assert "asset_name" in first and (first["asset_name"] is not None) == (first["asset_id"] is not None)
     assert "ninjaone_last_contact_at" in client.get("/api/issues?format=csv").text.splitlines()[0]
     assert client.get("/api/records?kind=device&f.last_contact_at__older_than_days=0.05").json()["total"] == 1  # the 3h-old one
     assert client.get("/api/records?kind=device&f.last_contact_at__within_days=0.05").json()["total"] == 2

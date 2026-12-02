@@ -16,7 +16,7 @@ from datetime import datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core import audit
@@ -90,6 +90,33 @@ def _title(ev, f) -> str:
         except (KeyError, IndexError, ValueError):
             pass
     return f"{ev.check.name}: {f.record.name or f.record.source_id}"[:512]
+
+
+def refresh_age_titles(s: Session) -> int:
+    """Re-word the titles of issues that are already open, so a release that changes how ages are
+    written takes effect at once instead of waiting for each check's next evaluation. Only the
+    wording changes: the stored value, severity and history are untouched."""
+    from types import SimpleNamespace
+
+    from app.models import CheckDefinition, IntegrationInstance, SourceRecord
+    n = 0
+    rows = s.execute(
+        select(Issue, CheckDefinition, SourceRecord, IntegrationInstance)
+        .join(CheckDefinition, CheckDefinition.id == Issue.check_id)
+        .join(SourceRecord, SourceRecord.id == Issue.source_record_id)
+        .join(IntegrationInstance, IntegrationInstance.id == Issue.instance_id)
+        .where(Issue.technical_state.in_(("open", "unknown")),
+               func.jsonb_extract_path_text(CheckDefinition.spec, "value_type") == "age_minutes"))
+    for issue, check, rec, inst in rows:
+        value = (issue.evidence or {}).get("value")
+        if not isinstance(value, int | float) or isinstance(value, bool):
+            continue
+        title = _title(SimpleNamespace(check=check, instance=inst),
+                       SimpleNamespace(record=rec, value=value, threshold=(issue.evidence or {}).get("threshold")))
+        if title != issue.title:
+            issue.title = title
+            n += 1
+    return n
 
 
 def apply_evaluation(s: Session, ev, now: datetime) -> dict[str, int]:

@@ -81,6 +81,8 @@ export interface Issue {
   instance_id: string | null;
   instance_name: string | null;
   asset_id: string | null;
+  asset_name?: string | null;
+  asset_type?: string | null;
   source_record_id: number | null;
   check_id: string | null;
   recurrence_count: number;

@@ -23,7 +23,8 @@ def seed(s: Session) -> dict:
         s.add(sched)
     for inst in s.execute(select(IntegrationInstance).where(IntegrationInstance.deleted_at.is_(None))).scalars():
         sync_schedules(s, inst)
-    return {"checks_added": n_checks, "rules_added": n_rules}
+    from app.engines import issues
+    return {"checks_added": n_checks, "rules_added": n_rules, "issue_titles_reworded": issues.refresh_age_titles(s)}
 
 
 def sync_schedules(s: Session, inst: IntegrationInstance) -> None:
