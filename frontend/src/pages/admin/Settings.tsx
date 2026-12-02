@@ -22,14 +22,19 @@ export function Settings() {
   const [hour, setHour] = useState("14");
   const [vdiPrefixes, setVdiPrefixes] = useState("");
   const [vdiDays, setVdiDays] = useState("7");
+  const [cur, setCur] = useState({ server_agent: "7", server_comp: "48", workstation_agent: "7", workstation_comp: "48" });
   useEffect(() => {
     if (!q.data) return;
+    const tc = q.data.trend_currency?.value ?? {};
+    setCur({ server_agent: String(tc.server?.agent_days ?? 7), server_comp: String(tc.server?.component_hours ?? 48),
+      workstation_agent: String(tc.workstation?.agent_days ?? 7), workstation_comp: String(tc.workstation?.component_hours ?? 48) });
     setVdiPrefixes((q.data.vdi?.value?.name_prefixes ?? []).join("\n"));
     setVdiDays(String(q.data.vdi?.value?.purge_superseded_after_days ?? 7));
     setHd({ number_pattern: q.data.helpdesk?.value?.number_pattern ?? "", url_template: q.data.helpdesk?.value?.url_template ?? "" });
     setThr(String(q.data.correlation?.value?.auto_link_threshold ?? 0.85));
     setHour(String(q.data.daily_review?.value?.reminder_hour ?? 14));
   }, [q.data]);
+  const curBad = (v: string, max: number) => { const n = Number(v); return v.trim() === "" || !Number.isInteger(n) || n < 0 || n > max; };
   let re: RegExp | null = null;
   let reErr = "";
   try { re = new RegExp(hd.number_pattern || DEFAULT_PATTERN); } catch (e) { reErr = (e as Error).message; }
@@ -97,6 +102,26 @@ export function Settings() {
                 </ul>
                 {edit && <div className="flex justify-end"><Button variant="primary" loading={act.busy} disabled={!vdiValid}
                   onClick={() => put("vdi", { name_prefixes: prefixList, purge_superseded_after_days: vd }, prefixList.length ? `Saved. ${prefixList.length} prefix${prefixList.length === 1 ? "" : "es"} apply from the next collection; existing duplicates are folded together within about five minutes.` : "VDI prefixes cleared")}>Save</Button></div>}
+              </div>
+            </Card>
+            <Card>
+              <CardHeader title="Endpoint protection: update allowances"
+                description="How long a Trend agent or its protection components may be out of date before it is reported, set separately for servers and workstations. A device is only reported if it has also been online (in Trend or NinjaOne) within the same period. Used by the Endpoint Protection screens and by the two agent / component checks." />
+              <div className="p-3.5 space-y-3">
+                <div className="grid gap-3 sm:grid-cols-2">
+                  {(["server", "workstation"] as const).map((c) => (
+                    <div key={c} className="rounded border border-border p-3 space-y-3">
+                      <div className="text-sm font-medium">{c === "server" ? "Servers" : "Workstations"}</div>
+                      <Field label="Agent out of date for more than (days)" hint="0 reports it as soon as it is seen out of date." error={curBad(cur[`${c}_agent`], 365) ? "Whole number, 0 to 365" : undefined}>{(i) =>
+                        <Input id={i} type="number" min={0} max={365} className="w-28" disabled={!edit} value={cur[`${c}_agent`]} onChange={(e) => setCur({ ...cur, [`${c}_agent`]: e.target.value })} />}</Field>
+                      <Field label="Components not updated for more than (hours)" hint="48 = two days." error={curBad(cur[`${c}_comp`], 8760) ? "Whole number, 0 to 8760" : undefined}>{(i) =>
+                        <Input id={i} type="number" min={0} max={8760} className="w-28" disabled={!edit} value={cur[`${c}_comp`]} onChange={(e) => setCur({ ...cur, [`${c}_comp`]: e.target.value })} />}</Field>
+                    </div>
+                  ))}
+                </div>
+                <p className="text-xs text-fg-muted">Changes apply to the screens immediately and to issues at the next check evaluation (within a few minutes). Devices Trend has not classed as server or workstation use the workstation allowance.</p>
+                {edit && <div className="flex justify-end"><Button variant="primary" loading={act.busy} disabled={curBad(cur.server_agent, 365) || curBad(cur.workstation_agent, 365) || curBad(cur.server_comp, 8760) || curBad(cur.workstation_comp, 8760)}
+                  onClick={() => put("trend_currency", { server: { agent_days: Number(cur.server_agent), component_hours: Number(cur.server_comp) }, workstation: { agent_days: Number(cur.workstation_agent), component_hours: Number(cur.workstation_comp) } }, "Update allowances saved")}>Save</Button></div>}
               </div>
             </Card>
             <Card>

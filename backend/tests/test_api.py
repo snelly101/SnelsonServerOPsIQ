@@ -420,4 +420,22 @@ def test_trend_agent_currency_screen_data(client):
     assert by["COMP-OFFLINE"]["components_verdict"] == "offline" and by["COMP-SEEN-BY-NINJA"]["components_verdict"] == "overdue"
     assert by["COMP-SEEN-BY-NINJA"]["ninjaone_last_contact_at"] and by["AGENT-OVERDUE"]["asset_name"] == "AGENT-OVERDUE"
     assert body["summary"]["agent_overdue"] == 1 and body["summary"]["components_overdue"] == 1
+    assert body["summary"]["allowances"]["server"] == {"agent_days": 7, "component_hours": 48}
+
+    # tolerances are changed in the app, separately for servers and workstations
+    with session_scope() as s:
+        for r in s.query(SourceRecord).filter(SourceRecord.integration_type == "trend_vision_one"):
+            r.attributes = {**r.attributes, "endpoint_class": "server" if r.name == "AGENT-OVERDUE" else "workstation"}
+    assert names("&endpoint_class=server") == ["AGENT-OVERDUE"] and "AGENT-OVERDUE" not in names("&endpoint_class=workstation")
+    login(client, "administrator")
+    bad = client.put("/api/settings/trend_currency", json={"value": {"server": {"agent_days": -1}}})
+    assert bad.status_code == 400 and "server agent days" in bad.json()["detail"]
+    ok = client.put("/api/settings/trend_currency",
+                    json={"value": {"server": {"agent_days": 14, "component_hours": 24}, "workstation": {"agent_days": 1, "component_hours": 48}}})
+    assert ok.status_code == 200
+    assert client.get("/api/settings").json()["trend_currency"]["value"]["server"]["agent_days"] == 14
+    by = {i["name"]: i for i in client.get("/api/security/trend-agents?page_size=50").json()["items"]}
+    assert by["AGENT-OVERDUE"]["agent_verdict"] == "recent"   # a server 10 days out of date is now inside its 14 days
+    assert by["AGENT-RECENT"]["agent_verdict"] == "overdue"   # a workstation 2 days out of date is past its 1 day
+    assert by["AGENT-OVERDUE"]["agent_allowance_days"] == 14 and by["AGENT-RECENT"]["agent_allowance_days"] == 1
     assert "agent_verdict" in client.get("/api/security/trend-agents?format=csv").text.splitlines()[0]

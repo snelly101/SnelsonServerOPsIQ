@@ -5,6 +5,7 @@ import { Badge, RelativeTime } from "@/components/ui/misc";
 import { Tooltip } from "@/components/ui/tooltip";
 
 interface Row {
+  agent_allowance_days: number; components_allowance_hours: number;
   id: number; name: string; asset_id: string | null; asset_name: string | null; endpoint_class: string | null;
   agent_version: string | null; agent_version_status: string | null; agent_out_of_date_since: string | null; agent_verdict: Verdict;
   agent_release: string | null; agent_release_latest: string | null; agent_releases_behind: number | null;
@@ -30,12 +31,16 @@ function VerdictBadge({ v, allowance }: { v: Verdict; allowance: string }) {
   return <Tooltip content={d.tip(allowance)}><span><Badge className={d.cls}>{d.label}</Badge></span></Tooltip>;
 }
 
-export function TrendAgentCurrency({ instanceId }: { instanceId: string }) {
+const days = (n: number) => `${n} day${n === 1 ? "" : "s"}`;
+const hours = (n: number) => (n % 24 === 0 && n >= 48 ? `${n} hours (${n / 24} days)` : `${n} hour${n === 1 ? "" : "s"}`);
+
+export function TrendAgentCurrency({ instanceId, endpointClass }: { instanceId: string; endpointClass: "server" | "workstation" }) {
+  const what = endpointClass === "server" ? "servers" : "workstations";
   const columns: Column<Row>[] = [
     { id: "asset", header: "Asset", sortKey: "name", pinned: true, minWidth: 180, cell: (r) => r.asset_id
       ? <Link to={`/assets/${r.asset_id}`} onClick={(e) => e.stopPropagation()} className="font-medium text-accent hover:underline" title="Open the unified asset">{r.asset_name || r.name}</Link>
       : <Link to={`/records/${r.id}`} onClick={(e) => e.stopPropagation()} className="font-medium hover:underline" title="Not matched to an asset yet - opens the Trend record">{r.name}</Link> },
-    { id: "agent", header: "Agent", sortKey: "agent_verdict", width: 220, cell: (r) => <VerdictBadge v={r.agent_verdict} allowance="7 days" /> },
+    { id: "agent", header: "Agent", sortKey: "agent_verdict", width: 220, cell: (r) => <VerdictBadge v={r.agent_verdict} allowance={days(r.agent_allowance_days)} /> },
     { id: "agent_status", header: "Agent status (Trend)", sortKey: "agent_version_status", width: 170, cell: (r) => <span className="text-xs">{r.agent_version_status ? AGENT_STATUS[r.agent_version_status] ?? r.agent_version_status : "—"}</span> },
     { id: "agent_version", header: "Agent version", sortKey: "agent_version", width: 130, cell: (r) => <span className="tabular text-xs">{r.agent_version ?? "—"}</span> },
     { id: "agent_release", header: "Agent release", sortKey: "agent_release", width: 110, cell: (r) => <span className="tabular text-xs">{r.agent_release ?? "—"}</span> },
@@ -44,7 +49,7 @@ export function TrendAgentCurrency({ instanceId }: { instanceId: string }) {
       ? <Tooltip content="Trend did not report which release this endpoint is on, or it is not one of the releases currently offered."><span className="text-fg-subtle">—</span></Tooltip>
       : <span className={r.agent_releases_behind > 0 ? "tabular font-medium text-warn" : "tabular text-fg-muted"}>{r.agent_releases_behind}</span> },
     { id: "agent_since", header: "Agent out of date since", sortKey: "agent_out_of_date_since", width: 160, cell: (r) => r.agent_out_of_date_since ? <RelativeTime value={r.agent_out_of_date_since} /> : <span className="text-fg-subtle">—</span> },
-    { id: "components", header: "Components", sortKey: "components_verdict", width: 220, cell: (r) => <VerdictBadge v={r.components_verdict} allowance="48 hours" /> },
+    { id: "components", header: "Components", sortKey: "components_verdict", width: 220, cell: (r) => <VerdictBadge v={r.components_verdict} allowance={hours(r.components_allowance_hours)} /> },
     { id: "components_updated", header: "Components last updated", sortKey: "components_updated_at", width: 170, cell: (r) => r.components_updated_at ? <RelativeTime value={r.components_updated_at} />
       : r.components_out_of_date_since ? <Tooltip content="Trend did not give an update time; this is when OpsIQ first saw the components out of date."><span className="text-fg-muted">seen outdated <RelativeTime value={r.components_out_of_date_since} /></span></Tooltip>
       : <span className="text-fg-subtle">—</span> },
@@ -54,18 +59,19 @@ export function TrendAgentCurrency({ instanceId }: { instanceId: string }) {
     { id: "class", header: "Class", sortKey: "endpoint_class", width: 110, defaultHidden: true, cell: (r) => <span className="text-xs">{r.endpoint_class ?? "—"}</span> },
   ];
   const filters: FilterDef[] = [
-    { key: "hide_recent", label: "Hide within allowance", type: "checkbox", placeholder: "Leave out anything that has been out of date for less than its allowance: 48 hours for components, 7 days for the agent." },
+    { key: "hide_recent", label: "Hide within allowance", type: "checkbox", placeholder: `Leave out ${what} that have been out of date for less than their allowance (set under System Settings).` },
     { key: "hide_offline", label: "Hide devices not online", type: "checkbox", placeholder: "Leave out devices that have not been online in Trend or NinjaOne within that same period - they could not have updated." },
     { key: "state", label: "Show", type: "select", options: [{ value: "out_of_date", label: "Out of date only" }, { value: "all", label: "Every endpoint" }] },
   ];
   return (
     <>
-      <DataTable<Row> tableId="trend-agent-currency" endpoint="/security/trend-agents" columns={columns} rowKey={(r) => r.id}
-        baseParams={{ instance_id: instanceId || undefined }} filters={filters} defaultFilters={{ hide_recent: "true", hide_offline: "true", state: "out_of_date" }}
-        defaultSort="name" searchable="Search endpoint name" exportName="opsiq-trend-agents"
+      <DataTable<Row> tableId={`trend-agent-currency-${endpointClass}`} endpoint="/security/trend-agents" columns={columns} rowKey={(r) => r.id}
+        baseParams={{ instance_id: instanceId || undefined, endpoint_class: endpointClass }} filters={filters} defaultFilters={{ hide_recent: "true", hide_offline: "true", state: "out_of_date" }}
+        defaultSort="name" searchable="Search endpoint name" exportName={`opsiq-trend-agents-${what}`}
         emptyTitle="Nothing is out of date" emptyBody="No endpoint matches the current view. Untick the boxes above to include devices that are within their allowance or have not been online." />
       <p className="mt-2 text-2xs text-fg-subtle">
-        With both boxes ticked this list is exactly what raises issues: an agent out of date for more than 7 days, or components last updated more than 48 hours ago, on a device that has been online (in Trend or NinjaOne) in that time.
+        With both boxes ticked this list is exactly what raises issues for {what}: an agent out of date, or components not updated, for longer than the allowance, on a device that has been online (in Trend or NinjaOne) in that time.
+        Allowances are set separately for servers and workstations under <Link className="underline" to="/admin/settings">System Settings</Link>; hover a status to see the one applied.
         “Agent out of date since” is when OpsIQ first saw it out of date - Trend does not provide that date.
         “Latest available” is the newest agent release Trend currently offers (releases are named by month, e.g. 202408) and “Releases behind” counts how far the device is from it. That is information only:
         a device your version control policy deliberately holds back is still compliant, and it is Trend’s own agent status that decides whether an issue is raised.

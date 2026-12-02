@@ -1457,3 +1457,37 @@ def test_out_of_date_is_only_reported_after_its_allowance_and_only_for_devices_t
     collect(rmm)
     collect_devices()
     assert state() == (3, 2, ["Agent out of date: ONLINE-OLD", "Agent out of date: SEEN-BY-RMM"])
+
+
+def test_currency_checks_use_the_allowance_set_for_the_device_class(instance):
+    """Servers and workstations have their own tolerances, changed in System Settings."""
+    from app.engines import currency, liveness
+    from app.models import CheckDefinition, Issue, SystemSetting
+    with session_scope() as s:
+        s.add(CheckDefinition(key="fake.device.currency", name="Agent out of date", integration_type="fake", category="devices",
+                              record_kind="device", evaluator="state", warning=None, critical=None, freshness_minutes=120,
+                              spec={"field": "agent_state", "healthy": ["current"], "warning": ["old"], "critical": [],
+                                    "missing": "not_applicable", "currency": "agent", "since_fields": ["old_since"]}))
+    since = (utcnow() - timedelta(days=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    gone = (utcnow() - timedelta(days=30)).isoformat()
+
+    def run():
+        FakeConnector.script["devices"] = CategoryResult(records=[
+            device(1, "SRV", agent_state="old", old_since=since, endpoint_class="server"),
+            device(2, "WKS", agent_state="old", old_since=since, endpoint_class="workstation"),
+            device(3, "WKS-OFF", agent_state="old", old_since=since, endpoint_class="workstation", last_contact_at=gone)],
+            source_reported_count=3)
+        liveness.reset_cache()
+        collect(instance)
+        with session_scope() as s:
+            return sorted(i.title for i in s.execute(select(Issue).where(Issue.technical_state == "open")).scalars()
+                          if i.title.startswith("Agent out of date"))
+
+    assert run() == []  # 5 days out of date: inside the default 7 days for both classes
+    with session_scope() as s:
+        s.merge(SystemSetting(key=currency.SETTING_KEY, value={"server": {"agent_days": 3, "component_hours": 48},
+                                                               "workstation": {"agent_days": 10, "component_hours": 48}}))
+    assert run() == ["Agent out of date: SRV"]  # servers now get 3 days, workstations 10
+    with session_scope() as s:
+        s.merge(SystemSetting(key=currency.SETTING_KEY, value={"server": {"agent_days": 3}, "workstation": {"agent_days": 2}}))
+    assert run() == ["Agent out of date: SRV", "Agent out of date: WKS"]  # the workstation offline for 30 days is never blamed

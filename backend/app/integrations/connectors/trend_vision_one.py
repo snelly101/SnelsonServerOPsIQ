@@ -58,8 +58,6 @@ REGION_HOSTS = {
 _SERVER_OS_MARKERS = ("server", "linux", "red hat", "rhel", "ubuntu", "centos", "debian", "suse", "oracle",
                       "amazon", "rocky", "alma", "aix", "solaris")
 _RELATIVE_RELEASE = re.compile(r"n(?:\s*-\s*(\d+))?")
-AGENT_GRACE_DAYS = 7  # an agent may lag the latest version this long before it is reported
-COMPONENT_GRACE_DAYS = 2  # components (patterns / engines): 48 hours
 AGENT_CURRENT = ("latestVersion", "controlledLatestVersion")
 AGENT_OUT_OF_DATE = ("updateRecommended", "updateFailed", "osVersionNotSupported", "agentEndOfLife")
 COMPONENTS_CURRENT = ("latestVersion", "controlledLatestVersion")
@@ -247,11 +245,12 @@ class TrendVisionOneConnector(Connector):
             # agent has been out of date for 7 days, and only for devices that have been online in that
             # time (their security or RMM agent has been in contact) - a machine that is switched off
             # cannot update and is not a fault of the agent.
-            "revision": 2,
-            "name": "Security agent out of date for more than 7 days",
+            "revision": 3,
+            "name": "Security agent out of date beyond its allowance",
             "description": "Trend reports the agent as not on the latest version (update recommended, update "
                            "failed, OS version not supported, or end of life) and OpsIQ has seen it that way "
-                           "for more than 7 days. Only devices that have been online in the last 7 days - in "
+                           "for longer than the allowance set in System Settings (default 7 days; servers and "
+                           "workstations separately). Only devices that have been online in that period - in "
                            "Trend or NinjaOne - are assessed. Trend's 'unknownVersions' is reported as unknown.",
             "group_label": "Endpoint protection", "category": "endpoints", "record_kind": "endpoint",
             "capability_key": "endpoints.inventory", "evaluator": "state",
@@ -259,11 +258,10 @@ class TrendVisionOneConnector(Connector):
                      "healthy": ["latestVersion", "controlledLatestVersion"],
                      "warning": ["updateRecommended", "updateFailed", "osVersionNotSupported"],
                      "critical": ["agentEndOfLife"], "missing": "not_applicable",
-                     "grace": {"fields": ["agent_out_of_date_since"], "days": AGENT_GRACE_DAYS},
+                     "currency": "agent", "since_fields": ["agent_out_of_date_since"],
                      "title": "Trend agent on {name} is out of date: {value}"},
             "warning": None, "critical": None,
-            "applicability": [{"field": "@last_live_at", "op": "within_days", "value": AGENT_GRACE_DAYS}],
-            "ensure_conditions": [{"field": "@last_live_at", "op": "within_days", "value": AGENT_GRACE_DAYS}],
+            "applicability": [],
             "freshness_minutes": 60,
             "remediation": "Open the endpoint in Trend Vision One Endpoint Inventory and follow the agent "
                            "update guidance shown there.",
@@ -271,22 +269,22 @@ class TrendVisionOneConnector(Connector):
         {
             "key": "trend_vision_one.endpoint.component_version",
             # Revision 2: 48 hour allowance, and "online" now means seen by Trend or NinjaOne in that time.
-            "revision": 2,
-            "name": "Protection components out of date for more than 48 hours",
+            "revision": 3,
+            "name": "Protection components out of date beyond their allowance",
             "description": "Trend reports the protection components (patterns / engines) as outdated and they "
-                           "were last updated more than 48 hours ago. Only devices that have been online in "
-                           "the last 48 hours - in Trend or NinjaOne - are assessed: a machine that is "
-                           "switched off cannot update.",
+                           "were last updated longer ago than the allowance set in System Settings (default "
+                           "48 hours; servers and workstations separately). Only devices that have been online "
+                           "in that period - in Trend or NinjaOne - are assessed: a machine that is switched "
+                           "off cannot update.",
             "group_label": "Endpoint protection", "category": "endpoints", "record_kind": "endpoint",
             "capability_key": "endpoints.component_versions", "evaluator": "state",
             "spec": {"field": "component_version", "healthy": ["latestVersion", "controlledLatestVersion"],
                      "warning": ["outdatedVersion"], "critical": [], "missing": "not_applicable",
-                     "grace": {"fields": ["components_updated_at", "components_out_of_date_since"],
-                               "days": COMPONENT_GRACE_DAYS},
+                     "currency": "components",
+                     "since_fields": ["components_updated_at", "components_out_of_date_since"],
                      "title": "Protection components on {name} are out of date"},
             "warning": None, "critical": None,
-            "applicability": [{"field": "@last_live_at", "op": "within_days", "value": COMPONENT_GRACE_DAYS}],
-            "ensure_conditions": [{"field": "@last_live_at", "op": "within_days", "value": COMPONENT_GRACE_DAYS}],
+            "applicability": [],
             "freshness_minutes": 60,
             "remediation": "Check the component update policy and the endpoint's route to the update source.",
         },

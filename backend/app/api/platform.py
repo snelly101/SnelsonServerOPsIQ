@@ -252,12 +252,15 @@ SETTING_KEYS = {
     "correlation": "Asset correlation thresholds",
     "daily_review": "Daily review reminder",
     "vdi": "Name-identified devices (VDI desktops): computer-name prefixes",
+    "trend_currency": "Endpoint protection: how long an agent or its components may be out of date before it is reported",
 }
 
 
 @router.get("/settings", tags=["settings"])
 def get_settings_all(user: User = Depends(read), db: Session = Depends(get_db)):
     rows = {s.key: s.value for s in db.execute(select(SystemSetting).where(SystemSetting.key.in_(SETTING_KEYS))).scalars()}
+    from app.engines import currency
+    rows["trend_currency"] = currency.settings(db)  # always complete: stored values over the defaults
     return {k: {"description": d, "value": rows.get(k, {})} for k, d in SETTING_KEYS.items()}
 
 
@@ -289,6 +292,12 @@ def put_setting(key: str, body: SettingIn, user: User = Depends(require("setting
         body.value = {"name_prefixes": sorted({p.strip() for p in prefixes}), "purge_superseded_after_days": days,
                       "exempt_checks": body.value.get("exempt_checks", naming.DEFAULT_EXEMPT_CHECKS),
                       "exempt_platforms": body.value.get("exempt_platforms", naming.DEFAULT_EXEMPT_PLATFORMS)}
+    if key == "trend_currency":
+        from app.engines import currency
+        try:
+            body.value = currency.validate(body.value)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
     cur = db.get(SystemSetting, key)
     before = cur.value if cur else None
     if cur is None:

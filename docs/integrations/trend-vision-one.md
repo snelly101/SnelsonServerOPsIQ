@@ -110,3 +110,8 @@ behind the device is. This needs one more role permission on the API key - *Endp
 Configuration > Version Control Policies > View*; without it the columns stay empty and the
 collection still succeeds. The count is information only and raises no issue: an endpoint held back
 by a version control policy is compliant with that policy.
+
+**Servers and workstations.** The screen has one tab for servers and one for workstations (devices
+Trend has not classed are listed with workstations). The allowances are set per class under *System
+Settings → Endpoint protection: update allowances* - agent in days, components in hours, defaults 7
+days and 48 hours - and apply to the screens at once and to issues at the next check evaluation.

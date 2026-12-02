@@ -353,7 +353,10 @@ export const ENDPOINT_PROTECTION: DomainConfig = {
   id: "endpoint-protection", title: "Endpoint Protection", types: ["trend_vision_one"],
   description: "Protection state of endpoints: agent connectivity, protection features, agent and component currency, and devices that are expected to have protection but do not.",
   notice: <>Not every device is required to run the agent. Eligibility is expressed with coverage-check applicability and “no endpoint protection required” exclusions; devices missing protection are listed on <Link className="underline" to="/security/coverage">Security Coverage</Link>.</>,
-  leadTabs: [{ id: "currency", label: "Agent & components", render: ({ instanceId }) => <TrendAgentCurrency instanceId={instanceId} /> }],
+  leadTabs: [
+    { id: "servers", label: "Servers: agent & components", render: ({ instanceId }) => <TrendAgentCurrency key="server" instanceId={instanceId} endpointClass="server" /> },
+    { id: "workstations", label: "Workstations: agent & components", render: ({ instanceId }) => <TrendAgentCurrency key="workstation" instanceId={instanceId} endpointClass="workstation" /> },
+  ],
   tabs: [{ ...TREND_ENDPOINTS, label: "All endpoint details", quickFilters: [
     { id: "disc", label: "Stopped reporting (disconnected)", filters: { "f.edr_connectivity": "disconnected" } },
     { id: "eppoff", label: "Protection agent not connected", filters: { "f.epp_status": "off" } },
