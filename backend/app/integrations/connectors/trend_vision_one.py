@@ -19,6 +19,7 @@ data, file hashes or user accounts are stored from alerts.
 from __future__ import annotations
 
 import asyncio
+import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlsplit
@@ -56,6 +57,7 @@ REGION_HOSTS = {
 }
 _SERVER_OS_MARKERS = ("server", "linux", "red hat", "rhel", "ubuntu", "centos", "debian", "suse", "oracle",
                       "amazon", "rocky", "alma", "aix", "solaris")
+_RELATIVE_RELEASE = re.compile(r"n(?:\s*-\s*(\d+))?")
 AGENT_GRACE_DAYS = 7  # an agent may lag the latest version this long before it is reported
 COMPONENT_GRACE_DAYS = 2  # components (patterns / engines): 48 hours
 AGENT_CURRENT = ("latestVersion", "controlledLatestVersion")
@@ -488,6 +490,10 @@ class TrendVisionOneConnector(Connector):
                     else False if agent_status in AGENT_CURRENT else None,
                     "agent_out_of_date_since": FIRST_SEEN if agent_status in AGENT_OUT_OF_DATE else None,
                     "agent_update_status": _s(raw.get("agentUpdateStatus")),
+                    # the agent release ("snapshot") the endpoint is on, e.g. 202408; compared with the
+                    # releases Trend currently offers in _agent_releases()
+                    "agent_release": _s(raw.get("agentUpdatePolicy")),
+                    "agent_release_latest": None, "agent_releases_behind": None,
                     # eppAgent.status is the protection agent's *connectivity* (unknown | on | off)
                     "epp_status": (_s(epp.get("status")) or "").lower() or None,
                     "edr_status": (_s(edr.get("status")) or "").lower() or None,
@@ -514,7 +520,34 @@ class TrendVisionOneConnector(Connector):
         if cfg.latest_contact_wins_for_duplicate_names:
             self._drop_stale_name_twins(res)
         await self._component_update_times(res)
+        await self._agent_releases(res)
         return res
+
+    async def _agent_releases(self, res: CategoryResult) -> None:
+        """Which agent release is the newest Trend offers, and how many releases behind is each endpoint?
+        Information only: an endpoint held back by a version control policy (``n-1``) is compliant with
+        that policy although it is behind the newest release - Trend's own status is what is checked."""
+        try:
+            items, _total = await self._paged("/v3.0/endpointSecurity/versionControlPolicies/agentUpdatePolicies",
+                                              "Endpoint Security Configuration - Version Control Policies - View", {})
+        except IntegrationError as e:
+            res.warnings.append(f"Latest available agent release not read ({e.error_class}); the 'latest available' and "
+                                "'releases behind' columns stay empty. The API key's role needs Endpoint Security "
+                                "Configuration > Version Control Policies > View.")
+            return
+        # releases are named by month (202408); relative names such as "n" / "n-1" are not releases themselves
+        releases = sorted({v for i in items if (v := _s(i.get("version"))) and v.isdigit()})
+        if not releases:
+            res.warnings.append("Trend returned no dated agent releases; 'latest available' stays empty.")
+            return
+        latest = releases[-1]
+        for r in res.records:
+            mine = r.attributes.get("agent_release")
+            r.attributes["agent_release_latest"] = latest
+            if mine in releases:
+                r.attributes["agent_releases_behind"] = len(releases) - 1 - releases.index(mine)
+            elif mine and (m := _RELATIVE_RELEASE.fullmatch(mine.strip().lower())):
+                r.attributes["agent_releases_behind"] = int(m.group(1) or 0)  # "n" = latest, "n-2" = two behind
 
     async def _component_update_times(self, res: CategoryResult) -> None:
         """When were the components last updated? The endpoint list only says *outdated*; the date is on

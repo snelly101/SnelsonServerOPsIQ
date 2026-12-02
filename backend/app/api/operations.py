@@ -867,6 +867,8 @@ def trend_agent_currency(page: Page = Depends(), q: str = "", state: str = "out_
             "endpoint_class": a.get("endpoint_class"),
             "agent_version": a.get("agent_version"), "agent_version_status": a.get("agent_version_status"),
             "agent_out_of_date_since": a.get("agent_out_of_date_since"), "agent_verdict": agent,
+            "agent_release": a.get("agent_release"), "agent_release_latest": a.get("agent_release_latest"),
+            "agent_releases_behind": a.get("agent_releases_behind"),
             "component_version": a.get("component_version"), "components_updated_at": a.get("components_updated_at"),
             "components_out_of_date_since": a.get("components_out_of_date_since"), "components_verdict": comp,
             "trend_last_connected_at": a.get("last_connected_at"),
@@ -875,13 +877,16 @@ def trend_agent_currency(page: Page = Depends(), q: str = "", state: str = "out_
         })
     key = page.sort.lstrip("-") or "name"
     if rows and key in rows[0]:
-        rows.sort(key=lambda x: (x[key] is None, str(x[key] or "").lower()), reverse=page.sort.startswith("-"))
+        numeric = key == "agent_releases_behind"
+        rows.sort(key=lambda x: (x[key] is None, (x[key] or 0) if numeric else str(x[key] or "").lower()),
+                  reverse=page.sort.startswith("-"))
     summary = {"endpoints": len(recs),
                "agent_overdue": sum(1 for x in rows if x["agent_verdict"] == "overdue"),
                "components_overdue": sum(1 for x in rows if x["components_verdict"] == "overdue"),
                "agent_allowance_days": AGENT_GRACE_DAYS, "components_allowance_hours": COMPONENT_GRACE_DAYS * 24}
     if format == "csv":
         cols = ["name", "asset_name", "agent_version", "agent_version_status", "agent_verdict", "agent_out_of_date_since",
+                "agent_release", "agent_release_latest", "agent_releases_behind",
                 "component_version", "components_verdict", "components_updated_at", "trend_last_connected_at",
                 "ninjaone_last_contact_at", "last_live_at"]
         return PlainTextResponse(reporting.rows_csv(rows, cols), media_type="text/csv",

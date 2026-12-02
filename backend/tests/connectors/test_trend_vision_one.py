@@ -22,12 +22,15 @@ HOST = "api.eu.xdr.trendmicro.com"
 EP = "/v3.0/endpointSecurity/endpoints"
 WB = "/v3.0/workbench/alerts"
 HC = "/v3.0/healthcheck/connectivity"
+RELEASES = "/v3.0/endpointSecurity/versionControlPolicies/agentUpdatePolicies"
+RELEASE_LIST = {"items": [{"version": "n"}, {"version": "202408"}, {"version": "202406"}, {"version": "202407"}], "count": 4}
 
 # Shapes follow Trend's v3.0 OpenAPI document (flat osName / osVersion / osPlatform / agentVersion).
 ENDPOINTS = [
     {"agentGuid": "AAAAAAAA-1111-2222-3333-000000000001", "endpointName": "TEST-LT-001", "type": "desktop",
      "osName": "Windows 11", "osVersion": "10.0.26100", "osPlatform": "windows",
      "serialNumber": "SN00001", "agentVersion": "14.0.0.13000", "agentVersionStatus": "latestVersion",
+     "agentUpdatePolicy": "202406",
      "agentUpdateStatus": "onSchedule", "isolationStatus": "off", "securityPolicy": "Standard",
      "ipAddresses": ["192.0.2.10"], "lastLoggedOnUser": ["example\\secret.user"],
      "eppAgent": {"status": "on", "version": "14.0.0.12000", "protectionManager": "Standard Endpoint Protection",
@@ -38,7 +41,7 @@ ENDPOINTS = [
                    "advancedRiskTelemetryStatus": "enabled", "lastConnectedDateTime": "2026-11-27T08:30:00Z"}},
     {"agentGuid": "aaaaaaaa-1111-2222-3333-000000000002", "endpointName": "test-srv-02.corp.example.test",
      "type": "server", "osName": "Windows Server 2022", "osVersion": "10.0.20348",
-     "agentVersionStatus": "agentEndOfLife",
+     "agentVersionStatus": "agentEndOfLife", "agentUpdatePolicy": "n-1",
      "eppAgent": {"status": "off", "version": "20.0.1", "lastConnectedDateTime": "2026-11-25T08:00:00Z",
                   "componentVersion": "outdatedVersion",
                   "virtualMachineDetails": {"cloudProvider": "Azure", "powerState": "running"}}},
@@ -134,13 +137,13 @@ async def test_endpoints_paging_and_normalisation():
     detail = {"eppAgent": {"patterns": [{"id": "1", "name": "p", "updatedDateTime": "2026-11-20T08:00:00Z"},
                                         {"id": "2", "name": "q", "updatedDateTime": "2026-11-24T09:00:00Z"}],
                            "engines": [{"id": "9", "name": "e", "updatedDateTime": "2026-11-01T00:00:00Z"}]}}
-    conn, seen = make({EP: paged([ENDPOINTS[:2], ENDPOINTS[2:]], EP, total=5),
+    conn, seen = make({EP: paged([ENDPOINTS[:2], ENDPOINTS[2:]], EP, total=5), RELEASES: RELEASE_LIST,
                        EP + "/aaaaaaaa-1111-2222-3333-000000000002": detail})
     await conn.authenticate()
     res = await conn.collect("endpoints", None, True)
     assert res.source_reported_count == 5 and len(res.records) == 4 and len(res.rejected) == 1
     # two list pages, plus one detail request - only for the endpoint whose components are outdated
-    assert len(seen) == 3 and seen[0].url.params["top"] == "200"
+    assert len(seen) == 4 and seen[0].url.params["top"] == "200"  # ...and one for the agent releases on offer
     by = {r.name: r for r in res.records}
 
     lt = by["TEST-LT-001"]
@@ -173,6 +176,10 @@ async def test_endpoints_paging_and_normalisation():
     assert lin.attributes["last_connected_at"] is None and lin.attributes["epp_status"] is None
     assert lin.attributes["edr_status"] == "disabled" and "serial_number" not in lin.identifiers
 
+    assert (lt.attributes["agent_release"], lt.attributes["agent_release_latest"], lt.attributes["agent_releases_behind"]) == ("202406", "202408", 2)
+    assert (srv.attributes["agent_release"], srv.attributes["agent_releases_behind"]) == ("n-1", 1)
+    assert lin.attributes["agent_release"] is None and lin.attributes["agent_releases_behind"] is None
+    assert lin.attributes["agent_release_latest"] == "202408"
     unk = by["test-mystery"]  # nothing known -> unknown, never a healthy default
     assert unk.asset_type == "other" and unk.attributes["endpoint_class"] == "unknown"
     assert all(unk.attributes[k] is None for k in ("epp_status", "agent_version", "last_connected_at",
@@ -316,3 +323,12 @@ async def test_stale_twin_with_the_same_name_is_skipped_even_without_a_serial():
     off = cls(cls.config_model(latest_contact_wins_for_duplicate_names=False), {"api_key": "test-key"}, conn.http, "test")
     await off.authenticate()
     assert len((await off.collect("endpoints", None, True)).records) == len(items)
+
+
+async def test_latest_release_is_optional_when_the_permission_is_missing():
+    conn, _ = make({EP: {"items": ENDPOINTS[:1]}, RELEASES: httpx.Response(403, json={"error": {"code": "AccessDenied"}})})
+    await conn.authenticate()
+    res = await conn.collect("endpoints", None, True)  # the collection itself still succeeds
+    assert len(res.records) == 1 and res.records[0].attributes["agent_release"] == "202406"
+    assert res.records[0].attributes["agent_release_latest"] is None and res.records[0].attributes["agent_releases_behind"] is None
+    assert any("Version Control Policies" in w for w in res.warnings)

@@ -7,6 +7,7 @@ import { Tooltip } from "@/components/ui/tooltip";
 interface Row {
   id: number; name: string; asset_id: string | null; asset_name: string | null; endpoint_class: string | null;
   agent_version: string | null; agent_version_status: string | null; agent_out_of_date_since: string | null; agent_verdict: Verdict;
+  agent_release: string | null; agent_release_latest: string | null; agent_releases_behind: number | null;
   component_version: string | null; components_updated_at: string | null; components_out_of_date_since: string | null; components_verdict: Verdict;
   trend_last_connected_at: string | null; ninjaone_last_contact_at: string | null; last_live_at: string | null;
 }
@@ -37,6 +38,11 @@ export function TrendAgentCurrency({ instanceId }: { instanceId: string }) {
     { id: "agent", header: "Agent", sortKey: "agent_verdict", width: 220, cell: (r) => <VerdictBadge v={r.agent_verdict} allowance="7 days" /> },
     { id: "agent_status", header: "Agent status (Trend)", sortKey: "agent_version_status", width: 170, cell: (r) => <span className="text-xs">{r.agent_version_status ? AGENT_STATUS[r.agent_version_status] ?? r.agent_version_status : "—"}</span> },
     { id: "agent_version", header: "Agent version", sortKey: "agent_version", width: 130, cell: (r) => <span className="tabular text-xs">{r.agent_version ?? "—"}</span> },
+    { id: "agent_release", header: "Agent release", sortKey: "agent_release", width: 110, cell: (r) => <span className="tabular text-xs">{r.agent_release ?? "—"}</span> },
+    { id: "agent_latest", header: "Latest available", sortKey: "agent_release_latest", width: 120, cell: (r) => <span className="tabular text-xs">{r.agent_release_latest ?? "—"}</span> },
+    { id: "agent_behind", header: "Releases behind", sortKey: "agent_releases_behind", width: 120, align: "right", cell: (r) => r.agent_releases_behind === null || r.agent_releases_behind === undefined
+      ? <Tooltip content="Trend did not report which release this endpoint is on, or it is not one of the releases currently offered."><span className="text-fg-subtle">—</span></Tooltip>
+      : <span className={r.agent_releases_behind > 0 ? "tabular font-medium text-warn" : "tabular text-fg-muted"}>{r.agent_releases_behind}</span> },
     { id: "agent_since", header: "Agent out of date since", sortKey: "agent_out_of_date_since", width: 160, cell: (r) => r.agent_out_of_date_since ? <RelativeTime value={r.agent_out_of_date_since} /> : <span className="text-fg-subtle">—</span> },
     { id: "components", header: "Components", sortKey: "components_verdict", width: 220, cell: (r) => <VerdictBadge v={r.components_verdict} allowance="48 hours" /> },
     { id: "components_updated", header: "Components last updated", sortKey: "components_updated_at", width: 170, cell: (r) => r.components_updated_at ? <RelativeTime value={r.components_updated_at} />
@@ -61,6 +67,8 @@ export function TrendAgentCurrency({ instanceId }: { instanceId: string }) {
       <p className="mt-2 text-2xs text-fg-subtle">
         With both boxes ticked this list is exactly what raises issues: an agent out of date for more than 7 days, or components last updated more than 48 hours ago, on a device that has been online (in Trend or NinjaOne) in that time.
         “Agent out of date since” is when OpsIQ first saw it out of date - Trend does not provide that date.
+        “Latest available” is the newest agent release Trend currently offers (releases are named by month, e.g. 202408) and “Releases behind” counts how far the device is from it. That is information only:
+        a device your version control policy deliberately holds back is still compliant, and it is Trend’s own agent status that decides whether an issue is raised.
       </p>
     </>
   );

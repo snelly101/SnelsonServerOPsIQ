@@ -102,3 +102,11 @@ or last check-in in NinjaOne, whichever is later. A machine that has been switch
 have updated; it is shown as "out of date - device offline" and raises nothing. The two tick boxes
 on the screen hide what is inside its allowance and what has not been online; with both ticked the
 list is exactly what the two checks raise as issues.
+
+**Latest available release.** `GET /v3.0/endpointSecurity/versionControlPolicies/agentUpdatePolicies`
+lists the agent releases Trend currently offers (named by month, e.g. `202408`); each endpoint
+reports the release it is on (`agentUpdatePolicy`). The screen shows both and how many releases
+behind the device is. This needs one more role permission on the API key - *Endpoint Security
+Configuration > Version Control Policies > View*; without it the columns stay empty and the
+collection still succeeds. The count is information only and raises no issue: an endpoint held back
+by a version control policy is compliant with that policy.
