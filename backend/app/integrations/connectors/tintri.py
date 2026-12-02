@@ -617,6 +617,8 @@ class TintriGlobalCenterConnector(Connector):
             if (_s(vmw.get("hypervisorType")) or "").upper() == "VMWARE":
                 if instance:
                     ids["vmware_instance_uuid"] = instance.strip().lower()
+                if mor := _s(vmw.get("mor")):
+                    ids["vmware_moref"] = mor  # only unique within one vCenter: rules pair it with the name
                 if name:
                     ids["vm_name"] = name
             res.records.append(Record(

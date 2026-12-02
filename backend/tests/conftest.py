@@ -59,8 +59,22 @@ def _clean():
             c.execute(text(f"alter table {t} enable trigger user"))
     with session_scope() as s:
         from app.engines import bootstrap
+        from app.models import AssetMatchingRule
         bootstrap.seed(s)
+        # The shipped platform-independent rules would also join the stand-in test platforms and
+        # mask what each test sets up. They are off unless a test turns them on (any_platform_rules).
+        for r in s.query(AssetMatchingRule).filter(AssetMatchingRule.source_type == "*"):
+            r.enabled = False
     yield
+
+
+@pytest.fixture
+def any_platform_rules():
+    from app.core.db import session_scope
+    from app.models import AssetMatchingRule
+    with session_scope() as s:
+        for r in s.query(AssetMatchingRule).filter(AssetMatchingRule.source_type == "*"):
+            r.enabled = True
 
 
 @pytest.fixture

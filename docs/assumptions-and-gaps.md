@@ -179,3 +179,16 @@ application. Known limitations:
 7. Off-host backup target and separate custody of the credential encryption key.
 8. External monitoring of OpsIQ itself.
 9. Decision on SNMPv3/syslog and the Veeam PowerShell collector (not built).
+
+## Asset matching across platforms
+
+* Matching rules come in two kinds. *Paired* rules join two named platforms (for example NinjaOne and
+  vCenter by BIOS UUID). *Platform-independent* rules ("Any platform: …") compare a record with every
+  asset whatever platforms are involved, so a device is still joined when the platform that would
+  normally sit in the middle - usually vCenter - has no record of it.
+* Platform-independent rules link on: VMware instance UUID, BIOS UUID, VM reference + VM name, serial
+  number, and - for servers and virtual machines only - the same computer name.
+* The computer-name rules link only when exactly one server or VM has that name; several candidates
+  become a suggestion for an engineer. Workstations are never joined on name alone.
+* An asset holds at most one record per platform instance, every link is recorded with the rule that
+  made it, and every link or merge can be reverted (a reverted one is not repeated).

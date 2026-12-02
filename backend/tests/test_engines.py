@@ -1322,3 +1322,63 @@ def test_open_issues_are_reworded_at_start_up_without_waiting_for_the_next_evalu
         issue = s.execute(select(Issue).where(Issue.title.like("OLD-SRV last made contact%"))).scalar_one()
         assert issue.title == "OLD-SRV last made contact 316 days ago" and issue.evidence["value"] == value
         assert bootstrap.seed(s)["issue_titles_reworded"] == 0
+
+
+def _other_platform(name: str = "Other platform"):
+    from app.core.crypto import encrypt_secrets
+    from app.engines import bootstrap
+    from app.models import IntegrationInstance
+    with session_scope() as s:
+        b = IntegrationInstance(type_key="fake2", name=name, config={}, secrets_encrypted=encrypt_secrets({"token": "x"}))
+        s.add(b)
+        s.flush()
+        bootstrap.sync_schedules(s, b)
+        return b.id
+
+
+def test_a_vm_whose_vcenter_is_not_connected_is_still_joined_across_the_other_platforms(instance, any_platform_rules):
+    """Seen live: PH-WDS-01 as three assets - backup, storage and RMM/security agent. Every shipped rule
+    joined platforms through vCenter, and that VM's vCenter record did not exist."""
+    from app.integrations.base import Record
+    from app.models import Asset, AssetMatchingDecision
+    storage, agent = _two_instances(instance, "Storage"), _other_platform("Agent")
+
+    def one(inst, sid, idents, at="virtual_machine", name="PH-WDS-01"):
+        FakeConnector.script["devices"] = CategoryResult(records=[Record(
+            kind="device", source_id=sid, name=name, asset_type=at, identifiers=idents, attributes={})], source_reported_count=1)
+        collect(inst)
+
+    one(instance, "bk-1", {"vmware_moref": "vm-501", "vm_name": "PH-WDS-01"})                        # backup
+    one(storage, "st-1", {"vmware_moref": "VM-501", "vm_name": "ph-wds-01", "vmware_instance_uuid": "5019AAAA-1"})  # storage
+    one(agent, "ag-1", {"hostname": "ph-wds-01", "serial_number": "VMware-42 24 7d b9 de 2a 95 0f-cc 02 0f 03 b6 55 0d 4f"},
+        at="physical_server", name="ph-wds-01.domain.local")                                        # RMM / security agent
+    with session_scope() as s:
+        recs = s.execute(select(SourceRecord)).scalars().all()
+        assert len({r.asset_id for r in recs}) == 1
+        assert s.execute(select(func.count()).select_from(Asset).where(Asset.status == "active")).scalar_one() == 1
+        used = set(s.execute(select(AssetMatchingDecision.reason["rule"].astext).where(
+            AssetMatchingDecision.decision == "auto_linked")).scalars())
+        assert used == {"Any platform: same VM reference + VM name", "Servers and VMs: computer name = VM name"}
+
+
+def test_same_computer_name_never_joins_workstations_and_several_candidates_only_suggest(instance, any_platform_rules):
+    from app.models import AssetMatchingDecision
+    other = _other_platform()
+    FakeConnector.script["devices"] = CategoryResult(records=[
+        device(1, "LT-0001", asset_type="windows_laptop", serial="A1"),          # workstation: names are reused
+        device(2, "srv-dup", serial="A2"), device(3, "srv-dup", serial="A3"),    # two servers share a name
+        device(4, "srv-one", serial="A4")], source_reported_count=4)
+    collect(instance)
+    FakeConnector2 = __import__("tests.helpers", fromlist=["FakeConnector2"]).FakeConnector2
+    FakeConnector2.script["devices"] = CategoryResult(records=[
+        device(11, "lt-0001", asset_type="windows_laptop", serial="B1"), device(12, "SRV-DUP", serial="B2"),
+        device(14, "SRV-ONE.corp.example", serial="B4")], source_reported_count=3)
+    collect(other)
+    with session_scope() as s:
+        by = {r.source_id: r for r in s.execute(select(SourceRecord)).scalars()}
+        assert by["11"].asset_id != by["1"].asset_id                      # laptops are not joined on a name
+        assert by["12"].asset_id not in (by["2"].asset_id, by["3"].asset_id)  # ambiguous: left for an engineer
+        assert by["14"].asset_id == by["4"].asset_id                      # exactly one server with that name
+        pending = s.execute(select(AssetMatchingDecision.decision).where(
+            AssetMatchingDecision.status == "pending", AssetMatchingDecision.source_record_id == by["12"].id)).scalars().all()
+        assert pending == ["ambiguous"]

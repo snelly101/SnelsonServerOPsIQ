@@ -57,7 +57,7 @@ export function MatchingRules() {
                 cols={[
                   { header: "#", align: "right", cell: (r) => r.priority },
                   { header: "Rule", cell: (r) => <><span className={r.enabled ? "font-medium" : "font-medium text-fg-muted"}>{r.name}</span><span className="block text-xs text-fg-subtle">v{r.version}{r.built_in && " · illustrative default"}{r.asset_types.length > 0 && ` · ${r.asset_types.map(titleCase).join(", ")}`}</span></> },
-                  { header: "Between", cell: (r) => <span className="inline-flex items-center gap-1.5 text-xs"><Badge>{names[r.source_type] ?? r.source_type}</Badge><ArrowLeftRight className="size-3 text-fg-subtle" aria-label="and" /><Badge>{r.target_type ? names[r.target_type] ?? r.target_type : "any platform"}</Badge></span> },
+                  { header: "Between", cell: (r) => <span className="inline-flex items-center gap-1.5 text-xs"><Badge>{r.source_type === "*" ? "any platform" : names[r.source_type] ?? r.source_type}</Badge><ArrowLeftRight className="size-3 text-fg-subtle" aria-label="and" /><Badge>{r.target_type ? names[r.target_type] ?? r.target_type : "any platform"}</Badge></span> },
                   { header: "Anchors", cell: (r) => <span className="flex flex-wrap gap-1">{r.conditions.map((c, i) => <Badge key={i} tone={c.required ? "accent" : "outline"} title={c.required ? "Required" : "Supporting"}>{c.anchor}{c.target_anchor && c.target_anchor !== c.anchor ? ` → ${c.target_anchor}` : ""}{!c.required && " (supporting)"}</Badge>)}</span> },
                   { header: "Confidence", align: "right", cell: (r) => r.confidence.toFixed(2) },
                   { header: "On match", cell: (r) => r.auto_link && r.confidence >= threshold ? <OpStatus status="ok" label="Link automatically" /> : <OpStatus status="unknown" label="Suggest only" /> },
@@ -106,7 +106,7 @@ function RuleBuilder({ initial, meta, names, threshold, onClose }: { initial: Ru
         <div className="grid grid-cols-2 gap-3">
           <Field label="Rule name" required>{(i) => <Input id={i} value={r.name} onChange={(e) => up({ name: e.target.value })} />}</Field>
           <Field label="Priority" hint="1–1000; lower is evaluated first">{(i) => <Input id={i} type="number" min={1} max={1000} value={r.priority} onChange={(e) => up({ priority: Number(e.target.value) })} />}</Field>
-          <Field label="Records from" required>{(i) => <Select id={i} value={r.source_type} onChange={(e) => up({ source_type: e.target.value })}>{types.map((t) => <option key={t.type_key} value={t.type_key}>{t.display_name}</option>)}</Select>}</Field>
+          <Field label="Records from" required>{(i) => <Select id={i} value={r.source_type} onChange={(e) => up({ source_type: e.target.value })}><option value="*">Any platform</option>{types.map((t) => <option key={t.type_key} value={t.type_key}>{t.display_name}</option>)}</Select>}</Field>
           <Field label="Match against" hint="Rules are symmetric: either side may arrive first">{(i) => <Select id={i} value={r.target_type ?? ""} onChange={(e) => up({ target_type: e.target.value || null })}><option value="">Any platform</option>{types.map((t) => <option key={t.type_key} value={t.type_key}>{t.display_name}</option>)}</Select>}</Field>
         </div>
         <Field label="Limit to asset types" hint="None selected = all asset types">{() => <ChipSelect label="Asset types" options={(meta?.asset_types ?? []).map((t: string) => ({ value: t, label: titleCase(t) }))} value={r.asset_types} onChange={(v) => up({ asset_types: v })} />}</Field>

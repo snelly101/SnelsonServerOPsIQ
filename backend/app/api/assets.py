@@ -331,7 +331,7 @@ class RuleIn(BaseModel):
 
 def _check_rule(body: RuleIn) -> dict:
     types = set(all_connector_classes())
-    if body.source_type not in types or (body.target_type and body.target_type not in types):
+    if body.source_type not in types | {"*"} or (body.target_type and body.target_type not in types):  # "*" = every platform
         raise HTTPException(422, "unknown integration type")
     if set(body.asset_types) - set(ASSET_TYPES):
         raise HTTPException(422, "unknown asset type")

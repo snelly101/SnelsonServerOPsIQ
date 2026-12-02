@@ -47,6 +47,7 @@ COMPAT = [
     {"iphone", "ipad"},
 ]
 DEFAULT_AUTO_LINK_THRESHOLD = 0.85
+ANY_PLATFORM = "*"  # rule source type meaning "records from every platform"
 DORMANT_DAYS = 90  # a candidate silent for longer loses a tie against one that is still reporting
 
 
@@ -221,17 +222,94 @@ class Matcher:
         aid = self._vdi_assets.get(naming.norm(rec.name))
         return aid if aid is not None and compatible(rec.asset_type, self._asset_types.get(aid)) else None
 
+    def _evaluate(self, rule: AssetMatchingRule, rec: SourceRecord, target_type: str | None, flip: bool,
+                  ignore_asset: uuid.UUID | None, may_link: bool) -> Proposal | None:
+        """One rule, one direction. None = the rule does not apply or finds nothing."""
+        cand: set[uuid.UUID] | None = None
+        matched: list[dict] = []
+        optional: list[tuple[dict, set[uuid.UUID]]] = []
+        for c in rule.conditions or []:
+            a, ta = c["anchor"], c.get("target_anchor") or c["anchor"]
+            mine, theirs = (ta, a) if flip else (a, ta)
+            tf = c.get("transforms") or []
+            val = apply_transforms(rec.identifiers.get(mine), tf)
+            required = c.get("required", True)
+            if val is None:
+                if required:
+                    return None
+                continue
+            hits = self._index(target_type, theirs, tf).get(val, set())
+            if required:
+                cand = set(hits) if cand is None else cand & hits
+                matched.append({"anchor": mine, "target_anchor": theirs, "value": val, "required": True})
+            else:
+                optional.append(({"anchor": mine, "target_anchor": theirs, "value": val, "required": False}, hits))
+        if not cand:
+            return None
+        cand = {
+            a for a in cand
+            if compatible(rec.asset_type, self._asset_types.get(a))
+            and (rec.instance_id, rec.kind) not in self._asset_members[a]  # one record per instance+kind per asset
+            and (rec.id, a) not in self._rejected
+            and a != ignore_asset
+            and a != rec.asset_id  # a platform-independent rule also finds the record's own asset
+            and a in self._asset_types  # still an active asset in this batch
+        }
+        if not cand:
+            return None
+        tie_break = None
+        if len(cand) > 1:
+            # Several assets share the required identifiers - typically a duplicate or stale
+            # device record inside the other platform. Narrow only on positive evidence:
+            # 1) candidates that still exist in their source beat ones that have gone missing;
+            live = cand & self._live_assets
+            if 0 < len(live) < len(cand):
+                cand, tie_break = live, "ignored candidate(s) no longer present in their source"
+            # 2) candidates recently in contact with their platform beat dormant ones (a re-registered
+            #    device leaves a stale twin behind with the same name and serial);
+            recent = {a for a in cand if a not in self._dormant_assets}
+            if 0 < len(recent) < len(cand):
+                cand, tie_break = recent, f"ignored candidate(s) with no contact for {DORMANT_DAYS}+ days"
+            # 3) candidates that also match the supporting anchors beat ones that do not.
+            for _m, hits in optional:
+                narrowed = cand & hits
+                if 0 < len(narrowed) < len(cand):
+                    cand, tie_break = narrowed, "chosen by supporting anchor"
+        optional_hit = 0
+        for m, hits in optional:
+            if cand & hits:
+                optional_hit += 1
+                matched.append(m)
+        conf = min(0.99, rule.confidence + 0.03 * optional_hit - (0.05 if optional and not optional_hit else 0))
+        reason = {"rule": rule.name, "rule_version": rule.version, "matched": matched,
+                  "target_type": target_type or "any platform"}
+        if tie_break:
+            reason["tie_break"] = tie_break
+        if len(cand) > 1:
+            return Proposal(rec.id, "ambiguous", None, rule, conf,
+                            {**reason, "note": f"{len(cand)} assets share these identifiers"},
+                            sorted(str(a) for a in cand))
+        outcome = "link" if rule.auto_link and conf >= self.threshold and may_link else "suggest"
+        return Proposal(rec.id, outcome, next(iter(cand)), rule, conf, reason)
+
     def propose(self, rec: SourceRecord, ignore_asset: uuid.UUID | None = None) -> Proposal:
         """``ignore_asset``: the record's own single-record asset when simulating it as unlinked."""
         self._load()
         ambiguous: Proposal | None = None
         for rule in self.rules:
-            # rules are symmetric: A->B also matches a B record against A assets
-            if rule.source_type == rec.integration_type:
-                target_type, flip = rule.target_type, False
+            # rules are symmetric: A->B also matches a B record against A assets. A rule whose source
+            # is "*" applies to records from every platform and looks for its identifiers on any asset,
+            # so platforms can be joined directly instead of only through one "hub" platform.
+            orientations: list[tuple[str | None, bool]] = []
+            if rule.source_type == ANY_PLATFORM:
+                orientations.append((rule.target_type, False))
+                if any((c.get("target_anchor") or c["anchor"]) != c["anchor"] for c in rule.conditions or []):
+                    orientations.append((None, True))
+            elif rule.source_type == rec.integration_type:
+                orientations.append((rule.target_type, False))
             elif rule.target_type == rec.integration_type:
-                target_type, flip = rule.source_type, True
-            else:
+                orientations.append((rule.source_type, True))
+            if not orientations:
                 continue
             if rule.instance_id and rule.instance_id != rec.instance_id:
                 continue
@@ -239,77 +317,15 @@ class Matcher:
                 continue
             if not all(match_condition(rec.attributes or {}, f, rec) for f in rule.filters or []):
                 continue
-            cand: set[uuid.UUID] | None = None
-            matched: list[dict] = []
-            optional_total = optional_hit = 0
-            optional: list[tuple[dict, set[uuid.UUID]]] = []
-            ok = True
-            for c in rule.conditions or []:
-                a, ta = c["anchor"], c.get("target_anchor") or c["anchor"]
-                mine, theirs = (ta, a) if flip else (a, ta)
-                tf = c.get("transforms") or []
-                val = apply_transforms(rec.identifiers.get(mine), tf)
-                required = c.get("required", True)
-                if val is None:
-                    if required:
-                        ok = False
-                        break
+            for target_type, flip in orientations:
+                found = self._evaluate(rule, rec, target_type, flip, ignore_asset, ambiguous is None)
+                if found is None:
                     continue
-                hits = self._index(target_type, theirs, tf).get(val, set())
-                if required:
-                    cand = set(hits) if cand is None else cand & hits
-                    matched.append({"anchor": mine, "target_anchor": theirs, "value": val, "required": True})
-                else:
-                    optional.append(({"anchor": mine, "target_anchor": theirs, "value": val, "required": False}, hits))
-            if not ok or not cand:
-                continue
-            cand = {
-                a for a in cand
-                if compatible(rec.asset_type, self._asset_types.get(a))
-                and (rec.instance_id, rec.kind) not in self._asset_members[a]  # one record per instance+kind per asset
-                and (rec.id, a) not in self._rejected
-                and a != ignore_asset
-                and a in self._asset_types  # still an active asset in this batch
-            }
-            if not cand:
-                continue
-            tie_break = None
-            if len(cand) > 1:
-                # Several assets share the required identifiers - typically a duplicate or stale
-                # device record inside the other platform. Narrow only on positive evidence:
-                # 1) candidates that still exist in their source beat ones that have gone missing;
-                live = cand & self._live_assets
-                if 0 < len(live) < len(cand):
-                    cand, tie_break = live, "ignored candidate(s) no longer present in their source"
-                # 2) candidates recently in contact with their platform beat dormant ones (a re-registered
-                #    device leaves a stale twin behind with the same name and serial);
-                recent = {a for a in cand if a not in self._dormant_assets}
-                if 0 < len(recent) < len(cand):
-                    cand, tie_break = recent, f"ignored candidate(s) with no contact for {DORMANT_DAYS}+ days"
-                # 3) candidates that also match the supporting anchors beat ones that do not.
-                for _m, hits in optional:
-                    narrowed = cand & hits
-                    if 0 < len(narrowed) < len(cand):
-                        cand, tie_break = narrowed, "chosen by supporting anchor"
-            optional_total = len(optional)
-            for m, hits in optional:
-                if cand & hits:
-                    optional_hit += 1
-                    matched.append(m)
-            conf = min(0.99, rule.confidence + 0.03 * optional_hit - (0.05 if optional_total and not optional_hit else 0))
-            reason = {"rule": rule.name, "rule_version": rule.version, "matched": matched,
-                      "target_type": target_type}
-            if tie_break:
-                reason["tie_break"] = tie_break
-            if len(cand) > 1:
-                if ambiguous is None:
-                    ambiguous = Proposal(rec.id, "ambiguous", None, rule, conf,
-                                         {**reason, "note": f"{len(cand)} assets share these identifiers"},
-                                         sorted(str(a) for a in cand))
-                continue
-            asset_id = next(iter(cand))
-            outcome = "link" if rule.auto_link and conf >= self.threshold and ambiguous is None else "suggest"
-            return Proposal(rec.id, outcome, asset_id, rule, conf, reason)
+                if found.outcome == "ambiguous":
+                    if ambiguous is None:
+                        ambiguous = found
+                    continue
+                return found
         return ambiguous or Proposal(rec.id, "new")
 
 
@@ -1206,6 +1222,43 @@ DEFAULT_RULES: list[dict] = [
     {"name": "Hostname only (suggest, never auto-link)", "source_type": "trend_vision_one", "target_type": "ninjaone",
      "priority": 90, "confidence": 0.6, "auto_link": False,
      "conditions": [{"anchor": "hostname", "transforms": ["lower", "strip_domain"], "required": True}]},
+    # ---- platform-independent rules ---------------------------------------------------------------
+    # The rules above each join two named platforms, most of them through vCenter. When the platform
+    # in the middle is missing for a device (a VM on a vCenter that is not connected, a server with
+    # no agent) the remaining records had nothing to join them. These rules compare any record with
+    # any asset, whatever platforms are involved. An asset still holds at most one record per
+    # platform instance, and several candidates always become a suggestion, never a link.
+    {"name": "Any platform: same VMware instance UUID", "source_type": ANY_PLATFORM, "target_type": None,
+     "priority": 12, "confidence": 0.97, "asset_types": ["virtual_machine"],
+     "conditions": [{"anchor": "vmware_instance_uuid", "transforms": ["lower"], "required": True}]},
+    {"name": "Any platform: same BIOS UUID", "source_type": ANY_PLATFORM, "target_type": None,
+     "priority": 13, "confidence": 0.95,
+     "conditions": [{"anchor": "bios_uuid", "target_anchor": "vmware_bios_uuid", "transforms": ["normalise_uuid"],
+                     "required": True}]},
+    {"name": "Any platform: same BIOS UUID (agent to agent)", "source_type": ANY_PLATFORM, "target_type": None,
+     "priority": 14, "confidence": 0.93,
+     "conditions": [{"anchor": "bios_uuid", "transforms": ["normalise_uuid"], "required": True}]},
+    {"name": "Any platform: same VM reference + VM name", "source_type": ANY_PLATFORM, "target_type": None,
+     "priority": 15, "confidence": 0.92, "asset_types": ["virtual_machine"],
+     "conditions": [{"anchor": "vmware_moref", "transforms": ["lower"], "required": True},
+                    {"anchor": "vm_name", "transforms": ["lower", "trim"], "required": True}]},
+    {"name": "Any platform: same serial number", "source_type": ANY_PLATFORM, "target_type": None,
+     "priority": 16, "confidence": 0.93,
+     "conditions": [{"anchor": "serial_number", "transforms": ["normalise_serial"], "required": True},
+                    {"anchor": "hostname", "transforms": ["lower", "strip_domain"], "required": False}]},
+    # Servers and VMs are named uniquely, and the VM's inventory name is its computer name. Where no
+    # hardware identifier is shared, exactly one server or VM with the same name is taken as the
+    # same machine. Workstations are deliberately left out: their names are reused and re-imaged.
+    {"name": "Servers and VMs: same computer name", "source_type": ANY_PLATFORM, "target_type": None,
+     "priority": 45, "confidence": 0.87, "asset_types": ["virtual_machine", "physical_server"],
+     "conditions": [{"anchor": "hostname", "transforms": ["lower", "strip_domain"], "required": True}]},
+    {"name": "Servers and VMs: computer name = VM name", "source_type": ANY_PLATFORM, "target_type": None,
+     "priority": 46, "confidence": 0.87, "asset_types": ["virtual_machine", "physical_server"],
+     "conditions": [{"anchor": "hostname", "target_anchor": "vm_name", "transforms": ["lower", "strip_domain"],
+                     "required": True}]},
+    {"name": "VMs: same VM name", "source_type": ANY_PLATFORM, "target_type": None,
+     "priority": 47, "confidence": 0.87, "asset_types": ["virtual_machine"],
+     "conditions": [{"anchor": "vm_name", "transforms": ["lower", "strip_domain"], "required": True}]},
     {"name": "WatchGuard Cloud ↔ Firebox direct by serial", "source_type": "watchguard_cloud",
      "target_type": "watchguard_cloud", "priority": 10, "confidence": 0.97, "asset_types": ["firewall"],
      "conditions": [{"anchor": "serial_number", "transforms": ["normalise_serial"], "required": True}]},

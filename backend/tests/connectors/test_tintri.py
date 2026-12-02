@@ -265,7 +265,8 @@ async def test_virtual_machines_only_live_vms_become_assets():
     assert "SECRET-PASSPHRASE" not in repr(res.records)
     app = by["TEST-APP-01"]
     assert app.asset_type == "virtual_machine"
-    assert app.identifiers == {"vmware_instance_uuid": "5019aaaa-0000-0000-0000-000000000001", "vm_name": "TEST-APP-01"}
+    assert app.identifiers == {"vmware_instance_uuid": "5019aaaa-0000-0000-0000-000000000001", "vmware_moref": "vm-1",
+                               "vm_name": "TEST-APP-01"}
     assert app.attributes["space_used_gib"] == 100.12 and app.attributes["policy_error_count"] == 0
     assert app.attributes["latest_snapshot_at"] is not None and app.attributes["latest_replicated_snapshot_at"] is None
     assert by["_OLD_TEST-02"].asset_type is None and by["TEST-TPL"].asset_type is None  # leftovers / templates: records only
