@@ -5,6 +5,7 @@
 import { Link } from "react-router-dom";
 import { BackupPriorityPivot } from "./BackupPriorityPivot";
 import { TintriReplicaSchedules } from "./TintriReplicaSchedules";
+import { TrendAgentCurrency } from "./TrendAgentCurrency";
 import { VmwareHierarchy } from "./VmwareHierarchy";
 import type { QuickFilter } from "@/components/table/DataTable";
 import { sel, type AttrCol, type DomainConfig, type DomainTab } from "./shared";
@@ -352,7 +353,8 @@ export const ENDPOINT_PROTECTION: DomainConfig = {
   id: "endpoint-protection", title: "Endpoint Protection", types: ["trend_vision_one"],
   description: "Protection state of endpoints: agent connectivity, protection features, agent and component currency, and devices that are expected to have protection but do not.",
   notice: <>Not every device is required to run the agent. Eligibility is expressed with coverage-check applicability and “no endpoint protection required” exclusions; devices missing protection are listed on <Link className="underline" to="/security/coverage">Security Coverage</Link>.</>,
-  tabs: [{ ...TREND_ENDPOINTS, quickFilters: [
+  leadTabs: [{ id: "currency", label: "Agent & components", render: ({ instanceId }) => <TrendAgentCurrency instanceId={instanceId} /> }],
+  tabs: [{ ...TREND_ENDPOINTS, label: "All endpoint details", quickFilters: [
     { id: "disc", label: "Stopped reporting (disconnected)", filters: { "f.edr_connectivity": "disconnected" } },
     { id: "eppoff", label: "Protection agent not connected", filters: { "f.epp_status": "off" } },
     { id: "edroff", label: "EDR sensor not enabled", filters: { "f.edr_status": "disabled|enabling|disabling" } },

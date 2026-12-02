@@ -1,0 +1,67 @@
+/** Is the Trend agent current, are its protection components current, and has the device been online to update? */
+import { Link } from "react-router-dom";
+import { DataTable, type Column, type FilterDef } from "@/components/table/DataTable";
+import { Badge, RelativeTime } from "@/components/ui/misc";
+import { Tooltip } from "@/components/ui/tooltip";
+
+interface Row {
+  id: number; name: string; asset_id: string | null; asset_name: string | null; endpoint_class: string | null;
+  agent_version: string | null; agent_version_status: string | null; agent_out_of_date_since: string | null; agent_verdict: Verdict;
+  component_version: string | null; components_updated_at: string | null; components_out_of_date_since: string | null; components_verdict: Verdict;
+  trend_last_connected_at: string | null; ninjaone_last_contact_at: string | null; last_live_at: string | null;
+}
+type Verdict = "current" | "recent" | "offline" | "overdue" | "unknown";
+
+const AGENT_STATUS: Record<string, string> = {
+  latestVersion: "Latest version", controlledLatestVersion: "Latest allowed by policy", updateRecommended: "Update recommended", updateFailed: "Update failed",
+  agentEndOfLife: "End of life", osVersionNotSupported: "OS version not supported", unknownVersions: "Not reported by Trend",
+};
+const VERDICT: Record<Verdict, { label: string; cls: string; tip: (allowance: string) => string }> = {
+  current: { label: "Up to date", cls: "bg-ok-soft text-ok", tip: () => "Trend reports this as up to date." },
+  recent: { label: "Out of date – within allowance", cls: "bg-muted text-fg-muted", tip: (a) => `Out of date for less than ${a}. Not raised as an issue yet.` },
+  offline: { label: "Out of date – device offline", cls: "bg-unknown-soft text-unknown", tip: (a) => `Out of date, but the device has not been online in Trend or NinjaOne in the last ${a}, so it could not have updated. Not raised as an issue.` },
+  overdue: { label: "Out of date", cls: "bg-warn-soft text-warn", tip: (a) => `Out of date for more than ${a} although the device has been online in that time. Raised as an issue.` },
+  unknown: { label: "Not reported", cls: "border border-border text-fg-muted", tip: () => "Trend did not report a definite status. It is not assumed to be up to date." },
+};
+
+function VerdictBadge({ v, allowance }: { v: Verdict; allowance: string }) {
+  const d = VERDICT[v] ?? VERDICT.unknown;
+  return <Tooltip content={d.tip(allowance)}><span><Badge className={d.cls}>{d.label}</Badge></span></Tooltip>;
+}
+
+export function TrendAgentCurrency({ instanceId }: { instanceId: string }) {
+  const columns: Column<Row>[] = [
+    { id: "asset", header: "Asset", sortKey: "name", pinned: true, minWidth: 180, cell: (r) => r.asset_id
+      ? <Link to={`/assets/${r.asset_id}`} onClick={(e) => e.stopPropagation()} className="font-medium text-accent hover:underline" title="Open the unified asset">{r.asset_name || r.name}</Link>
+      : <Link to={`/records/${r.id}`} onClick={(e) => e.stopPropagation()} className="font-medium hover:underline" title="Not matched to an asset yet - opens the Trend record">{r.name}</Link> },
+    { id: "agent", header: "Agent", sortKey: "agent_verdict", width: 220, cell: (r) => <VerdictBadge v={r.agent_verdict} allowance="7 days" /> },
+    { id: "agent_status", header: "Agent status (Trend)", sortKey: "agent_version_status", width: 170, cell: (r) => <span className="text-xs">{r.agent_version_status ? AGENT_STATUS[r.agent_version_status] ?? r.agent_version_status : "—"}</span> },
+    { id: "agent_version", header: "Agent version", sortKey: "agent_version", width: 130, cell: (r) => <span className="tabular text-xs">{r.agent_version ?? "—"}</span> },
+    { id: "agent_since", header: "Agent out of date since", sortKey: "agent_out_of_date_since", width: 160, cell: (r) => r.agent_out_of_date_since ? <RelativeTime value={r.agent_out_of_date_since} /> : <span className="text-fg-subtle">—</span> },
+    { id: "components", header: "Components", sortKey: "components_verdict", width: 220, cell: (r) => <VerdictBadge v={r.components_verdict} allowance="48 hours" /> },
+    { id: "components_updated", header: "Components last updated", sortKey: "components_updated_at", width: 170, cell: (r) => r.components_updated_at ? <RelativeTime value={r.components_updated_at} />
+      : r.components_out_of_date_since ? <Tooltip content="Trend did not give an update time; this is when OpsIQ first saw the components out of date."><span className="text-fg-muted">seen outdated <RelativeTime value={r.components_out_of_date_since} /></span></Tooltip>
+      : <span className="text-fg-subtle">—</span> },
+    { id: "live", header: "Last online", sortKey: "last_live_at", width: 130, cell: (r) => <RelativeTime value={r.last_live_at} /> },
+    { id: "trend_seen", header: "Last seen in Trend", sortKey: "trend_last_connected_at", width: 140, defaultHidden: true, cell: (r) => <RelativeTime value={r.trend_last_connected_at} /> },
+    { id: "ninja_seen", header: "Last NinjaOne check-in", sortKey: "ninjaone_last_contact_at", width: 160, defaultHidden: true, cell: (r) => r.ninjaone_last_contact_at ? <RelativeTime value={r.ninjaone_last_contact_at} /> : <span className="text-fg-subtle">Not in NinjaOne</span> },
+    { id: "class", header: "Class", sortKey: "endpoint_class", width: 110, defaultHidden: true, cell: (r) => <span className="text-xs">{r.endpoint_class ?? "—"}</span> },
+  ];
+  const filters: FilterDef[] = [
+    { key: "hide_recent", label: "Hide within allowance", type: "checkbox", placeholder: "Leave out anything that has been out of date for less than its allowance: 48 hours for components, 7 days for the agent." },
+    { key: "hide_offline", label: "Hide devices not online", type: "checkbox", placeholder: "Leave out devices that have not been online in Trend or NinjaOne within that same period - they could not have updated." },
+    { key: "state", label: "Show", type: "select", options: [{ value: "out_of_date", label: "Out of date only" }, { value: "all", label: "Every endpoint" }] },
+  ];
+  return (
+    <>
+      <DataTable<Row> tableId="trend-agent-currency" endpoint="/security/trend-agents" columns={columns} rowKey={(r) => r.id}
+        baseParams={{ instance_id: instanceId || undefined }} filters={filters} defaultFilters={{ hide_recent: "true", hide_offline: "true", state: "out_of_date" }}
+        defaultSort="name" searchable="Search endpoint name" exportName="opsiq-trend-agents"
+        emptyTitle="Nothing is out of date" emptyBody="No endpoint matches the current view. Untick the boxes above to include devices that are within their allowance or have not been online." />
+      <p className="mt-2 text-2xs text-fg-subtle">
+        With both boxes ticked this list is exactly what raises issues: an agent out of date for more than 7 days, or components last updated more than 48 hours ago, on a device that has been online (in Trend or NinjaOne) in that time.
+        “Agent out of date since” is when OpsIQ first saw it out of date - Trend does not provide that date.
+      </p>
+    </>
+  );
+}

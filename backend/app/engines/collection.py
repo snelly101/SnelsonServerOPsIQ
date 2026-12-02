@@ -96,6 +96,9 @@ def _lock_key(instance_id: uuid.UUID, category: str) -> int:
     return int.from_bytes(h[:8], "big", signed=True)
 
 
+FIRST_SEEN = "@first_seen"
+
+
 def content_hash(r: Record) -> str:
     body = {"n": r.name, "t": r.asset_type, "i": r.identifiers, "a": r.attributes, "u": r.source_url}
     return hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
@@ -474,8 +477,14 @@ def _persist(s: Session, run_id, instance_id, type_key: str, spec: CategorySpec,
     for r in valid:
         key = (r.kind, r.source_id)
         seen_keys.add(key)
-        h = content_hash(r)
         cur = existing.get(key)
+        # "<something>_since": FIRST_SEEN asks for the time this collector first saw the condition. It is
+        # carried forward from the stored record while the condition lasts, and starts now otherwise.
+        for k, v in r.attributes.items():
+            if v == FIRST_SEEN:
+                prev = (cur[4] or {}).get(k) if cur is not None else None
+                r.attributes[k] = prev if isinstance(prev, str) and prev != FIRST_SEEN else now.strftime("%Y-%m-%dT%H:%M:%SZ")
+        h = content_hash(r)
         if cur is None:
             stmt = pg_insert(SourceRecord).values(
                 instance_id=instance_id, integration_type=type_key, category=spec.key, kind=r.kind,

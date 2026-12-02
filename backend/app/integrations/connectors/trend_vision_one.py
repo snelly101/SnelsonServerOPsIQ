@@ -18,6 +18,7 @@ data, file hashes or user accounts are stored from alerts.
 """
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlsplit
@@ -55,6 +56,12 @@ REGION_HOSTS = {
 }
 _SERVER_OS_MARKERS = ("server", "linux", "red hat", "rhel", "ubuntu", "centos", "debian", "suse", "oracle",
                       "amazon", "rocky", "alma", "aix", "solaris")
+AGENT_GRACE_DAYS = 7  # an agent may lag the latest version this long before it is reported
+COMPONENT_GRACE_DAYS = 2  # components (patterns / engines): 48 hours
+AGENT_CURRENT = ("latestVersion", "controlledLatestVersion")
+AGENT_OUT_OF_DATE = ("updateRecommended", "updateFailed", "osVersionNotSupported", "agentEndOfLife")
+COMPONENTS_CURRENT = ("latestVersion", "controlledLatestVersion")
+FIRST_SEEN = "@first_seen"  # resolved by the collection engine: when this state was first collected
 GENERIC_NAMES = {"localhost", "localhost.localdomain", "unknown"}  # never treated as one machine
 PAGE_SIZES = (10, 50, 100, 200, 500, 1000)  # the only values the endpoint list accepts for ``top``
 # Workbench: ``status`` is the current field; ``investigationStatus`` is deprecated and is only
@@ -77,6 +84,8 @@ class TrendConfig(BaseConfig):
     latest_contact_wins_for_duplicate_serials: bool = True
     # The same for entries that share an endpoint name (including ones that never reported a serial).
     latest_contact_wins_for_duplicate_names: bool = True
+    # Endpoints with outdated components get one extra request each for the component update time.
+    component_detail_limit: int = 500
 
     @field_validator("region")
     @classmethod
@@ -232,34 +241,50 @@ class TrendVisionOneConnector(Connector):
         },
         {
             "key": "trend_vision_one.endpoint.agent_version_status",
-            "name": "Security agent update failed, end of life or unsupported",
-            "description": "Trend's own verdict on the agent version (agentVersionStatus). Update failed and "
-                           "'OS version not supported' are warnings; agent end of life is critical. 'Update "
-                           "recommended' is treated as healthy: a newer version being available is not a "
-                           "fault. Trend's 'unknownVersions' is reported as unknown.",
+            # Revision 2: 'update recommended' now counts as out of date; nothing is raised until the
+            # agent has been out of date for 7 days, and only for devices that have been online in that
+            # time (their security or RMM agent has been in contact) - a machine that is switched off
+            # cannot update and is not a fault of the agent.
+            "revision": 2,
+            "name": "Security agent out of date for more than 7 days",
+            "description": "Trend reports the agent as not on the latest version (update recommended, update "
+                           "failed, OS version not supported, or end of life) and OpsIQ has seen it that way "
+                           "for more than 7 days. Only devices that have been online in the last 7 days - in "
+                           "Trend or NinjaOne - are assessed. Trend's 'unknownVersions' is reported as unknown.",
             "group_label": "Endpoint protection", "category": "endpoints", "record_kind": "endpoint",
             "capability_key": "endpoints.inventory", "evaluator": "state",
             "spec": {"field": "agent_version_status",
-                     "healthy": ["latestVersion", "controlledLatestVersion", "updateRecommended"],
-                     "warning": ["updateFailed", "osVersionNotSupported"], "critical": ["agentEndOfLife"],
-                     "missing": "not_applicable", "title": "Trend agent on {name}: {value}"},
-            "warning": None, "critical": None, "applicability": [], "freshness_minutes": 60,
+                     "healthy": ["latestVersion", "controlledLatestVersion"],
+                     "warning": ["updateRecommended", "updateFailed", "osVersionNotSupported"],
+                     "critical": ["agentEndOfLife"], "missing": "not_applicable",
+                     "grace": {"fields": ["agent_out_of_date_since"], "days": AGENT_GRACE_DAYS},
+                     "title": "Trend agent on {name} is out of date: {value}"},
+            "warning": None, "critical": None,
+            "applicability": [{"field": "@last_live_at", "op": "within_days", "value": AGENT_GRACE_DAYS}],
+            "ensure_conditions": [{"field": "@last_live_at", "op": "within_days", "value": AGENT_GRACE_DAYS}],
+            "freshness_minutes": 60,
             "remediation": "Open the endpoint in Trend Vision One Endpoint Inventory and follow the agent "
                            "update guidance shown there.",
         },
         {
             "key": "trend_vision_one.endpoint.component_version",
-            "name": "Protection components out of date on a connected endpoint",
-            "description": "Trend reports the endpoint protection components (patterns / engines) as outdated "
-                           "(eppAgent.componentVersion) while the protection agent is connected. Endpoints "
-                           "whose agent is not connected are not assessed - they cannot update while offline.",
+            # Revision 2: 48 hour allowance, and "online" now means seen by Trend or NinjaOne in that time.
+            "revision": 2,
+            "name": "Protection components out of date for more than 48 hours",
+            "description": "Trend reports the protection components (patterns / engines) as outdated and they "
+                           "were last updated more than 48 hours ago. Only devices that have been online in "
+                           "the last 48 hours - in Trend or NinjaOne - are assessed: a machine that is "
+                           "switched off cannot update.",
             "group_label": "Endpoint protection", "category": "endpoints", "record_kind": "endpoint",
             "capability_key": "endpoints.component_versions", "evaluator": "state",
             "spec": {"field": "component_version", "healthy": ["latestVersion", "controlledLatestVersion"],
                      "warning": ["outdatedVersion"], "critical": [], "missing": "not_applicable",
+                     "grace": {"fields": ["components_updated_at", "components_out_of_date_since"],
+                               "days": COMPONENT_GRACE_DAYS},
                      "title": "Protection components on {name} are out of date"},
             "warning": None, "critical": None,
-            "applicability": [{"field": "epp_status", "op": "eq", "value": "on"}],
+            "applicability": [{"field": "@last_live_at", "op": "within_days", "value": COMPONENT_GRACE_DAYS}],
+            "ensure_conditions": [{"field": "@last_live_at", "op": "within_days", "value": COMPONENT_GRACE_DAYS}],
             "freshness_minutes": 60,
             "remediation": "Check the component update policy and the endpoint's route to the update source.",
         },
@@ -457,7 +482,11 @@ class TrendVisionOneConnector(Connector):
                     "os_version": _s(raw.get("osVersion")),
                     "os_platform": _s(raw.get("osPlatform")),
                     "agent_version": _s(raw.get("agentVersion")) or _s(epp.get("version")) or _s(edr.get("version")),
-                    "agent_version_status": _s(raw.get("agentVersionStatus")),
+                    "agent_version_status": (agent_status := _s(raw.get("agentVersionStatus"))),
+                    # True / False only on a definite verdict from Trend; anything else stays unknown
+                    "agent_out_of_date": True if agent_status in AGENT_OUT_OF_DATE
+                    else False if agent_status in AGENT_CURRENT else None,
+                    "agent_out_of_date_since": FIRST_SEEN if agent_status in AGENT_OUT_OF_DATE else None,
                     "agent_update_status": _s(raw.get("agentUpdateStatus")),
                     # eppAgent.status is the protection agent's *connectivity* (unknown | on | off)
                     "epp_status": (_s(epp.get("status")) or "").lower() or None,
@@ -469,7 +498,11 @@ class TrendVisionOneConnector(Connector):
                     "product_names": [x for x in products if isinstance(x, str)] or None,
                     "policy_name": _s(epp.get("policyName")),
                     "security_policy": _s(raw.get("securityPolicy")),
-                    "component_version": _s(epp.get("componentVersion")),
+                    "component_version": (comp := _s(epp.get("componentVersion"))),
+                    "components_out_of_date": True if comp == "outdatedVersion"
+                    else False if comp in COMPONENTS_CURRENT else None,
+                    "components_out_of_date_since": FIRST_SEEN if comp == "outdatedVersion" else None,
+                    "components_updated_at": None,  # filled below for endpoints with outdated components
                     "component_update_status": _s(epp.get("componentUpdateStatus")),
                     "last_scanned_at": ts(epp.get("lastScannedDateTime")),
                     "cloud_provider": _s(vm.get("cloudProvider")),
@@ -480,7 +513,41 @@ class TrendVisionOneConnector(Connector):
             self._drop_stale_serial_twins(res)
         if cfg.latest_contact_wins_for_duplicate_names:
             self._drop_stale_name_twins(res)
+        await self._component_update_times(res)
         return res
+
+    async def _component_update_times(self, res: CategoryResult) -> None:
+        """When were the components last updated? The endpoint list only says *outdated*; the date is on
+        each endpoint's detail page, so it is fetched only for endpoints whose components are outdated."""
+        cfg: TrendConfig = self.config  # type: ignore[assignment]
+        outdated = [r for r in res.records if r.attributes.get("components_out_of_date") is True]
+        todo, skipped = outdated[:cfg.component_detail_limit], len(outdated) - cfg.component_detail_limit
+        sem = asyncio.Semaphore(4)
+        failed = 0
+
+        async def one(r: Record) -> None:
+            nonlocal failed
+            async with sem:
+                try:
+                    body = await self._get(f"{self._base}/v3.0/endpointSecurity/endpoints/{r.source_id}",
+                                           "Endpoint Inventory - View")
+                except IntegrationError:
+                    failed += 1
+                    return
+            epp = body.get("eppAgent") if isinstance(body.get("eppAgent"), dict) else {}
+            times = [ts(epp.get("dsaComponentUpdatedDateTime"))]
+            for key in ("patterns", "engines"):
+                times += [ts(x.get("updatedDateTime")) for x in epp.get(key) or [] if isinstance(x, dict)]
+            # "last updated" as Trend's console shows it: the most recent component update
+            known = [t for t in times if t]
+            r.attributes["components_updated_at"] = max(known) if known else None
+
+        await asyncio.gather(*(one(r) for r in todo))
+        if failed or skipped > 0:
+            res.warnings.append(
+                f"Component update time not read for {failed + max(skipped, 0)} endpoint(s) with outdated components "
+                f"({failed} request(s) failed, {max(skipped, 0)} over the limit of {cfg.component_detail_limit}); "
+                "for those, 'out of date since' is the time OpsIQ first saw them outdated.")
 
     @staticmethod
     def _drop_stale_name_twins(res: CategoryResult) -> None:

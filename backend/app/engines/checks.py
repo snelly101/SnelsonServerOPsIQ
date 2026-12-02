@@ -93,6 +93,12 @@ def match_condition(attrs: dict, cond: dict, record: SourceRecord | None = None)
     f, op, val = cond.get("field", ""), cond.get("op", "eq"), cond.get("value")
     if f == "name" and record is not None:
         cur: Any = record.name
+    elif f == "@last_live_at" and record is not None:
+        # last contact by the device's security or RMM agent, across platforms (see engines/liveness.py)
+        from sqlalchemy.orm import object_session
+
+        from app.engines import liveness
+        cur = liveness.last_live_at(object_session(record), record)
     elif f == "asset_type" and record is not None:
         cur = record.asset_type
     else:
@@ -142,6 +148,24 @@ class Verdict:
     state: str  # healthy | warning | critical | unknown | not_applicable
     value: Any = None
     detail: str = ""
+
+
+def within_grace(spec: dict, attrs: dict, now: datetime) -> bool:
+    """``spec["grace"] = {"fields": [...], "days": n}``: the first timestamp present says when the condition
+    began (or when the thing was last brought up to date). Younger than ``days`` = within grace. No
+    timestamp at all = no grace, so a condition of unknown age is still reported."""
+    g = spec.get("grace")
+    if not isinstance(g, dict):
+        return False
+    try:
+        days = float(g.get("days"))
+    except (TypeError, ValueError):
+        return False
+    for f in g.get("fields") or []:
+        ts = parse_ts(get_path(attrs, f))
+        if ts is not None:
+            return (now - ts).total_seconds() < days * 86400
+    return False
 
 
 def evaluate_value(check: CheckDefinition, attrs: dict, warning: Any, critical: Any, now: datetime) -> Verdict:
@@ -439,6 +463,10 @@ def evaluate_check(s: Session, check: CheckDefinition, instance: IntegrationInst
             ev.cleared_ids[rec.id] = f"check disabled by {src}"
             continue
         v = evaluate_value(check, rec.attributes or {}, warning, critical, now)
+        if v.state in ("warning", "critical") and within_grace(check.spec or {}, rec.attributes or {}, now):
+            # the condition is real but younger than the allowed window (e.g. an update released two
+            # days ago): assessed and passed, with the raw value kept so the reason is visible
+            v = Verdict("healthy", v.value, "within the allowed window")
         if v.state == "not_applicable":
             ev.not_applicable += 1
             ev.cleared_ids[rec.id] = v.detail

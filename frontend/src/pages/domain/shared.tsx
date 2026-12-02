@@ -153,6 +153,8 @@ export interface DomainConfig {
   /** only list capabilities whose key/label matches */
   capabilityFilter?: (key: string, label: string) => boolean;
   extraTabs?: { id: string; label: string; render: (ctx: { instanceId: string }) => ReactNode }[];
+  /** like extraTabs, but placed first - the page opens on the first of these */
+  leadTabs?: { id: string; label: string; render: (ctx: { instanceId: string }) => ReactNode }[];
 }
 
 export const sel = (key: string, label: string, values: (string | [string, string])[]): FilterDef => ({

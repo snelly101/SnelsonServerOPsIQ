@@ -83,7 +83,7 @@ export function DomainPage({ config }: { config: DomainConfig }) {
   const inst = useInstances(config.types);
   const instanceId = sp.get("instance_id") ?? "";
   const special = [...(config.extraTabs ?? []).map((t) => ({ id: t.id, label: t.label })), { id: "checks", label: "Checks" }, { id: "issues", label: "Open issues" }, { id: "capabilities", label: "Capabilities & limitations" }];
-  const allTabs = [...config.tabs.map((t) => ({ id: t.id, label: t.label })), ...special];
+  const allTabs = [...(config.leadTabs ?? []).map((t) => ({ id: t.id, label: t.label })), ...config.tabs.map((t) => ({ id: t.id, label: t.label })), ...special];
   const tabId = allTabs.some((t) => t.id === sp.get("tab")) ? sp.get("tab")! : allTabs[0].id;
   const tab = config.tabs.find((t) => t.id === tabId);
 
@@ -171,7 +171,7 @@ export function DomainPage({ config }: { config: DomainConfig }) {
           : tabId === "checks" ? <ChecksPanel filter={checkFilter} />
           : tabId === "issues" ? <IssuesTable tableId={`domain-${config.id}-issues`} types={config.types} instanceId={instanceId} />
           : tabId === "capabilities" ? <CapabilityPanel types={config.types} filter={config.capabilityFilter} />
-          : config.extraTabs?.find((t) => t.id === tabId)?.render({ instanceId })}
+          : [...(config.leadTabs ?? []), ...(config.extraTabs ?? [])].find((t) => t.id === tabId)?.render({ instanceId })}
       </div>
     </>
   );

@@ -102,7 +102,10 @@ def assert_checks_reference_real_data(cls: type[Connector], records: list[Any]) 
         assert chk["evaluator"] in ("threshold", "state")
         assert chk["record_kind"] in by_kind, f"{chk['key']}: no fixture record of kind {chk['record_kind']}"
         fields = [chk["spec"]["field"]] + [a["field"] for a in chk["applicability"]]
+        fields += (chk["spec"].get("grace") or {}).get("fields", [])
         for f in fields:
+            if f.startswith("@"):  # engine-provided virtual field (e.g. @last_live_at), not a record attribute
+                continue
             assert f in by_kind[chk["record_kind"]], f"{chk['key']}: attribute {f} is never emitted"
         if chk["evaluator"] == "threshold":
             assert chk["spec"]["value_type"] in ("number", "age_minutes", "age_days", "days_until", "version")

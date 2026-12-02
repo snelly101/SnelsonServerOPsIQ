@@ -1405,3 +1405,55 @@ def test_esxi_host_joins_the_agent_record_of_the_same_name_and_a_vmware_serial_m
         assert by["t-8"].asset_id == by["host-8"].asset_id
         assert s.get(Asset, by["host-8"].asset_id).asset_type == "vmware_host"
         assert by["t-9"].asset_type == "virtual_machine" and s.get(Asset, by["t-9"].asset_id).asset_type == "virtual_machine"
+
+
+def test_out_of_date_is_only_reported_after_its_allowance_and_only_for_devices_that_have_been_online(instance, monkeypatch):
+    """The rule asked for on the agent screen: ignore anything out of date for less than the allowance, and
+    do not blame a device that has not been online - in its security platform or its RMM - to update."""
+    from app.engines import liveness
+    from app.engines.collection import FIRST_SEEN
+    from app.models import CheckDefinition, CheckState, Issue
+    monkeypatch.setattr(liveness, "LIVE_PLATFORMS", ("fake", "fake2"))
+    rmm = _other_platform("RMM")
+    with session_scope() as s:
+        s.add(AssetMatchingRule(name="serial across", source_type="fake", target_type="fake2", confidence=0.95,
+                                conditions=[{"anchor": "serial_number", "transforms": ["normalise_serial"], "required": True}]))
+        s.add(CheckDefinition(key="fake.device.agent", name="Agent out of date", integration_type="fake", category="devices",
+                              record_kind="device", evaluator="state", warning=None, critical=None, freshness_minutes=120,
+                              spec={"field": "agent_state", "healthy": ["current"], "warning": ["old"], "critical": [],
+                                    "missing": "not_applicable", "grace": {"fields": ["old_since"], "days": 7}},
+                              applicability=[{"field": "@last_live_at", "op": "within_days", "value": 7}]))
+    long_ago = (utcnow() - timedelta(days=20)).isoformat()
+
+    def collect_devices():
+        FakeConnector.script["devices"] = CategoryResult(records=[
+            device(1, "ONLINE-OLD", agent_state="old", old_since=FIRST_SEEN, serial="S1"),
+            device(2, "OFFLINE-OLD", agent_state="old", old_since=FIRST_SEEN, last_contact_at=long_ago, serial="S2"),
+            device(3, "SEEN-BY-RMM", agent_state="old", old_since=FIRST_SEEN, last_contact_at=long_ago, serial="S3"),
+            device(4, "FINE", agent_state="current", old_since=None, serial="S4")], source_reported_count=4)
+        liveness.reset_cache()
+        collect(instance)
+
+    def state():
+        with session_scope() as s:
+            st = s.execute(select(CheckState).join(CheckDefinition, CheckDefinition.id == CheckState.check_id)
+                           .where(CheckDefinition.key == "fake.device.agent")).scalar_one()
+            titles = sorted(i.title for i in s.execute(select(Issue).where(Issue.technical_state == "open")).scalars()
+                            if i.title.startswith("Agent out of date"))
+            return st.assessed_count, st.affected_count, titles
+
+    collect_devices()  # first sighting: "old since now" -> inside the allowance, nothing raised
+    assert state() == (2, 0, [])  # the two long-offline devices are not assessed at all
+    with session_scope() as s:  # ten days pass
+        since = (utcnow() - timedelta(days=10)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        for r in s.execute(select(SourceRecord).where(SourceRecord.source_id.in_(["1", "2", "3"]))).scalars():
+            r.attributes = {**r.attributes, "old_since": since}
+    collect_devices()  # still old: the first-seen time is carried forward, not reset
+    with session_scope() as s:
+        assert s.execute(select(SourceRecord).where(SourceRecord.source_id == "1")).scalar_one().attributes["old_since"] == since
+    assert state() == (2, 1, ["Agent out of date: ONLINE-OLD"])
+    # the RMM has seen device 3 today although its security agent has been silent for 20 days
+    FakeConnector.script["devices"] = CategoryResult(records=[device(33, "seen-by-rmm", serial="S3")], source_reported_count=1)
+    collect(rmm)
+    collect_devices()
+    assert state() == (3, 2, ["Agent out of date: ONLINE-OLD", "Agent out of date: SEEN-BY-RMM"])

@@ -86,3 +86,19 @@ rules, impacted entity names, command lines, hashes and descriptions are never s
   `serial_number` for Windows devices (Trend returns it for Windows only). Trend returns no MAC address.
 * An alert counts as open when `status` is `Open` or `In Progress`. Where only the deprecated
   `investigationStatus` is present, `New` / `In Progress` are open and the concluded verdicts are closed.
+
+## Agent and component currency
+
+*Endpoint Protection → Agent & components* answers two questions per device: is the agent up to
+date, and are the protection components up to date?
+
+| | Out of date when Trend reports | Allowance before it is raised | Date used |
+|---|---|---|---|
+| Agent | update recommended, update failed, OS version not supported, end of life | 7 days | when OpsIQ first collected it out of date (Trend provides no date) |
+| Components | `outdatedVersion` | 48 hours | Trend's component update time, read per endpoint for outdated ones only (`GET /v3.0/endpointSecurity/endpoints/{id}`); otherwise when OpsIQ first saw it |
+
+A device is only reported if it has been **online in that same period** - last connection in Trend
+or last check-in in NinjaOne, whichever is later. A machine that has been switched off could not
+have updated; it is shown as "out of date - device offline" and raises nothing. The two tick boxes
+on the screen hide what is inside its allowance and what has not been online; with both ticked the
+list is exactly what the two checks raise as issues.

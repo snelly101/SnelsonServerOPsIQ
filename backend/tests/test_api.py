@@ -368,3 +368,56 @@ def test_assets_can_be_filtered_to_names_shared_by_more_than_one_asset(client):
     assert names == ["PH-WDS-01", "ph-wds-01.domain.local"]  # merged copies and unique names are left out
     assert client.get("/api/assets?same_name=true&q=unique").json()["total"] == 0
     assert client.get("/api/assets?page_size=50").json()["total"] >= 4
+
+
+def test_trend_agent_currency_screen_data(client):
+    from datetime import timedelta
+
+    from app.core.crypto import encrypt_secrets
+    from app.core.db import session_scope, utcnow
+    from app.engines import liveness
+    from app.models import Asset, IntegrationInstance, SourceRecord
+    from tests.helpers import login
+    now = utcnow()
+
+    def iso(days):
+        return (now - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    with session_scope() as s:
+        trend = IntegrationInstance(type_key="trend_vision_one", name="Trend", config={}, secrets_encrypted=encrypt_secrets({"api_key": "x"}))
+        ninja = IntegrationInstance(type_key="ninjaone", name="Ninja", config={}, secrets_encrypted=encrypt_secrets({"client_secret": "x"}))
+        s.add_all([trend, ninja])
+        s.flush()
+
+        def ep(n, name, **attrs):
+            a = Asset(asset_type="windows_laptop", display_name=name)
+            s.add(a)
+            s.flush()
+            s.add(SourceRecord(instance_id=trend.id, integration_type="trend_vision_one", category="endpoints", kind="endpoint",
+                               source_id=f"g{n}", name=name, identifiers={}, content_hash=f"h{n}", first_seen_at=now, last_seen_at=now,
+                               asset_id=a.id, asset_type="windows_laptop", attributes=attrs))
+            return a
+        ep(1, "CURRENT", agent_out_of_date=False, components_out_of_date=False, last_connected_at=iso(0))
+        ep(2, "AGENT-OVERDUE", agent_out_of_date=True, agent_out_of_date_since=iso(10), agent_version_status="updateRecommended",
+           components_out_of_date=False, last_connected_at=iso(1))
+        ep(3, "AGENT-RECENT", agent_out_of_date=True, agent_out_of_date_since=iso(2), components_out_of_date=False, last_connected_at=iso(0))
+        ep(4, "COMP-OFFLINE", agent_out_of_date=False, components_out_of_date=True, components_updated_at=iso(9), last_connected_at=iso(9))
+        seen = ep(5, "COMP-SEEN-BY-NINJA", agent_out_of_date=False, components_out_of_date=True, components_updated_at=iso(9), last_connected_at=iso(9))
+        s.add(SourceRecord(instance_id=ninja.id, integration_type="ninjaone", category="devices", kind="device", source_id="n5",
+                           name="comp-seen-by-ninja", identifiers={}, content_hash="n5", first_seen_at=now, last_seen_at=now,
+                           asset_id=seen.id, asset_type="windows_laptop", attributes={"last_contact_at": iso(0)}))
+    liveness.reset_cache()
+    login(client, "engineer")
+
+    def names(qs=""):
+        return sorted(i["name"] for i in client.get("/api/security/trend-agents?page_size=50" + qs).json()["items"])
+    assert names() == ["AGENT-OVERDUE", "AGENT-RECENT", "COMP-OFFLINE", "COMP-SEEN-BY-NINJA"]  # only what is out of date
+    assert names("&state=all")[2:4] == ["COMP-OFFLINE", "COMP-SEEN-BY-NINJA"] and len(names("&state=all")) == 5
+    assert names("&hide_recent=true") == ["AGENT-OVERDUE", "COMP-OFFLINE", "COMP-SEEN-BY-NINJA"]
+    assert names("&hide_recent=true&hide_offline=true") == ["AGENT-OVERDUE", "COMP-SEEN-BY-NINJA"]
+    body = client.get("/api/security/trend-agents?page_size=50").json()
+    by = {i["name"]: i for i in body["items"]}
+    assert by["AGENT-OVERDUE"]["agent_verdict"] == "overdue" and by["AGENT-RECENT"]["agent_verdict"] == "recent"
+    assert by["COMP-OFFLINE"]["components_verdict"] == "offline" and by["COMP-SEEN-BY-NINJA"]["components_verdict"] == "overdue"
+    assert by["COMP-SEEN-BY-NINJA"]["ninjaone_last_contact_at"] and by["AGENT-OVERDUE"]["asset_name"] == "AGENT-OVERDUE"
+    assert body["summary"]["agent_overdue"] == 1 and body["summary"]["components_overdue"] == 1
+    assert "agent_verdict" in client.get("/api/security/trend-agents?format=csv").text.splitlines()[0]

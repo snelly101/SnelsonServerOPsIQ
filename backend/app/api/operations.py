@@ -793,3 +793,99 @@ def delete_report_schedule(sid: uuid.UUID, user: User = Depends(require("reports
     audit.record(db, actor(user), "report_schedule.delete", "report_schedule", s.id, row(s), None)
     db.delete(s)
     return {"ok": True}
+
+
+# ----------------------------------------------------------------------------- security: agent currency
+@router.get("/security/trend-agents", tags=["security"])
+def trend_agent_currency(page: Page = Depends(), q: str = "", state: str = "out_of_date", hide_recent: bool = False,
+                         hide_offline: bool = False, instance_id: uuid.UUID | None = None, format: str = "json",
+                         user: User = Depends(read), db: Session = Depends(get_db)):
+    """One row per Trend endpoint: is the agent current, are the protection components current, and
+    has the device been online (in Trend or NinjaOne) long enough to have updated.
+
+    ``hide_recent`` leaves out anything still inside its allowance (agent: 7 days out of date,
+    components: 48 hours since their last update). ``hide_offline`` leaves out devices that have not
+    been online within that same period. With both set, the rows are exactly what the two
+    endpoint-protection checks report."""
+    from app.engines import liveness
+    from app.engines.checks import parse_ts
+    from app.integrations.connectors.trend_vision_one import AGENT_GRACE_DAYS, COMPONENT_GRACE_DAYS
+
+    now = utcnow()
+    stmt = select(SourceRecord).where(SourceRecord.integration_type == "trend_vision_one", SourceRecord.kind == "endpoint",
+                                      SourceRecord.missing_since.is_(None))
+    if instance_id:
+        stmt = stmt.where(SourceRecord.instance_id == instance_id)
+    if q:
+        stmt = stmt.where(func.lower(SourceRecord.name).like(like(q), escape="\\"))
+    recs = db.execute(stmt).scalars().all()
+    asset_ids = {r.asset_id for r in recs if r.asset_id}
+    names = dict(db.execute(select(Asset.id, Asset.display_name).where(Asset.id.in_(asset_ids))).all()) if asset_ids else {}
+    ninja: dict[uuid.UUID, str] = {}
+    if asset_ids:
+        ninja = {a: t for a, t in db.execute(
+            select(SourceRecord.asset_id, func.max(func.jsonb_extract_path_text(SourceRecord.attributes, "last_contact_at")))
+            .where(SourceRecord.asset_id.in_(asset_ids), SourceRecord.integration_type == "ninjaone",
+                   SourceRecord.missing_since.is_(None)).group_by(SourceRecord.asset_id)) if t}
+
+    def age_days(v: Any) -> float | None:
+        t = parse_ts(v)
+        return None if t is None else (now - t).total_seconds() / 86400
+
+    def verdict(out_of_date: Any, since: Any, live_days: float | None, grace: int) -> str:
+        if out_of_date is None:
+            return "unknown"
+        if out_of_date is False:
+            return "current"
+        a = age_days(since)
+        if a is not None and a < grace:
+            return "recent"       # out of date, but still inside the allowance
+        if live_days is not None and live_days > grace:
+            return "offline"      # could not have updated: not online in the period
+        return "overdue"
+
+    rows: list[dict[str, Any]] = []
+    for r in recs:
+        a = r.attributes or {}
+        live = liveness.last_live_at(db, r)
+        live_days = None if live is None else (now - live).total_seconds() / 86400
+        comp_since = a.get("components_updated_at") or a.get("components_out_of_date_since")
+        agent = verdict(a.get("agent_out_of_date"), a.get("agent_out_of_date_since"), live_days, AGENT_GRACE_DAYS)
+        comp = verdict(a.get("components_out_of_date"), comp_since, live_days, COMPONENT_GRACE_DAYS)
+        if state == "out_of_date" and not (a.get("agent_out_of_date") or a.get("components_out_of_date")):
+            continue
+        keep = [v for v in (agent, comp) if v not in ("current", "unknown")]
+        if hide_recent:
+            keep = [v for v in keep if v != "recent"]
+        if hide_offline:
+            keep = [v for v in keep if v != "offline"]
+        if (hide_recent or hide_offline) and not keep:
+            continue
+        rows.append({
+            "id": r.id, "name": r.name, "asset_id": str(r.asset_id) if r.asset_id else None,
+            "asset_name": names.get(r.asset_id) if r.asset_id else None, "instance_id": str(r.instance_id),
+            "endpoint_class": a.get("endpoint_class"),
+            "agent_version": a.get("agent_version"), "agent_version_status": a.get("agent_version_status"),
+            "agent_out_of_date_since": a.get("agent_out_of_date_since"), "agent_verdict": agent,
+            "component_version": a.get("component_version"), "components_updated_at": a.get("components_updated_at"),
+            "components_out_of_date_since": a.get("components_out_of_date_since"), "components_verdict": comp,
+            "trend_last_connected_at": a.get("last_connected_at"),
+            "ninjaone_last_contact_at": ninja.get(r.asset_id) if r.asset_id else None,
+            "last_live_at": live.strftime("%Y-%m-%dT%H:%M:%SZ") if live else None,
+        })
+    key = page.sort.lstrip("-") or "name"
+    if rows and key in rows[0]:
+        rows.sort(key=lambda x: (x[key] is None, str(x[key] or "").lower()), reverse=page.sort.startswith("-"))
+    summary = {"endpoints": len(recs),
+               "agent_overdue": sum(1 for x in rows if x["agent_verdict"] == "overdue"),
+               "components_overdue": sum(1 for x in rows if x["components_verdict"] == "overdue"),
+               "agent_allowance_days": AGENT_GRACE_DAYS, "components_allowance_hours": COMPONENT_GRACE_DAYS * 24}
+    if format == "csv":
+        cols = ["name", "asset_name", "agent_version", "agent_version_status", "agent_verdict", "agent_out_of_date_since",
+                "component_version", "components_verdict", "components_updated_at", "trend_last_connected_at",
+                "ninjaone_last_contact_at", "last_live_at"]
+        return PlainTextResponse(reporting.rows_csv(rows, cols), media_type="text/csv",
+                                 headers={"Content-Disposition": 'attachment; filename="opsiq-trend-agents.csv"'})
+    start = (page.page - 1) * page.page_size
+    return {"items": rows[start:start + page.page_size], "total": len(rows), "page": page.page,
+            "page_size": page.page_size, "summary": summary}

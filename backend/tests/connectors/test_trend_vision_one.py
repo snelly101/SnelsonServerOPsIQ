@@ -131,11 +131,16 @@ async def test_invalid_key_and_permission_errors():
 
 
 async def test_endpoints_paging_and_normalisation():
-    conn, seen = make({EP: paged([ENDPOINTS[:2], ENDPOINTS[2:]], EP, total=5)})
+    detail = {"eppAgent": {"patterns": [{"id": "1", "name": "p", "updatedDateTime": "2026-11-20T08:00:00Z"},
+                                        {"id": "2", "name": "q", "updatedDateTime": "2026-11-24T09:00:00Z"}],
+                           "engines": [{"id": "9", "name": "e", "updatedDateTime": "2026-11-01T00:00:00Z"}]}}
+    conn, seen = make({EP: paged([ENDPOINTS[:2], ENDPOINTS[2:]], EP, total=5),
+                       EP + "/aaaaaaaa-1111-2222-3333-000000000002": detail})
     await conn.authenticate()
     res = await conn.collect("endpoints", None, True)
     assert res.source_reported_count == 5 and len(res.records) == 4 and len(res.rejected) == 1
-    assert len(seen) == 2 and seen[0].url.params["top"] == "200"
+    # two list pages, plus one detail request - only for the endpoint whose components are outdated
+    assert len(seen) == 3 and seen[0].url.params["top"] == "200"
     by = {r.name: r for r in res.records}
 
     lt = by["TEST-LT-001"]
@@ -157,6 +162,10 @@ async def test_endpoints_paging_and_normalisation():
     assert srv.attributes["epp_status"] == "off" and srv.attributes["edr_connectivity"] is None
     assert srv.attributes["agent_version"] == "20.0.1" and srv.attributes["cloud_provider"] == "Azure"
     assert srv.attributes["agent_version_status"] == "agentEndOfLife"
+    assert srv.attributes["agent_out_of_date"] is True and srv.attributes["agent_out_of_date_since"] == "@first_seen"
+    assert srv.attributes["components_out_of_date"] is True and srv.attributes["components_updated_at"] == "2026-11-24T09:00:00Z"
+    assert lt.attributes["agent_out_of_date"] is False and lt.attributes["agent_out_of_date_since"] is None
+    assert lt.attributes["components_out_of_date"] is False and lt.attributes["components_updated_at"] is None
 
     lin = by["test-linux-03"]  # no type: class inferred from the OS name
     assert lin.attributes["endpoint_class"] == "server" and lin.attributes["endpoint_class_basis"] == "os_name"
@@ -166,7 +175,8 @@ async def test_endpoints_paging_and_normalisation():
 
     unk = by["test-mystery"]  # nothing known -> unknown, never a healthy default
     assert unk.asset_type == "other" and unk.attributes["endpoint_class"] == "unknown"
-    assert all(unk.attributes[k] is None for k in ("epp_status", "agent_version", "last_connected_at"))
+    assert all(unk.attributes[k] is None for k in ("epp_status", "agent_version", "last_connected_at",
+                                                   "agent_out_of_date", "components_out_of_date"))
 
 
 async def test_429_retry_and_schema_errors():
