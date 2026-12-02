@@ -86,6 +86,7 @@ class TrendConfig(BaseConfig):
     latest_contact_wins_for_duplicate_names: bool = True
     # Endpoints with outdated components get one extra request each for the component update time.
     component_detail_limit: int = 500
+    component_detail_recent_days: int = 14  # ...and only for endpoints that connected this recently
 
     @field_validator("region")
     @classmethod
@@ -551,7 +552,12 @@ class TrendVisionOneConnector(Connector):
         """When were the components last updated? The endpoint list only says *outdated*; the date is on
         each endpoint's detail page, so it is fetched only for endpoints whose components are outdated."""
         cfg: TrendConfig = self.config  # type: ignore[assignment]
-        outdated = [r for r in res.records if r.attributes.get("components_out_of_date") is True]
+        # Only endpoints that have connected recently can be reported at all (a device that is offline
+        # could not have updated), so only those are worth a request - most recently connected first.
+        recent_cutoff = (datetime.now(UTC) - timedelta(days=cfg.component_detail_recent_days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        outdated = sorted((r for r in res.records if r.attributes.get("components_out_of_date") is True
+                           and (r.attributes.get("last_connected_at") or "") >= recent_cutoff),
+                          key=lambda r: r.attributes.get("last_connected_at") or "", reverse=True)
         todo, skipped = outdated[:cfg.component_detail_limit], len(outdated) - cfg.component_detail_limit
         sem = asyncio.Semaphore(4)
         failed = 0
@@ -576,9 +582,9 @@ class TrendVisionOneConnector(Connector):
         await asyncio.gather(*(one(r) for r in todo))
         if failed or skipped > 0:
             res.warnings.append(
-                f"Component update time not read for {failed + max(skipped, 0)} endpoint(s) with outdated components "
-                f"({failed} request(s) failed, {max(skipped, 0)} over the limit of {cfg.component_detail_limit}); "
-                "for those, 'out of date since' is the time OpsIQ first saw them outdated.")
+                f"Component update time not read for {failed + max(skipped, 0)} recently connected endpoint(s) "
+                f"({failed} failed, {max(skipped, 0)} over the limit of {cfg.component_detail_limit}); "
+                "OpsIQ's own first-seen time is used for those.")
 
     @staticmethod
     def _drop_stale_name_twins(res: CategoryResult) -> None:

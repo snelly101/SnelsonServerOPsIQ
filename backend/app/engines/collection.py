@@ -369,11 +369,16 @@ def _run_locked(instance_id, category, trigger, force_full, transport, postproce
             f"Source returned no records but {prev} were present previously and the source did not confirm a "
             "zero total; treated as an incomplete collection (no records were marked missing)"
         )
+    # Records the connector deliberately left out (stale duplicates, non-device entries) *were* retrieved:
+    # they are accounted for as skipped, so they must not make the collection look incomplete.
+    skipped_total = sum(int((i.detail or {}).get("count", 1)) for i in result.skipped)
     count_mismatch = (
-        result.is_full and result.source_reported_count is not None and received != result.source_reported_count
+        result.is_full and result.source_reported_count is not None
+        and received + skipped_total != result.source_reported_count
     )
     if count_mismatch:
-        warnings.append(f"Source reports {result.source_reported_count} records but {received} were retrieved")
+        warnings.append(f"Source reports {result.source_reported_count} records but {received + skipped_total} were "
+                        f"retrieved" + (f" ({skipped_total} of them deliberately skipped)" if skipped_total else ""))
     if not config_verify(conn):
         warnings.append("TLS certificate verification is disabled for this instance")
     complete = result.pagination_complete and not unexpected_empty and not count_mismatch

@@ -1491,3 +1491,26 @@ def test_currency_checks_use_the_allowance_set_for_the_device_class(instance):
     with session_scope() as s:
         s.merge(SystemSetting(key=currency.SETTING_KEY, value={"server": {"agent_days": 3}, "workstation": {"agent_days": 2}}))
     assert run() == ["Agent out of date: SRV", "Agent out of date: WKS"]  # the workstation offline for 30 days is never blamed
+
+
+def test_deliberately_skipped_records_do_not_make_a_collection_incomplete(instance):
+    """Seen live: stale duplicates left out by the connector made every Trend collection 'partial', and the
+    whole list of run notes was printed against every check."""
+    from app.engines import checks
+    from app.integrations.base import RecordIssue
+    from app.models import IntegrationInstance
+    FakeConnector.script["devices"] = CategoryResult(
+        records=[device(1), device(2)], source_reported_count=7,
+        skipped=[RecordIssue("device:3", "duplicate name"), RecordIssue("node_class:X", "not devices", {"count": 4})],
+        warnings=["3 informational notes about duplicates", "another note"])
+    out = collect(instance)
+    assert out.status == "success"  # 2 collected + 1 + 4 skipped = the 7 the source reported
+    FakeConnector.script["devices"] = CategoryResult(records=[device(1), device(2)], source_reported_count=9,
+                                                     skipped=[RecordIssue("device:3", "duplicate name")],
+                                                     warnings=["x" * 400, "a note"])
+    out = collect(instance)
+    assert out.status == "partial"  # six records really are unaccounted for
+    with session_scope() as s:
+        cond, _u, _l, why = checks.data_condition(s, s.get(IntegrationInstance, instance), "devices", 60, utcnow())
+        assert cond == "partial" and "Source reports 9 records but 3 were retrieved (1 of them deliberately skipped)" in why
+        assert len(why) < 200 and "more note(s) on the collection run" in why  # one line, not the whole list

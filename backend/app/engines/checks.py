@@ -405,7 +405,12 @@ def data_condition(s: Session, instance: IntegrationInstance, category: str, fre
             why += f"; latest attempt failed: {last.error_class}"
         return "stale", usable, last, why
     if usable.status == "partial":
-        return "partial", usable, last, "latest collection was incomplete: " + "; ".join(usable.warnings or ["partial"])
+        notes = [w for w in usable.warnings or [] if "TLS certificate" not in w]
+        # the note that explains the shortfall, not every informational line on the run
+        first = next((w for w in notes if "retrieved" in w or "incomplete" in w or "pagination" in w.lower()
+                      or "Persistence" in w), notes[0] if notes else "partial")
+        more = f" (+{len(notes) - 1} more note(s) on the collection run)" if len(notes) > 1 else ""
+        return "partial", usable, last, f"latest collection was incomplete: {first[:240]}{more}"
     return "ok", usable, last, ""
 
 

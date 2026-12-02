@@ -1,4 +1,5 @@
 /** Reusable panels: instance strip, live checks, capability matrix, metric chart. */
+import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { EmptyState, ErrorState } from "@/components/ui/empty-state";
@@ -84,7 +85,7 @@ export function ChecksPanel({ filter, title = "Health checks", emptyText }: { fi
                     {c.affected > 0 ? <Link className="text-accent hover:underline" to={`/issues?state=active&check_id=${c.check_id}&instance_id=${c.instance_id}`}>{c.affected}</Link> : c.affected} / {c.assessed}
                     {c.excluded > 0 && <span className="text-fg-subtle"> · {c.excluded} excluded</span>}
                   </td>
-                  <td className="text-xs text-fg-muted max-w-sm">{c.evidence?.explanation || ""}</td>
+                  <td className="text-xs text-fg-muted max-w-sm"><ClampedText text={c.evidence?.explanation || ""} /></td>
                   <td><RelativeTime value={c.evaluated_at} /></td>
                 </tr>
               ))}
@@ -148,5 +149,17 @@ export function CapabilityPanel({ types, filter, onlyLimited }: { types: string[
       })}
       {rows.length === 0 && <EmptyState variant="no-records" title="No connector information" />}
     </div>
+  );
+}
+
+/** Long explanations stay on two lines until asked for: a note must not take over the table. */
+export function ClampedText({ text, limit = 110 }: { text: string; limit?: number }) {
+  const [open, setOpen] = useState(false);
+  if (text.length <= limit) return <>{text}</>;
+  return (
+    <span>
+      {open ? text : `${text.slice(0, limit).trimEnd()}…`}{" "}
+      <button type="button" onClick={() => setOpen(!open)} aria-expanded={open} className="whitespace-nowrap font-medium text-accent hover:underline">{open ? "Show less" : "Show more"}</button>
+    </span>
   );
 }
