@@ -32,7 +32,7 @@ export interface Column<T> {
 export interface FilterDef {
   key: string;
   label: string;
-  type: "select" | "text";
+  type: "select" | "text" | "checkbox";  // checkbox sets the param to "true" when ticked
   options?: { value: string; label: string }[];
   placeholder?: string;
 }
@@ -228,7 +228,18 @@ export function DataTable<T>(props: DataTableProps<T>) {
           </div>
         )}
         {filters.map((f) =>
-          f.type === "select" ? (
+          f.type === "checkbox" ? (
+            <label key={f.key} title={f.placeholder} className={cn("inline-flex h-7 cursor-pointer select-none items-center gap-1.5 rounded border border-border px-2 text-xs", state.filters[f.key] === "true" && "border-accent text-accent")}>
+              <input type="checkbox" className="size-3.5 accent-[hsl(var(--accent))]" checked={state.filters[f.key] === "true"}
+                onChange={(e) => {
+                  const next = { ...state.filters };
+                  if (e.target.checked) next[f.key] = "true";
+                  else delete next[f.key];
+                  setState({ filters: next });
+                }} />
+              {f.label}
+            </label>
+          ) : f.type === "select" ? (
             <Select key={f.key} aria-label={f.label} value={state.filters[f.key] ?? ""} className={cn("h-7 w-auto max-w-[190px] text-xs", state.filters[f.key] && "border-accent text-accent")}
               onChange={(e) => {
                 const next = { ...state.filters };

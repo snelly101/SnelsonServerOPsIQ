@@ -74,6 +74,7 @@ export function AssetTable({ tableId, baseParams, quickFilters, typeOptions, emp
     { key: "missing", label: "Missing from", type: "select", options: intOptions },
     { key: "status", label: "Status", type: "select", options: [{ value: "active", label: "Active" }, { value: "absent", label: "No longer in any source" }, { value: "retired", label: "Retired" }, { value: "merged", label: "Merged" }] },
     { key: "group", label: "Group", type: "text", placeholder: "Group label" },
+    { key: "same_name", label: "Same name only", type: "checkbox", placeholder: "Show only assets that share their name with another asset - possible duplicates. Names are compared ignoring case and any domain suffix." },
   ];
   return (
     <DataTable<AssetRow> tableId={tableId} endpoint="/assets" columns={columns} rowKey={(r) => r.id} baseParams={baseParams} filters={filters} quickFilters={quickFilters}

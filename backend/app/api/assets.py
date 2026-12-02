@@ -8,7 +8,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import func, or_, select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.api.common import Page, apply_sort, get_or_404, like, paginate, row
@@ -57,7 +57,8 @@ def _asset(a: Asset, sources: list[dict] | None = None, open_issues: int = 0) ->
 
 @router.get("/assets", tags=["assets"])
 def list_assets(page: Page = Depends(), q: str = "", asset_type: str = "", status: str = "active", has: str = "",
-                missing: str = "", sources_max: int | None = Query(None, ge=1), group: str = "", format: str = "json",
+                missing: str = "", sources_max: int | None = Query(None, ge=1), group: str = "", same_name: bool = False,
+                format: str = "json",
                 user: User = Depends(read), db: Session = Depends(get_db)):
     """``has`` / ``missing`` take comma-separated integration types for coverage filtering,
     e.g. ``has=ninjaone&missing=trend_vision_one``."""
@@ -81,6 +82,13 @@ def list_assets(page: Page = Depends(), q: str = "", asset_type: str = "", statu
     if sources_max:
         stmt = stmt.where(Asset.id.in_(select(SourceRecord.asset_id).where(SourceRecord.asset_id.is_not(None))
                                        .group_by(SourceRecord.asset_id).having(func.count(func.distinct(SourceRecord.integration_type)) <= sources_max)))
+    if same_name:
+        # possible duplicates: the name, ignoring case and any domain suffix, is shared with another
+        # asset of the same status (the other filters then narrow that set)
+        short = case((Asset.display_name.op("~")(r"^[0-9.]+$"), Asset.display_name),  # an IP address is not a name.domain
+                     else_=func.lower(func.split_part(Asset.display_name, ".", 1)))
+        dupes = select(short).where(Asset.status == (status or "active"), Asset.display_name != "").group_by(short).having(func.count() > 1)
+        stmt = stmt.where(short.in_(dupes))
     stmt = apply_sort(stmt, page.sort, {"display_name": Asset.display_name, "asset_type": Asset.asset_type,
                                         "updated_at": Asset.updated_at, "created_at": Asset.created_at,
                                         "match_confidence": Asset.match_confidence, "ref": Asset.ref},

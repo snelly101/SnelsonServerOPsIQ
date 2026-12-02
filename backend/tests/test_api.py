@@ -353,3 +353,18 @@ def test_daily_checks_and_summary_report_which_issues_are_unacknowledged(client,
         from app.engines import reporting
         snap = reporting.generate_daily_report(s)
         assert sorted(i["acknowledged"] for i in snap.payload["issues"]) == [False, True]
+
+
+def test_assets_can_be_filtered_to_names_shared_by_more_than_one_asset(client):
+    from app.core.db import session_scope
+    from app.models import Asset
+    from tests.helpers import login
+    with session_scope() as s:
+        for name, st in (("PH-WDS-01", "active"), ("ph-wds-01.domain.local", "active"), ("PH-WDS-01", "merged"),
+                         ("UNIQUE-01", "active"), ("10.0.0.5", "active"), ("10.0.0.6", "active")):
+            s.add(Asset(asset_type="virtual_machine", display_name=name, status=st))
+    login(client, "engineer")
+    names = sorted(i["display_name"] for i in client.get("/api/assets?same_name=true&page_size=50").json()["items"])
+    assert names == ["PH-WDS-01", "ph-wds-01.domain.local"]  # merged copies and unique names are left out
+    assert client.get("/api/assets?same_name=true&q=unique").json()["total"] == 0
+    assert client.get("/api/assets?page_size=50").json()["total"] >= 4
