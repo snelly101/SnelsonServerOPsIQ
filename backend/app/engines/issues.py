@@ -64,8 +64,25 @@ def _activity(s: Session, issue: Issue, action: str, detail: dict | None = None,
                         detail=detail or {}, at=utcnow()))
 
 
+def humanise_minutes(minutes: float) -> str:
+    """455020.5 -> '316 days'. Minutes up to 90, hours up to 2 days, then whole days."""
+    if minutes < 90:
+        n = round(minutes)
+        return f"{n} minute{'' if n == 1 else 's'}"
+    if minutes < 2880:
+        n = round(minutes / 60)
+        return f"{n} hour{'' if n == 1 else 's'}"
+    n = round(minutes / 1440)
+    return f"{n:,} days"
+
+
 def _title(ev, f) -> str:
-    tpl = (ev.check.spec or {}).get("title")
+    spec = ev.check.spec or {}
+    tpl = spec.get("title")
+    if tpl and spec.get("value_type") == "age_minutes" and isinstance(f.value, int | float) and not isinstance(f.value, bool):
+        # ages are evaluated in minutes; people read them in hours and days
+        for unit in ("{value} minutes", "{value} min"):
+            tpl = tpl.replace(unit, humanise_minutes(float(f.value)))
     if tpl:
         try:
             return tpl.format(name=f.record.name or f.record.source_id, value=f.value, threshold=f.threshold,

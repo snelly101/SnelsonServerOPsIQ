@@ -1279,3 +1279,22 @@ def test_a_category_collected_every_six_hours_is_not_stale_between_its_scheduled
     assert state(utcnow() + timedelta(hours=5)) != ("stale", "stale") and state(utcnow() + timedelta(hours=5))[1] == "ok"
     assert state(utcnow() + timedelta(hours=5))[0] != "stale"
     assert state(utcnow() + timedelta(hours=10)) == ("stale", "stale")  # a scheduled run really was missed
+
+
+def test_ages_in_issue_titles_read_in_hours_and_days():
+    from types import SimpleNamespace as NS
+
+    from app.engines.issues import _title, humanise_minutes
+    assert [humanise_minutes(m) for m in (1, 45.4, 89, 90, 600, 2879, 2880, 455020.5)] == \
+        ["1 minute", "45 minutes", "89 minutes", "2 hours", "10 hours", "48 hours", "2 days", "316 days"]
+    rec = NS(name="HQ-CV-01", source_id="x")
+
+    def title(spec, value):
+        return _title(NS(check=NS(spec=spec, name="chk"), instance=NS(name="i")), NS(record=rec, value=value, threshold=None))
+
+    age = {"value_type": "age_minutes", "title": "Latest restore point for {name} is {value} minutes old"}
+    assert title(age, 455020.5) == "Latest restore point for HQ-CV-01 is 316 days old"
+    assert title(age, 30) == "Latest restore point for HQ-CV-01 is 30 minutes old"
+    assert title({"value_type": "age_minutes", "title": "{name} last contacted {value} min ago"}, 200) == "HQ-CV-01 last contacted 3 hours ago"
+    # other kinds of value are left exactly as they are
+    assert title({"value_type": "number", "title": "{name} has {value} minutes of lag"}, 500) == "HQ-CV-01 has 500 minutes of lag"
