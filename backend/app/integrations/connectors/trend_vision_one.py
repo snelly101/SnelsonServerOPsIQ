@@ -55,6 +55,7 @@ REGION_HOSTS = {
 }
 _SERVER_OS_MARKERS = ("server", "linux", "red hat", "rhel", "ubuntu", "centos", "debian", "suse", "oracle",
                       "amazon", "rocky", "alma", "aix", "solaris")
+GENERIC_NAMES = {"localhost", "localhost.localdomain", "unknown"}  # never treated as one machine
 PAGE_SIZES = (10, 50, 100, 200, 500, 1000)  # the only values the endpoint list accepts for ``top``
 # Workbench: ``status`` is the current field; ``investigationStatus`` is deprecated and is only
 # consulted when ``status`` is absent. Values outside these documented sets stay *unknown*.
@@ -74,6 +75,8 @@ class TrendConfig(BaseConfig):
     # are listed as skipped records. Serials shared by more than a few entries are treated as not
     # unique (placeholder / cloned values) and never de-duplicated.
     latest_contact_wins_for_duplicate_serials: bool = True
+    # The same for entries that share an endpoint name (including ones that never reported a serial).
+    latest_contact_wins_for_duplicate_names: bool = True
 
     @field_validator("region")
     @classmethod
@@ -475,7 +478,47 @@ class TrendVisionOneConnector(Connector):
             ))
         if cfg.latest_contact_wins_for_duplicate_serials:
             self._drop_stale_serial_twins(res)
+        if cfg.latest_contact_wins_for_duplicate_names:
+            self._drop_stale_name_twins(res)
         return res
+
+    @staticmethod
+    def _drop_stale_name_twins(res: CategoryResult) -> None:
+        """Seen live: one machine listed two or three times in Trend under the same name - a re-installed
+        agent, or an entry that never finished registering (no serial, no connection time). The entry
+        that connected most recently stands for the machine; the others are listed as skipped."""
+        groups: dict[str, list[Record]] = {}
+        for r in res.records:
+            name = (r.identifiers.get("hostname") or r.name or "").strip().lower()
+            if name and name not in GENERIC_NAMES:
+                groups.setdefault(name, []).append(r)
+        drop: dict[str, Record] = {}
+        for group in groups.values():
+            seen = sorted((r.attributes.get("last_connected_at") or "") for r in group)
+            # no entry has ever connected, or the two most recent tie: no basis to choose - keep all
+            if len(group) < 2 or not seen[-1] or seen[-1] == seen[-2]:
+                continue
+            keep = max(group, key=lambda r: r.attributes.get("last_connected_at") or "")
+            for r in group:
+                if r is not keep:
+                    drop[r.source_id] = keep
+        if not drop:
+            return
+        kept: list[Record] = []
+        for r in res.records:
+            if r.source_id in drop:
+                keep = drop[r.source_id]
+                res.skipped.append(RecordIssue(
+                    ref=f"endpoint:{r.source_id}",
+                    reason=f"duplicate endpoint name '{r.name}': superseded by endpoint {keep.source_id}, which "
+                           "connected most recently",
+                    detail={"kept_endpoint_id": keep.source_id, "last_connected_at": r.attributes.get("last_connected_at")}))
+            else:
+                kept.append(r)
+        res.records = kept
+        res.warnings.append(f"{len(drop)} Trend endpoint(s) share a name with a more recently connected endpoint and "
+                            "were not collected (listed as skipped records). Remove the stale entries in Trend "
+                            "Vision One Endpoint Inventory.")
 
     @staticmethod
     def _drop_stale_serial_twins(res: CategoryResult) -> None:

@@ -277,3 +277,32 @@ async def test_stale_twin_with_the_same_serial_is_skipped_not_collected():
     conn2 = cls(cls.config_model(latest_contact_wins_for_duplicate_serials=False), {"api_key": "test-key"}, conn.http, "test")
     await conn2.authenticate()
     assert len((await conn2.collect("endpoints", None, True)).records) == len(items)
+
+
+async def test_stale_twin_with_the_same_name_is_skipped_even_without_a_serial():
+    """Seen live: ZT5425 once as a working agent and again as an entry with no serial and no connection time;
+    thin clients listed three times after re-provisioning; four unrelated Linux boxes all called 'localhost'."""
+    def ep(n: int, name: str, seen: str | None, serial: str | None = None) -> dict[str, Any]:
+        e: dict[str, Any] = {"agentGuid": f"aaaaaaaa-1111-2222-3333-{n:012d}", "endpointName": name, "type": "desktop",
+                             "osName": "Windows 10", "edrSensor": {}}
+        if seen:
+            e["edrSensor"]["lastConnectedDateTime"] = seen
+        if serial:
+            e["serialNumber"] = serial
+        return e
+    items = [ep(1, "ZT5425", "2026-12-02T11:47:40Z", "JS4XYK4"), ep(2, "zt5425", None),
+             ep(3, "A57-TCP1-1", "2026-11-30T15:10:36Z"), ep(4, "A57-TCP1-1", "2026-12-02T19:58:52Z"), ep(5, "a57-tcp1-1.corp.example", "2026-12-02T15:07:06Z"),
+             ep(6, "localhost", "2026-12-01T00:00:00Z"), ep(7, "localhost", "2026-12-02T00:00:00Z"),
+             ep(8, "NEVER", None), ep(9, "NEVER", None), ep(10, "SOLO", None)]
+    conn, _ = make({EP: {"items": items, "totalCount": len(items)}})
+    await conn.authenticate()
+    res = await conn.collect("endpoints", None, True)
+    kept = sorted(r.source_id[-2:] for r in res.records)
+    assert kept == ["01", "04", "06", "07", "08", "09", "10"]  # latest wins; 'localhost' and never-connected pairs are left alone
+    assert len(res.skipped) == 3 and all("duplicate endpoint name" in s.reason for s in res.skipped)
+    assert len(res.records) + len(res.skipped) == len(items)
+
+    cls = TrendVisionOneConnector
+    off = cls(cls.config_model(latest_contact_wins_for_duplicate_names=False), {"api_key": "test-key"}, conn.http, "test")
+    await off.authenticate()
+    assert len((await off.collect("endpoints", None, True)).records) == len(items)

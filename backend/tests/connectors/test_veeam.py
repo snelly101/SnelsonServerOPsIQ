@@ -238,6 +238,32 @@ async def test_protected_objects_latest_restore_point():
     assert q["orderColumn"] == "CreationTime" and q["orderAsc"] == "false" and q["limit"] == "1"
 
 
+async def test_older_backup_objects_for_the_same_vm_do_not_become_second_assets():
+    """Seen live: HQ-1T-42 once from its current backups and again from a 2023 chain kept under another object."""
+    fake = Fake()
+    vm = {"platformName": "VMware", "viType": "VirtualMachine"}
+    fake.routes["/api/v1/backupObjects"] = page([
+        {"id": "new", "name": "HQ-1T-42", "objectId": "vm-9001", **vm}, {"id": "old", "name": "hq-1t-42", "objectId": "vm-17", **vm},
+        {"id": "solo", "name": "HQ-ONLY-01", "objectId": "vm-5", **vm},
+        {"id": "e1", "name": "HQ-EMPTY", "objectId": "vm-6", **vm}, {"id": "e2", "name": "HQ-EMPTY", "objectId": "vm-7", **vm}])
+    for oid, when in (("new", "2026-12-01T21:54:36Z"), ("old", "2023-01-01T20:23:02Z"), ("solo", "2026-12-01T20:00:00Z")):
+        fake.routes[f"/api/v1/backupObjects/{oid}/restorePoints"] = page([{"id": "rp", "creationTime": when}], total=1)
+    for oid in ("e1", "e2"):
+        fake.routes[f"/api/v1/backupObjects/{oid}/restorePoints"] = page([])
+    res = await make(fake).collect("protected_objects", None, True)
+    by = {r.source_id: r for r in res.records}
+    assert len(by) == 5  # nothing is dropped: the older chain is still a record
+    assert by["new"].asset_type == "virtual_machine" and by["new"].attributes["other_copies_count"] == 1
+    assert by["new"].attributes["is_older_copy"] is False and by["new"].identifiers["vmware_moref"] == "vm-9001"
+    assert by["old"].asset_type is None and by["old"].identifiers == {} and by["old"].attributes["is_older_copy"] is True
+    assert by["solo"].attributes["is_older_copy"] is False and by["solo"].attributes["other_copies_count"] == 0
+    # no restore point on either copy: nothing to choose by, both stay as they are
+    assert by["e1"].asset_type == by["e2"].asset_type == "virtual_machine" and by["e1"].attributes["is_older_copy"] is False
+    assert any("older backup object" in w for w in res.warnings)
+    rpo = next(c for c in VeeamVBRConnector.default_checks if c["key"] == "veeam.protected_object.rpo")
+    assert rpo["applicability"] == [{"field": "is_older_copy", "op": "eq", "value": False}] and rpo["revision"] == 2
+
+
 async def test_license_unsupported_on_old_api_and_supported_when_present():
     fake = Fake()
     with pytest.raises(CapabilityUnsupported):
@@ -283,7 +309,7 @@ ATTRS = {
     "session": {"state", "is_running", "result", "running_minutes", "duration_minutes"},
     "repository": {"is_online", "free_pct", "immutability_enabled"},
     "managed_server": {"status"}, "proxy": {"is_disabled", "host_status"},
-    "protected_object": {"last_restore_point_at"},
+    "protected_object": {"last_restore_point_at", "is_older_copy"},
     "license": {"status", "expires_at"}, "config_backup": {"is_enabled", "last_successful_at"},
 }
 

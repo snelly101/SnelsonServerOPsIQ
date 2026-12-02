@@ -192,3 +192,20 @@ application. Known limitations:
   become a suggestion for an engineer. Workstations are never joined on name alone.
 * An asset holds at most one record per platform instance, every link is recorded with the rule that
   made it, and every link or merge can be reverted (a reverted one is not repeated).
+
+## The same device listed more than once inside one platform
+
+An asset holds one record per platform, so a platform that lists a device twice would otherwise
+produce a second asset. Each connector therefore picks one entry to stand for the device and says
+what it did with the rest (collection run warnings and skipped records):
+
+| Platform | Entries that share… | Kept | The others |
+|---|---|---|---|
+| NinjaOne (workstations) | a device name | most recent contact | skipped |
+| Trend Vision One | a serial number, or an endpoint name | most recent connection | skipped |
+| Veeam | a VM name | newest restore point | kept as records marked "older copy"; not assets, not assessed for restore point age |
+| Tintri | a live VM name on several VMstores | powered on / most recently snapshotted | kept as records; not assets |
+
+Nothing is chosen when there is no basis to choose (no connection time or restore point on any
+entry, or a tie), and generic names such as `localhost` are never treated as one machine. Entra ID
+device objects are not de-duplicated: stale directory objects should be removed in Entra.

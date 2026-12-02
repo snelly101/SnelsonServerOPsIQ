@@ -196,7 +196,10 @@ class VeeamVBRConnector(Connector):
              "protected_object", "threshold",
              {"field": "last_restore_point_at", "value_type": "age_minutes", "operator": "gt", "unit": "minutes",
               "missing": "unknown", "title": "Latest restore point for {name} is {value} minutes old"},
-             1560, 3000, description="Default RPO 26h warning / 50h critical; scope tighter RPOs by policy."),
+             1560, 3000, applicability=[{"field": "is_older_copy", "op": "eq", "value": False}],
+             description="Default RPO 26h warning / 50h critical; scope tighter RPOs by policy. Older backup "
+                         "objects that share a VM name with a newer one are not assessed.")
+        | {"revision": 2, "ensure_conditions": [{"field": "is_older_copy", "op": "eq", "value": False}]},
         _chk("license.status", "Veeam licence status", "Licence", "license", "license", "state",
              {"field": "status", "healthy": ["Valid"], "warning": ["Warning"], "critical": ["Expired", "Invalid", "Error"],
               "missing": "unknown", "title": "Veeam licence status is {value}"}, capability="license", freshness=720),
@@ -542,7 +545,37 @@ class VeeamVBRConnector(Connector):
                     "last_restore_point_at": last_rp,
                 },
             ))
+        self._mark_older_copies(result)
         return result
+
+    @staticmethod
+    def _mark_older_copies(result: CategoryResult) -> None:
+        """Veeam keeps a separate backup object for every chain a VM has ever had - an old job, a backup
+        copy, the VM before it was re-registered. Only the object with the newest restore point stands
+        for the VM: the older ones stay visible as records, are flagged ``is_older_copy`` and neither
+        become assets nor count against the restore point age check."""
+        groups: dict[str, list[Record]] = {}
+        for r in result.records:
+            r.attributes["is_older_copy"] = False
+            r.attributes["other_copies_count"] = 0
+            if r.asset_type == "virtual_machine" and r.name.strip():
+                groups.setdefault(r.name.strip().lower(), []).append(r)
+        older = 0
+        for group in groups.values():
+            dated = [r for r in group if r.attributes.get("last_restore_point_at")]
+            if len(group) < 2 or not dated:
+                continue  # nothing to choose between, or no restore point anywhere to choose by
+            keep = max(dated, key=lambda r: r.attributes["last_restore_point_at"])
+            keep.attributes["other_copies_count"] = len(group) - 1
+            for r in group:
+                if r is not keep:
+                    r.attributes["is_older_copy"] = True
+                    r.asset_type, r.identifiers = None, {}
+                    older += 1
+        if older:
+            result.warnings.append(f"{older} older backup object(s) share a VM name with a newer one. They are kept as "
+                                   "records (Backup & Replication, protected VMs, 'older copy') but do not become "
+                                   "assets and are not assessed for restore point age.")
 
     async def _collect_license(self) -> CategoryResult:
         try:

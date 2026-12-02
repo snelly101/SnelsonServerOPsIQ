@@ -654,8 +654,27 @@ class TintriGlobalCenterConnector(Connector):
                     "replication_lagging": any(x["lagging"] for x in targets) if targets else None,
                     "replication_paused": any(x["paused"] for x in targets) if targets else None,
                     "policy_error_count": len(errors) if isinstance(errors, list) else None,
+                    "is_secondary_copy": False,
                 },
             ))
+        by_name: dict[str, list[Record]] = {}
+        for r in res.records:
+            if r.asset_type:
+                by_name.setdefault(r.name.strip().lower(), []).append(r)
+        secondary = 0
+        for group in by_name.values():
+            if len(group) > 1:  # e.g. mid-migration, or a copy left on the old VMstore: one VM, one asset
+                keep = max(group, key=lambda r: (r.attributes.get("is_powered_on") is True,
+                                                 r.attributes.get("latest_snapshot_at") or "",
+                                                 r.attributes.get("space_used_gib") or 0))
+                for r in group:
+                    if r is not keep:
+                        r.asset_type, r.identifiers = None, {}
+                        r.attributes["is_secondary_copy"] = True
+                        secondary += 1
+        if secondary:
+            res.warnings.append(f"{secondary} VM(s) are reported as live on more than one VMstore under the same name; "
+                                "the powered-on / most recently snapshotted one stands for the VM.")
         if deleted:
             res.skipped.append(RecordIssue(
                 ref="deleted_vms", reason=f"{deleted} VM(s) marked deleted on Tintri left out "

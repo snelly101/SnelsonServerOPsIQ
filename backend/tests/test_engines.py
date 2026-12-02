@@ -1382,3 +1382,26 @@ def test_same_computer_name_never_joins_workstations_and_several_candidates_only
         pending = s.execute(select(AssetMatchingDecision.decision).where(
             AssetMatchingDecision.status == "pending", AssetMatchingDecision.source_record_id == by["12"].id)).scalars().all()
         assert pending == ["ambiguous"]
+
+
+def test_esxi_host_joins_the_agent_record_of_the_same_name_and_a_vmware_serial_makes_a_vm(instance, any_platform_rules):
+    """Seen live: hq-vs-08 as a vCenter host and again as a security-platform entry; and a VM that an agent
+    platform had classed as a laptop."""
+    from app.integrations.base import Record
+    from app.models import Asset
+    other = _other_platform()
+    FakeConnector.script["devices"] = CategoryResult(records=[Record(
+        kind="device", source_id="host-8", name="hq-vs-08.domain.local", asset_type="vmware_host",
+        identifiers={"hostname": "hq-vs-08", "serial_number": "304D2J2"}, attributes={})], source_reported_count=1)
+    collect(instance)
+    FakeConnector.script["devices"] = CategoryResult(records=[
+        Record(kind="device", source_id="t-8", name="hq-vs-08", asset_type="physical_server", identifiers={"hostname": "hq-vs-08"}, attributes={}),
+        Record(kind="device", source_id="t-9", name="HQ-WI-01", asset_type="windows_laptop",
+               identifiers={"hostname": "hq-wi-01", "serial_number": "VMware-42 19 d4 e9 20 b8 44 f0-3c 3d 56 fe 80 00 00 01"}, attributes={})],
+        source_reported_count=2)
+    collect(other)
+    with session_scope() as s:
+        by = {r.source_id: r for r in s.execute(select(SourceRecord)).scalars()}
+        assert by["t-8"].asset_id == by["host-8"].asset_id
+        assert s.get(Asset, by["host-8"].asset_id).asset_type == "vmware_host"
+        assert by["t-9"].asset_type == "virtual_machine" and s.get(Asset, by["t-9"].asset_id).asset_type == "virtual_machine"

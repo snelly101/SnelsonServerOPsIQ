@@ -322,3 +322,14 @@ async def test_default_checks_reference_real_attributes():
         records += (await conn.collect(cat, None, True)).records
     assert_checks_reference_real_data(TintriGlobalCenterConnector, records)
     assert TintriGlobalCenterConnector.live_validated is False
+
+
+async def test_a_vm_live_on_two_vmstores_under_one_name_becomes_one_asset():
+    """Seen live: HQ-VP-72 as its real asset and again as a Tintri-only one."""
+    two = [vm(1, "HQ-VP-72"), {**vm(2, "hq-vp-72", on=B), "vmware": {**vm(2, "hq-vp-72")["vmware"], "isPowered": False}}, vm(3, "OTHER")]
+    conn, _, _ = make({"/api/v310/vm": two})
+    res = await conn.collect("virtual_machines", None, True)
+    by = {r.source_id: r for r in res.records}
+    assert by["VIM-1"].asset_type == "virtual_machine" and by["VIM-1"].attributes["is_secondary_copy"] is False
+    assert by["VIM-2"].asset_type is None and by["VIM-2"].identifiers == {} and by["VIM-2"].attributes["is_secondary_copy"] is True
+    assert by["VIM-3"].asset_type == "virtual_machine" and any("more than one VMstore" in w for w in res.warnings)

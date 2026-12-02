@@ -141,6 +141,9 @@ def _validate(records: list[Record], spec: CategorySpec) -> tuple[list[Record], 
             derived = vmware_bios_uuid_from_serial(r.identifiers.get("serial_number"))
             if derived:
                 r.identifiers["bios_uuid"] = derived
+                # ...and proves the machine is a VM, whatever the agent platform guessed from its OS
+                if r.asset_type in ("windows_laptop", "windows_desktop", "physical_server"):
+                    r.asset_type = "virtual_machine"
         r.name = (r.name or "")[:512]
         key = (r.kind, r.source_id)
         if key in seen:

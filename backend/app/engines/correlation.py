@@ -45,6 +45,7 @@ PLACEHOLDER_VALUES = {
 COMPAT = [
     {"windows_laptop", "windows_desktop", "physical_server", "virtual_machine", "cloud_workload"},
     {"iphone", "ipad"},
+    {"vmware_host", "physical_server"},  # an ESXi host is a physical server to every other platform
 ]
 DEFAULT_AUTO_LINK_THRESHOLD = 0.85
 ANY_PLATFORM = "*"  # rule source type meaning "records from every platform"
@@ -1259,6 +1260,9 @@ DEFAULT_RULES: list[dict] = [
     {"name": "VMs: same VM name", "source_type": ANY_PLATFORM, "target_type": None,
      "priority": 47, "confidence": 0.87, "asset_types": ["virtual_machine"],
      "conditions": [{"anchor": "vm_name", "transforms": ["lower", "strip_domain"], "required": True}]},
+    {"name": "Hypervisor hosts: same host name", "source_type": ANY_PLATFORM, "target_type": None,
+     "priority": 44, "confidence": 0.87, "asset_types": ["vmware_host", "physical_server"],
+     "conditions": [{"anchor": "hostname", "transforms": ["lower", "strip_domain"], "required": True}]},
     {"name": "WatchGuard Cloud ↔ Firebox direct by serial", "source_type": "watchguard_cloud",
      "target_type": "watchguard_cloud", "priority": 10, "confidence": 0.97, "asset_types": ["firewall"],
      "conditions": [{"anchor": "serial_number", "transforms": ["normalise_serial"], "required": True}]},
