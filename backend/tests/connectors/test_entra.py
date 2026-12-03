@@ -69,7 +69,30 @@ SP_ROWS = [
      "servicePrincipalType": "Application", "preferredSingleSignOnMode": None, "passwordCredentials": [],
      "keyCredentials": [{"keyId": "k4", "endDateTime": "2020-01-01T00:00:00Z", "usage": "Verify"}]},
 ]
+USERS = "/v1.0/users"
+_NOW = __import__("datetime").datetime.now(__import__("datetime").UTC)
+
+
+def _ago(days: int) -> str:
+    return (_NOW - __import__("datetime").timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+GUESTS = [
+    {"id": "g1", "displayName": "Active Guest", "mail": "active@partner.example.test", "accountEnabled": True,
+     "createdDateTime": _ago(400), "externalUserState": "Accepted",
+     "signInActivity": {"lastSignInDateTime": _ago(200), "lastNonInteractiveSignInDateTime": _ago(3)}},
+    {"id": "g2", "displayName": "Dormant Guest", "mail": "dormant@partner.example.test", "accountEnabled": True,
+     "createdDateTime": _ago(500), "externalUserState": "Accepted", "signInActivity": {"lastSignInDateTime": _ago(120)}},
+    {"id": "g3", "displayName": "Never Guest", "mail": "never@partner.example.test", "accountEnabled": True,
+     "createdDateTime": _ago(300), "externalUserState": "PendingAcceptance"},
+    {"id": "g4", "displayName": "New Guest", "mail": "new@partner.example.test", "accountEnabled": True,
+     "createdDateTime": _ago(5), "externalUserState": "PendingAcceptance", "signInActivity": {}},
+    {"id": "g5", "displayName": "Disabled Guest", "accountEnabled": False, "createdDateTime": _ago(700),
+     "signInActivity": {"lastSuccessfulSignInDateTime": _ago(600)}},
+    {"displayName": "no id"},
+]
 ROUTES: dict[str, Any] = {
+    USERS: paged([GUESTS[:3], GUESTS[3:]], USERS),
     DEV: paged([DEVICES[:4], DEVICES[4:]], DEV, total=7),
     ORG: {"value": [{"id": "org-1", "displayName": "Example Test Ltd", "onPremisesSyncEnabled": True,
                      "onPremisesLastSyncDateTime": "2026-11-27T08:40:00Z"}]},
@@ -134,6 +157,28 @@ async def test_risky_users_and_detections_minimise_data():
     assert "203.0.113.9" not in dumped and "Testville" not in dumped and "userAgent" not in dumped
     req = next(r for r in fake.requests if r.url.path == RD)
     assert "detectedDateTime ge " in req.url.params["$filter"]
+
+
+async def test_guest_users_and_who_has_not_signed_in_for_90_days():
+    conn, fake = make(EntraConnector, ROUTES)
+    res = await conn.collect("guest_users", None, True)
+    req = next(r for r in fake.requests if r.url.path == USERS)
+    assert req.url.params["$filter"] == "userType eq 'Guest'" and "signInActivity" in req.url.params["$select"]
+    assert len(res.rejected) == 1
+    by = {r.name: r.attributes for r in res.records if r.kind == "guest_user"}
+    assert by["Active Guest"]["inactive"] is False and by["Active Guest"]["last_sign_in_at"] == _ago(3)  # latest of any kind
+    assert by["Dormant Guest"]["inactive"] is True and by["Dormant Guest"]["never_signed_in"] is False
+    assert by["Never Guest"]["inactive"] is True and by["Never Guest"]["never_signed_in"] is True  # counted from creation
+    assert by["New Guest"]["inactive"] is False and by["New Guest"]["never_signed_in"] is True  # invited 5 days ago
+    assert by["Disabled Guest"]["inactive"] is True and by["Disabled Guest"]["account_enabled"] is False
+    summary = next(r for r in res.records if r.kind == "guest_user_summary").attributes
+    # the disabled guest cannot sign in at all, so it is listed but not counted in the finding
+    assert summary == {"total": 5, "inactive_count": 2, "never_signed_in_count": 2, "disabled_count": 1,
+                       "pending_acceptance_count": 2, "inactive_days": 90}
+
+    conn, _ = make(EntraConnector, {**ROUTES, USERS: forbidden()})
+    with pytest.raises(PermissionDenied, match="User.Read.All and AuditLog.Read.All"):
+        await conn.collect("guest_users", None, True)
 
 
 async def test_identity_protection_licence_and_permission_errors():
@@ -208,4 +253,4 @@ async def test_default_checks_reference_real_attributes():
     assert_checks_reference_real_data(EntraConnector, records)
     assert {c.key for c in EntraConnector.categories} == {
         "devices", "directory_sync", "risky_users", "risky_signins", "mfa_registration", "app_credentials",
-        "conditional_access_policies"}
+        "conditional_access_policies", "guest_users"}

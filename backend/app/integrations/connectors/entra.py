@@ -46,6 +46,7 @@ P_RISK_EVENT = "IdentityRiskEvent.Read.All"
 P_AUDIT = "AuditLog.Read.All"
 P_APP = "Application.Read.All"
 P_POLICY = "Policy.Read.All"
+P_USER = "User.Read.All"
 
 JOIN_TYPES = {"workplace": "registered", "azuread": "joined", "serverad": "hybrid"}
 
@@ -55,6 +56,7 @@ class EntraConfig(GraphConfig):
     risk_detection_lookback_days: int = 14
     include_all_service_principal_credentials: bool = False  # default: SAML SSO enterprise apps only
     include_guest_users_in_mfa: bool = False
+    guest_inactive_days: int = 90  # a guest with no sign-in for this long counts as inactive
 
 
 def _device_asset_type(os_name: str, default_windows: str) -> str:
@@ -93,6 +95,8 @@ class EntraConnector(GraphConnector):
         CategorySpec("conditional_access_policies", "Conditional Access policies",
                      kinds=("conditional_access_policy",), default_interval_minutes=60,
                      capability_key="conditional_access.policies"),
+        CategorySpec("guest_users", "Guest users", kinds=("guest_user", "guest_user_summary"),
+                     default_interval_minutes=360, capability_key="users.guests"),
     )
     probes = (
         Probe("devices.inventory", "/v1.0/devices", P_DEVICE, {"$top": "1", "$select": "id"}),
@@ -105,6 +109,8 @@ class EntraConnector(GraphConnector):
               {"$top": "1"}),
         Probe("applications.credentials", "/v1.0/applications", P_APP, {"$top": "1", "$select": "id"}),
         Probe("conditional_access.policies", "/v1.0/identity/conditionalAccess/policies", P_POLICY),
+        Probe("users.guests", "/v1.0/users", f"{P_USER} + {P_AUDIT}",
+              {"$top": "1", "$filter": "userType eq 'Guest'", "$select": "id,signInActivity"}),
     )
     capability_matrix = (
         Capability("devices.inventory", "Directory device inventory, join type, enabled state, staleness",
@@ -127,6 +133,10 @@ class EntraConnector(GraphConnector):
         Capability("conditional_access.policies", "Conditional Access policy inventory and changes",
                    CapabilityStatus.SUPPORTED,
                    f"Requires {P_POLICY}. Name, state and modified time only; changes are detected by OpsIQ."),
+        Capability("users.guests", "Guest users and when they last signed in", CapabilityStatus.LICENCE_REQUIRED,
+                   f"Requires {P_USER} and {P_AUDIT}, and Microsoft Entra ID P1 or P2 (sign-in activity is a "
+                   "premium property). 'Last sign-in' is the latest of interactive, non-interactive and "
+                   "successful sign-in to this tenant; Microsoft updates it with a delay of up to a day."),
         Capability("service_principals.health", "Service principal health indicators", CapabilityStatus.LIMITED,
                    "Covered only as credential expiry and accountEnabled; sign-in failure analytics are not "
                    "collected."),
@@ -167,6 +177,21 @@ class EntraConnector(GraphConnector):
             "applicability": [{"field": "on_premises_sync_enabled", "op": "eq", "value": True}],
             "freshness_minutes": 60,
             "remediation": "Check the Entra Connect / Cloud Sync server and its scheduler.",
+        },
+        {
+            "key": "microsoft_entra.guest_users.inactive",
+            "name": "Guest users who have not signed in for 90+ days",
+            "description": "Number of enabled guest accounts with no sign-in to this tenant within the period set "
+                           "on the integration (guest_inactive_days, default 90). A guest who has never signed in "
+                           "is counted from the day the account was created. One finding for the tenant - the "
+                           "guests themselves are listed on Microsoft Entra ID > Guest users.",
+            "group_label": "Guest access", "category": "guest_users", "record_kind": "guest_user_summary",
+            "capability_key": "users.guests", "evaluator": "threshold",
+            "spec": {"field": "inactive_count", "value_type": "number", "operator": "gt", "missing": "unknown",
+                     "title": "{value} guest users have not signed in within the inactivity period"},
+            "warning": 0, "critical": None, "applicability": [], "freshness_minutes": 1440,
+            "remediation": "Review the inactive guests (Microsoft Entra ID > Guest users > Inactive) and remove or "
+                           "disable accounts that are no longer needed. An Entra access review can automate this.",
         },
         {
             "key": "microsoft_entra.risky_user",
@@ -240,10 +265,69 @@ class EntraConnector(GraphConnector):
             "mfa_registration": self._mfa,
             "app_credentials": self._app_credentials,
             "conditional_access_policies": self._ca_policies,
+            "guest_users": self._guest_users,
         }.get(category)
         if handler is None:
             raise self._unknown_category(category)
         return await handler()
+
+    # ------------------------------------------------------------------ guest users
+    async def _guest_users(self) -> CategoryResult:
+        """Guest accounts and their last sign-in. One record per guest (for the list) and one summary
+        record (for the check), so hundreds of dormant guests are one finding - not hundreds of issues."""
+        cfg: EntraConfig = self.config  # type: ignore[assignment]
+        res = CategoryResult()
+        items, _ = await self.graph_list(
+            "/v1.0/users",
+            {"$filter": "userType eq 'Guest'", "$top": "100",  # Graph caps the page at 120 with signInActivity
+             "$select": "id,displayName,mail,userPrincipalName,accountEnabled,createdDateTime,externalUserState,"
+                        "externalUserStateChangeDateTime,companyName,signInActivity"},
+            permission=f"{P_USER} and {P_AUDIT} (sign-in activity also needs Entra ID P1 or P2)",
+        )
+        cutoff = (datetime.now(UTC) - timedelta(days=cfg.guest_inactive_days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        inactive = never = disabled = pending = 0
+        for raw in items:
+            if not raw.get("id"):
+                res.rejected.append(RecordIssue("user", "guest user without id"))
+                continue
+            act = raw.get("signInActivity") if isinstance(raw.get("signInActivity"), dict) else {}
+            seen = [t for t in (ts(act.get(k)) for k in ("lastSignInDateTime", "lastNonInteractiveSignInDateTime",
+                                                         "lastSuccessfulSignInDateTime")) if t]
+            last = max(seen) if seen else None
+            created = ts(raw.get("createdDateTime"))
+            enabled = raw.get("accountEnabled") if isinstance(raw.get("accountEnabled"), bool) else None
+            # never signed in: the clock runs from when the account was created
+            reference = last or created
+            is_inactive = None if reference is None else reference < cutoff
+            state = raw.get("externalUserState")
+            if is_inactive and enabled is not False:
+                inactive += 1
+            never += 1 if last is None else 0
+            disabled += 1 if enabled is False else 0
+            pending += 1 if state == "PendingAcceptance" else 0
+            res.records.append(Record(
+                kind="guest_user", source_id=str(raw["id"]),
+                name=str(raw.get("displayName") or raw.get("mail") or raw.get("userPrincipalName") or raw["id"]),
+                attributes={
+                    "mail": raw.get("mail") or None,
+                    "user_principal_name": raw.get("userPrincipalName") or None,
+                    "company_name": raw.get("companyName") or None,
+                    "account_enabled": enabled,
+                    "invitation_state": state or None,
+                    "created_at": created,
+                    "last_sign_in_at": last,
+                    "last_interactive_sign_in_at": ts(act.get("lastSignInDateTime")),
+                    "never_signed_in": last is None,
+                    "inactive": is_inactive,  # None = neither a sign-in nor a creation date to judge by
+                },
+                source_url=f"https://entra.microsoft.com/#view/Microsoft_AAD_UsersAndTenants/UserProfileMenuBlade/~/overview/userId/{raw['id']}",
+            ))
+        res.records.append(Record(
+            kind="guest_user_summary", source_id="guest-users", name="Guest users",
+            attributes={"total": len(res.records), "inactive_count": inactive, "never_signed_in_count": never,
+                        "disabled_count": disabled, "pending_acceptance_count": pending,
+                        "inactive_days": cfg.guest_inactive_days}))
+        return res
 
     # ------------------------------------------------------------------ devices
     async def _devices(self) -> CategoryResult:

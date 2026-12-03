@@ -25,6 +25,7 @@ against a live tenant.**
 | `mfa_registration` | `GET /reports/authenticationMethods/userRegistrationDetails` | `AuditLog.Read.All` | Entra ID P1 / P2 |
 | `app_credentials` | `GET /applications`, `GET /servicePrincipals` | `Application.Read.All` | - |
 | `conditional_access_policies` | `GET /identity/conditionalAccess/policies` | `Policy.Read.All` | - |
+| `guest_users` | `GET /users?$filter=userType eq 'Guest'` with `signInActivity` | `User.Read.All` + `AuditLog.Read.All` | Entra ID P1 / P2 |
 
 Categories you do not need can simply be left without their permission and disabled.
 
@@ -61,3 +62,12 @@ minimum needed to act on those findings.
 * Already-expired credentials on abandoned applications will show as critical until removed or excluded.
 * Risk detections that age out of the lookback window while still at risk disappear from the source
   query; widen `risk_detection_lookback_days` if that matters.
+
+## Guest users
+
+Every guest account is listed under *Microsoft Entra ID → Guest users* with its last sign-in to the
+tenant (the latest of interactive, non-interactive and successful sign-in). A guest is **inactive**
+when that is older than `guest_inactive_days` (default 90); one who has never signed in is counted
+from the day the account was created. The check raises a single finding with the number of enabled
+inactive guests - not one issue per guest. Microsoft updates sign-in activity with a delay of up to a
+day.

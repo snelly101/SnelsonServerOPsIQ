@@ -32,7 +32,7 @@ was (or could not be) checked against.
 |---|---|---|---|---|---|
 | Fortinet FortiGate | `fortinet_fortigate` | 9 | 15 | 12 | no |
 | Microsoft 365 | `microsoft_365` | 4 | 6 | 7 | no |
-| Microsoft Entra ID | `microsoft_entra` | 7 | 9 | 7 | no |
+| Microsoft Entra ID | `microsoft_entra` | 8 | 10 | 8 | no |
 | Microsoft Intune | `microsoft_intune` | 4 | 12 | 14 | no |
 | NinjaOne | `ninjaone` | 6 | 8 | 9 | no |
 | Tintri Global Center | `tintri_tgc` | 4 | 8 | 10 | no |
@@ -114,7 +114,7 @@ was (or could not be) checked against.
 - **Vendor:** Microsoft
 - **Documentation checked:** Microsoft Graph REST API v1.0 reference (microsoftgraph/microsoft-graph-docs-contrib, main, checked 2026-11-27): device, organization, riskyUser, riskDetection, userRegistrationDetails, application, servicePrincipal, keyCredential, passwordCredential, conditionalAccessPolicy.
 - **Live validated:** no
-- **Default checks shipped:** 7
+- **Default checks shipped:** 8
 
 ### Data categories
 
@@ -127,6 +127,7 @@ was (or could not be) checked against.
 | `mfa_registration` | MFA registration coverage | `mfa_registration_summary`, `privileged_account` | no | no | 360 |
 | `app_credentials` | Application credentials | `app_credential` | no | no | 360 |
 | `conditional_access_policies` | Conditional Access policies | `conditional_access_policy` | no | no | 60 |
+| `guest_users` | Guest users | `guest_user`, `guest_user_summary` | no | no | 360 |
 
 ### Capabilities
 
@@ -139,6 +140,7 @@ was (or could not be) checked against.
 | MFA registration coverage incl. privileged accounts (`mfa.registration`) | `licence_required` | Requires Microsoft Entra ID P1 or P2 and AuditLog.Read.All. 'Privileged' = Graph isAdmin flag. |
 | App registration secret / certificate and enterprise application (SAML) certificate expiry (`applications.credentials`) | `supported` | Requires Application.Read.All. Metadata only - secret values are never returned by Graph or stored. |
 | Conditional Access policy inventory and changes (`conditional_access.policies`) | `supported` | Requires Policy.Read.All. Name, state and modified time only; changes are detected by OpsIQ. |
+| Guest users and when they last signed in (`users.guests`) | `licence_required` | Requires User.Read.All and AuditLog.Read.All, and Microsoft Entra ID P1 or P2 (sign-in activity is a premium property). 'Last sign-in' is the latest of interactive, non-interactive and successful sign-in to this tenant; Microsoft updates it with a delay of up to a day. |
 | Service principal health indicators (`service_principals.health`) | `limited` | Covered only as credential expiry and accountEnabled; sign-in failure analytics are not collected. |
 | Directory security alerts (`directory.security_alerts`) | `limited` | Covered through Identity Protection risky users / risk detections only. |
 
