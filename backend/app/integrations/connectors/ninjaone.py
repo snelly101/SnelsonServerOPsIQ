@@ -62,6 +62,12 @@ def _num(v: Any) -> float:
         return 0.0
 
 
+def _contact_seconds(v: Any) -> float | None:
+    """A contact time as epoch seconds, whatever form it arrived in; None when there is none."""
+    iso = epoch_iso(v)
+    return datetime.strptime(iso, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC).timestamp() if iso else None
+
+
 def epoch_iso(v: Any) -> str | None:
     """NinjaOne timestamps are epoch seconds (float); tolerate milliseconds and ISO strings."""
     if v is None or v == "":
@@ -125,6 +131,10 @@ class NinjaOneConfig(BaseConfig):
     # ...but only for these NinjaOne device classes. Servers (Windows or Linux) and every other
     # class are always collected in full, even when two share a name.
     duplicate_name_node_classes: list[str] = ["WINDOWS_WORKSTATION"]
+    # A device seen within this many hours of the most recently seen one is in use too - a second
+    # machine, not a leftover - and is collected as well (0 = no such test). Devices in different
+    # NinjaOne organisations are never treated as one machine.
+    duplicate_live_window_hours: int = 6
     # NinjaOne entries that are not devices. Cloud monitors are ping / HTTP checks of a site, so
     # they are left out of the inventory and of every device check. Matched as a prefix of the
     # NinjaOne node class (CLOUD_MONITOR matches CLOUD_MONITOR_TARGET). Their NinjaOne alerts are
@@ -371,21 +381,37 @@ class NinjaOneConnector(Connector):
                                                    "(integration setting 'excluded node class prefixes')", detail={"count": n}))
         superseded: dict[Any, tuple[Any, str]] = {}
         if self.config.latest_contact_wins_for_duplicate_names:  # type: ignore[attr-defined]
-            by_name: dict[str, list[dict]] = {}
+            by_name: dict[tuple[Any, str], list[dict]] = {}
             classes = {c.upper() for c in self.config.duplicate_name_node_classes}  # type: ignore[attr-defined]
+            window = float(self.config.duplicate_live_window_hours) * 3600  # type: ignore[attr-defined]
             for d in valid:
                 if str(d.get("nodeClass") or "").upper() not in classes:
                     continue  # never de-duplicate servers or other classes
                 key = str(d.get("systemName") or d.get("displayName") or d.get("dnsName") or "").strip().lower()
                 if key:
-                    by_name.setdefault(key, []).append(d)
-            for key, group in by_name.items():
+                    # a name is only expected to be unique within one organisation (customer / site)
+                    by_name.setdefault((d.get("organizationId"), key), []).append(d)
+            both_live = 0
+            for (_org, key), group in by_name.items():
                 if len(group) > 1:
                     # most recent contact wins; with no contact time at all, the newest entry
                     keep = max(group, key=lambda d: (_num(d.get("lastContact")), _num(d.get("created")), _num(d.get("id"))))
+                    newest = _contact_seconds(keep.get("lastContact"))
+                    live = False
                     for d in group:
-                        if d is not keep:
-                            superseded[d["id"]] = (keep["id"], key)
+                        if d is keep:
+                            continue
+                        last = _contact_seconds(d.get("lastContact"))
+                        if last is not None and newest is not None and newest - last <= window:
+                            live = True  # it has been in contact as well: a second machine, not a stale entry
+                            continue
+                        superseded[d["id"]] = (keep["id"], key)
+                    both_live += live
+            if both_live:
+                result.warnings.append(
+                    f"{both_live} device name(s) are used by more than one NinjaOne device that is in use (seen within "
+                    f"{self.config.duplicate_live_window_hours:g} hours of each other); "  # type: ignore[attr-defined]
+                    "all of those devices were collected.")
         for d in valid:
             if d["id"] in superseded:
                 keep_id, key = superseded[d["id"]]

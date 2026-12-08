@@ -796,6 +796,11 @@ def delete_report_schedule(sid: uuid.UUID, user: User = Depends(require("reports
 
 
 # ----------------------------------------------------------------------------- security: agent currency
+def _verdict_flag(v: Any) -> bool | None:
+    """Trend's verdict as stored on the record: True / False, anything else is "no verdict"."""
+    return v if isinstance(v, bool) else None
+
+
 def _trend_latest(db: Session) -> dict[str, Any]:
     """What "latest" is for the agent and for each pattern / engine.
 
@@ -810,10 +815,8 @@ def _trend_latest(db: Session) -> dict[str, Any]:
         return b is None or (version_tuple(a) or ()) > (version_tuple(b) or ())
 
     ref = currency.reference(db)
-    sets = {sid: (attrs or {}).get("components") or {} for sid, attrs in db.execute(
-        select(SourceRecord.source_id, SourceRecord.attributes).where(
-            SourceRecord.integration_type == "trend_vision_one", SourceRecord.kind == "endpoint_components",
-            SourceRecord.missing_since.is_(None)))}
+    ctx = currency.component_context(db)
+    sets = ctx["sets"]
     agent: dict[str, str | None] = dict.fromkeys(currency.CLASSES)
     comps: dict[str, str] = {}
     for sid, a in db.execute(select(SourceRecord.source_id, SourceRecord.attributes).where(
@@ -831,12 +834,7 @@ def _trend_latest(db: Session) -> dict[str, Any]:
                      "derived": agent[c]} for c in currency.CLASSES}
     out_comps = {n: {"version": ref["components"].get(n) or comps.get(n), "source": "entered" if n in ref["components"] else "derived",
                      "derived": comps.get(n)} for n in sorted(set(comps) | set(ref["components"]))}
-    releases: dict[str, set[str]] = {}
-    for comps_ in sets.values():
-        for name, c in comps_.items():
-            if c.get("version"):
-                releases.setdefault(name, set()).add(c["version"])
-    return {"agent": out_agent, "components": out_comps, "sets": sets, "releases": {n: sorted(v) for n, v in releases.items()}}
+    return {"agent": out_agent, "components": out_comps, "sets": sets, "releases": ctx["releases"], "reference": ref}
 
 
 
@@ -852,14 +850,15 @@ def trend_agent_currency(page: Page = Depends(), q: str = "", state: str = "out_
     ``endpoint_class`` narrows to ``server`` or ``workstation``. ``hide_recent`` leaves out anything
     still inside its allowance and ``hide_offline`` devices that have not been online within it.
     Allowances are per device class (System Settings). With both set, the rows are exactly what the
-    two endpoint-protection checks report.
+    two endpoint-protection checks report: the verdicts come from the same code the checks use
+    (``engines.currency.assess_agent`` / ``assess_components``).
 
     ``focus`` = ``agent`` or ``components`` makes the list about that one thing: a device is listed, and
     the two "hide" options apply, according to its agent alone or its components alone.
 
     ``agent_problem`` / ``components_problem`` / ``agent_eol`` narrow the list to devices with that
-    problem (any of the ones asked for): an agent, or components, out of date beyond the allowance -
-    by time or by releases behind - or an agent Trend reports as end of life."""
+    problem (any of the ones asked for): an agent, or components, out of date beyond the allowance and
+    online - what the check reports - or an agent Trend reports as end of life."""
     from app.engines import currency, liveness
     from app.engines.checks import parse_ts
 
@@ -940,13 +939,19 @@ def trend_agent_currency(page: Page = Depends(), q: str = "", state: str = "out_
                             # behind = further back than the allowance (N-2 by default), not merely "not the newest"
                             "behind": None if gap is None else gap > allowed})
         agent_days, comp_days = currency.allowance_days(cfg, cls, "agent"), currency.allowance_days(cfg, cls, "components")
-        comp_since = parse_ts(a.get("components_updated_at")) or parse_ts(a.get("components_out_of_date_since"))
-        agent = currency.verdict(a.get("agent_out_of_date"), parse_ts(a.get("agent_out_of_date_since")), live, agent_days, now,
-                                 long_out_of_date=currency.agent_beyond_version_allowance(a, cfg),
-                                 online_within_days=currency.online_days(cfg, cls, "agent"))
-        comp = currency.verdict(a.get("components_out_of_date"), comp_since, live, comp_days, now,
-                                online_within_days=currency.online_days(cfg, cls, "components"))
+        # The verdicts are worked out by the same functions the two checks use, so this list and the
+        # issues cannot disagree. The allowance runs from when OpsIQ first saw Trend's "out of date".
+        agent_asm = currency.assess_agent(
+            a, cfg, latest["reference"], _verdict_flag(a.get("agent_out_of_date")), parse_ts(a.get("agent_out_of_date_since")),
+            lambda live=live: live, now, reported=a.get("agent_version_status") is not None or a.get("agent_out_of_date") is not None)
+        comp_asm = currency.assess_components(
+            a, cfg, latest["reference"], installed, latest["releases"], _verdict_flag(a.get("components_out_of_date")),
+            parse_ts(a.get("components_out_of_date_since")), lambda live=live: live, now,
+            reported=a.get("component_version") is not None or a.get("components_out_of_date") is not None)
+        agent, comp = agent_asm.verdict, comp_asm.verdict
         comps_behind = sum(1 for c in tracked if c["behind"]) if installed is not None and tracked else None
+        # a component whose version this device did not report cannot be called "within the allowance"
+        comps_unknown = sum(1 for c in tracked if c["behind"] is None) if installed is not None and tracked else None
         # The same for components: OpsIQ's count of "releases behind" is worked out from the versions seen
         # on the estate and is weaker evidence than Trend's verdict. If Trend says the components are up to
         # date, differences are reported as information (components_differ), never as "beyond the allowance".
@@ -956,25 +961,25 @@ def trend_agent_currency(page: Page = Depends(), q: str = "", state: str = "out_
             tracked = [{**c, "behind": False if c["behind"] else c["behind"], "differs": bool(c["behind"])} for c in tracked]
         if focus in ("agent", "components"):
             v = agent if focus == "agent" else comp
-            # out of date by Trend's verdict, or further behind the latest version than allowed
-            is_out = (bool(a.get("agent_out_of_date")) or bool(agent_is_behind)) if focus == "agent" \
-                else (bool(a.get("components_out_of_date")) or bool(comps_behind))
-            if state == "out_of_date" and not is_out:
+            # out of date as the check sees it: by Trend's verdict, or - where Trend gives none - by being
+            # further behind an entered latest version than allowed
+            if state == "out_of_date" and v not in currency.OUT_OF_DATE:
                 continue
             if (hide_recent and v == "recent") or (hide_offline and v == "offline"):
                 continue
         else:
-            if state == "out_of_date" and not (a.get("agent_out_of_date") or a.get("components_out_of_date")):
+            keep = [v for v in (agent, comp) if v in currency.OUT_OF_DATE]
+            if state == "out_of_date" and not keep:
                 continue
-            keep = [v for v in (agent, comp) if v not in ("current", "unknown")]
             if hide_recent:
                 keep = [v for v in keep if v != "recent"]
             if hide_offline:
                 keep = [v for v in keep if v != "offline"]
             if (hide_recent or hide_offline) and not keep:
                 continue
-        problems = {"agent_problem": agent == "overdue" or bool(agent_is_behind),
-                    "components_problem": comp == "overdue" or bool(comps_behind),
+        # a problem is what the check raises: out of date beyond the allowance (by time, or by releases
+        # behind) on a device that has been online to update
+        problems = {"agent_problem": agent == "overdue", "components_problem": comp == "overdue",
                     "agent_eol": a.get("agent_version_status") == "agentEndOfLife"}
         wanted = [k for k, on in (("agent_problem", agent_problem), ("components_problem", components_problem),
                                   ("agent_eol", agent_eol)) if on]
@@ -992,7 +997,9 @@ def trend_agent_currency(page: Page = Depends(), q: str = "", state: str = "out_
             "agent_behind_entered": agent_is_behind, "agent_versions_allowed_behind": agent_allowed,
             "component_versions_known": installed is not None, "tracked_components": tracked,
             "component_versions_allowed_behind": allowed,
-            "components_behind_entered": comps_behind, "components_differ": comps_differ,
+            "components_behind_entered": comps_behind, "components_unknown": comps_unknown, "components_differ": comps_differ,
+            "agent_beyond_versions": agent_asm.beyond_versions, "agent_by_entered_version": agent_asm.by_reference,
+            "components_beyond_versions": comp_asm.beyond_versions, "components_by_entered_version": comp_asm.by_reference,
             "agent_release": a.get("agent_release"), "agent_release_latest": a.get("agent_release_latest"),
             "agent_releases_behind": agent_gap,
             "component_version": a.get("component_version"), "components_updated_at": a.get("components_updated_at"),

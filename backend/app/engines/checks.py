@@ -448,7 +448,7 @@ def evaluate_check(s: Session, check: CheckDefinition, instance: IntegrationInst
         SourceRecord.instance_id == instance.id, SourceRecord.category == check.category,
         SourceRecord.kind == check.record_kind, SourceRecord.missing_since.is_(None))).scalars()
     samples: list[dict] = []
-    currency_cfg: dict | None = None
+    currency_ctx: dict | None = None  # allowances, entered latest versions and component versions: read once
     for rec in recs:
         if vdi_prefixes and rec.asset_type is not None and naming.matches(rec.name, vdi_prefixes):
             ev.not_applicable += 1
@@ -470,20 +470,35 @@ def evaluate_check(s: Session, check: CheckDefinition, instance: IntegrationInst
             continue
         v = evaluate_value(check, rec.attributes or {}, warning, critical, now)
         kind = (check.spec or {}).get("currency")
-        if kind and v.state in ("warning", "critical"):
-            # agent / component currency: the allowance comes from System Settings, per device class
+        if kind and v.state != "not_applicable":
+            # agent / component currency: one verdict, shared with the Endpoint Protection screen
+            # (engines.currency). The allowances and any entered latest versions come from System Settings.
             from app.engines import currency, liveness
             a = rec.attributes or {}
-            cfg = currency_cfg = currency_cfg or currency.settings(s)
+            if currency_ctx is None:
+                ref = currency.reference(s)
+                comps = currency.component_context(s, instance.id) if kind == "components" and ref["components"] \
+                    else {"sets": {}, "releases": {}}
+                currency_ctx = {"cfg": currency.settings(s), "ref": ref, **comps}
+            cfg, ref = currency_ctx["cfg"], currency_ctx["ref"]
+            out = True if v.state in ("warning", "critical") else False if v.state == "healthy" else None
             since = next((t for t in (parse_ts(a.get(f)) for f in (check.spec.get("since_fields") or [])) if t), None)
-            cv = currency.verdict(True, since, liveness.last_live_at(s, rec),
-                                  currency.allowance_days(cfg, a.get("endpoint_class"), kind), now,
-                                  long_out_of_date=kind == "agent" and currency.agent_beyond_version_allowance(a, cfg),
-                                  online_within_days=currency.online_days(cfg, a.get("endpoint_class"), kind))
-            if cv == "recent":
+
+            def live(rec: SourceRecord = rec) -> datetime | None:
+                return liveness.last_live_at(s, rec)
+            if kind == "agent":
+                asm = currency.assess_agent(a, cfg, ref, out, since, live, now)
+            else:
+                asm = currency.assess_components(a, cfg, ref, currency_ctx["sets"].get(rec.source_id),
+                                                 currency_ctx["releases"], out, since, live, now)
+            if asm.verdict == "recent":
                 v = Verdict("healthy", v.value, "out of date, within the allowance")
-            elif cv == "offline":
+            elif asm.verdict == "offline":
                 v = Verdict("not_applicable", v.value, "out of date, but the device has not been online to update")
+            elif asm.verdict == "overdue" and asm.by_reference:
+                # the source gave no verdict, but the device is further behind the entered latest version
+                # than allowed: a finding, not an unknown
+                v = Verdict("warning", v.value, asm.detail)
         if v.state in ("warning", "critical") and within_grace(check.spec or {}, rec.attributes or {}, now):
             # the condition is real but younger than the allowed window (e.g. an update released two
             # days ago): assessed and passed, with the raw value kept so the reason is visible

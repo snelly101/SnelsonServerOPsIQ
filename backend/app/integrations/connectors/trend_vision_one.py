@@ -28,6 +28,8 @@ from urllib.parse import urlsplit
 from pydantic import field_validator
 
 from app.integrations.base import (
+    FIRST_SEEN,
+    KEEP_FIRST_SEEN,
     AuthenticationFailed,
     BaseConfig,
     Capability,
@@ -44,7 +46,7 @@ from app.integrations.base import (
     SchemaMismatch,
     register,
 )
-from app.integrations.connectors._msgraph import clean_guid, clean_serial, put, ts
+from app.integrations.connectors._msgraph import clean_guid, clean_serial, parse_ts, put, ts
 
 REGION_HOSTS = {
     "us": "api.xdr.trendmicro.com",
@@ -62,7 +64,6 @@ _RELATIVE_RELEASE = re.compile(r"n(?:\s*-\s*(\d+))?")
 AGENT_CURRENT = ("latestVersion", "controlledLatestVersion")
 AGENT_OUT_OF_DATE = ("updateRecommended", "updateFailed", "osVersionNotSupported", "agentEndOfLife")
 COMPONENTS_CURRENT = ("latestVersion", "controlledLatestVersion")
-FIRST_SEEN = "@first_seen"  # resolved by the collection engine: when this state was first collected
 GENERIC_NAMES = {"localhost", "localhost.localdomain", "unknown"}  # never treated as one machine
 PAGE_SIZES = (10, 50, 100, 200, 500, 1000)  # the only values the endpoint list accepts for ``top``
 # Workbench: ``status`` is the current field; ``investigationStatus`` is deprecated and is only
@@ -85,6 +86,10 @@ class TrendConfig(BaseConfig):
     latest_contact_wins_for_duplicate_serials: bool = True
     # The same for entries that share an endpoint name (including ones that never reported a serial).
     latest_contact_wins_for_duplicate_names: bool = True
+    # ...unless both are demonstrably in use: an entry that connected within this many hours of the most
+    # recent one is a second live machine, not a leftover, and is collected as well (0 = no such test).
+    # A rebuilt machine's old entry therefore stays for this long after its last contact, then drops out.
+    duplicate_live_window_hours: int = 6
     # Endpoints with outdated components get one extra request each for the component update time.
     component_detail_limit: int = 500
     component_detail_recent_days: int = 14  # ...and only for endpoints that connected this recently
@@ -259,13 +264,19 @@ class TrendVisionOneConnector(Connector):
             # agent has been out of date for 7 days, and only for devices that have been online in that
             # time (their security or RMM agent has been in contact) - a machine that is switched off
             # cannot update and is not a fault of the agent.
-            "revision": 3,
+            # Revision 4: a latest agent version entered in System Settings now takes part in this check
+            # (it used to change the screen only).
+            "revision": 4,
             "name": "Security agent out of date beyond its allowance",
             "description": "Trend reports the agent as not on the latest version (update recommended, update "
                            "failed, OS version not supported, or end of life) and OpsIQ has seen it that way "
                            "for longer than the allowance set in System Settings (default 7 days; servers and "
                            "workstations separately). Only devices that have been online in that period - in "
-                           "Trend or NinjaOne - are assessed. Trend's 'unknownVersions' is reported as unknown.",
+                           "Trend or NinjaOne - are assessed. An agent further behind the latest version than "
+                           "allowed is reported without the time allowance; the latest version is the one entered "
+                           "in System Settings, or else the newest release Trend offers. Trend's 'unknownVersions' "
+                           "is reported as unknown, unless a latest version has been entered and the agent is "
+                           "further behind it than allowed. An agent Trend reports as up to date is never reported.",
             "group_label": "Endpoint protection", "category": "endpoints", "record_kind": "endpoint",
             "capability_key": "endpoints.inventory", "evaluator": "state",
             "spec": {"field": "agent_version_status",
@@ -283,19 +294,23 @@ class TrendVisionOneConnector(Connector):
         {
             "key": "trend_vision_one.endpoint.component_version",
             # Revision 2: 48 hour allowance, and "online" now means seen by Trend or NinjaOne in that time.
-            "revision": 3,
+            # Revision 4: the allowance runs from when OpsIQ first saw Trend report the components as
+            # outdated. It used to run from the most recent update of *any* component, so a device with one
+            # pattern still updating and another stuck was never reported.
+            "revision": 4,
             "name": "Protection components out of date beyond their allowance",
-            "description": "Trend reports the protection components (patterns / engines) as outdated and they "
-                           "were last updated longer ago than the allowance set in System Settings (default "
+            "description": "Trend reports the protection components (patterns / engines) as outdated and OpsIQ "
+                           "has seen them that way for longer than the allowance set in System Settings (default "
                            "48 hours; servers and workstations separately). Only devices that have been online "
                            "in that period - in Trend or NinjaOne - are assessed: a machine that is switched "
-                           "off cannot update.",
+                           "off cannot update. Where a latest version has been entered for a component in System "
+                           "Settings, a device further behind it than allowed is reported without the time "
+                           "allowance.",
             "group_label": "Endpoint protection", "category": "endpoints", "record_kind": "endpoint",
             "capability_key": "endpoints.component_versions", "evaluator": "state",
             "spec": {"field": "component_version", "healthy": ["latestVersion", "controlledLatestVersion"],
                      "warning": ["outdatedVersion"], "critical": [], "missing": "not_applicable",
-                     "currency": "components",
-                     "since_fields": ["components_updated_at", "components_out_of_date_since"],
+                     "currency": "components", "since_fields": ["components_out_of_date_since"],
                      "title": "Protection components on {name} are out of date"},
             "warning": None, "critical": None,
             "applicability": [],
@@ -502,7 +517,10 @@ class TrendVisionOneConnector(Connector):
                     # True / False only on a definite verdict from Trend; anything else stays unknown
                     "agent_out_of_date": True if agent_status in AGENT_OUT_OF_DATE
                     else False if agent_status in AGENT_CURRENT else None,
-                    "agent_out_of_date_since": FIRST_SEEN if agent_status in AGENT_OUT_OF_DATE else None,
+                    # out of date: when OpsIQ first saw it so. Up to date: cleared. No verdict from Trend (absent
+                    # or 'unknownVersions'): the stored time is kept, so one empty reading cannot restart the allowance
+                    "agent_out_of_date_since": FIRST_SEEN if agent_status in AGENT_OUT_OF_DATE
+                    else None if agent_status in AGENT_CURRENT else KEEP_FIRST_SEEN,
                     "agent_update_status": _s(raw.get("agentUpdateStatus")),
                     # the agent release ("snapshot") the endpoint is on, e.g. 202408; compared with the
                     # releases Trend currently offers in _agent_releases()
@@ -521,8 +539,10 @@ class TrendVisionOneConnector(Connector):
                     "component_version": (comp := _s(epp.get("componentVersion"))),
                     "components_out_of_date": True if comp == "outdatedVersion"
                     else False if comp in COMPONENTS_CURRENT else None,
-                    "components_out_of_date_since": FIRST_SEEN if comp == "outdatedVersion" else None,
-                    "components_updated_at": None,  # filled below for endpoints with outdated components
+                    "components_out_of_date_since": FIRST_SEEN if comp == "outdatedVersion"
+                    else None if comp in COMPONENTS_CURRENT else KEEP_FIRST_SEEN,
+                    # shown on the screen only (the most recent update of *any* component); filled below
+                    "components_updated_at": None,
                     "component_update_status": _s(epp.get("componentUpdateStatus")),
                     "last_scanned_at": ts(epp.get("lastScannedDateTime")),
                     "cloud_provider": _s(vm.get("cloudProvider")),
@@ -530,9 +550,9 @@ class TrendVisionOneConnector(Connector):
                 },  # IP addresses and the last logged-on user are deliberately not stored
             ))
         if cfg.latest_contact_wins_for_duplicate_serials:
-            self._drop_stale_serial_twins(res)
+            self._drop_stale_serial_twins(res, cfg.duplicate_live_window_hours)
         if cfg.latest_contact_wins_for_duplicate_names:
-            self._drop_stale_name_twins(res)
+            self._drop_stale_name_twins(res, cfg.duplicate_live_window_hours)
         await self._component_update_times(res)
         await self._agent_releases(res)
         return res
@@ -665,7 +685,9 @@ class TrendVisionOneConnector(Connector):
             times = [ts(epp.get("dsaComponentUpdatedDateTime"))]
             for key in ("patterns", "engines"):
                 times += [ts(x.get("updatedDateTime")) for x in epp.get(key) or [] if isinstance(x, dict)]
-            # "last updated" as Trend's console shows it: the most recent component update
+            # "last updated" as Trend's console shows it: the most recent update of any component. For
+            # display only - one pattern updating says nothing about the others, so the allowance is
+            # measured from components_out_of_date_since instead.
             known = [t for t in times if t]
             r.attributes["components_updated_at"] = max(known) if known else None
 
@@ -674,28 +696,48 @@ class TrendVisionOneConnector(Connector):
             res.warnings.append(
                 f"Component update time not read for {failed + max(skipped, 0)} recently connected endpoint(s) "
                 f"({failed} failed, {max(skipped, 0)} over the limit of {cfg.component_detail_limit}); "
-                "OpsIQ's own first-seen time is used for those.")
+                "the 'last updated' time is not shown for those. Checks are not affected.")
 
     @staticmethod
-    def _drop_stale_name_twins(res: CategoryResult) -> None:
+    def _drop_stale_name_twins(res: CategoryResult, live_window_hours: float = 0) -> None:
         """Seen live: one machine listed two or three times in Trend under the same name - a re-installed
         agent, or an entry that never finished registering (no serial, no connection time). The entry
-        that connected most recently stands for the machine; the others are listed as skipped."""
+        that connected most recently stands for the machine; the others are listed as skipped.
+
+        Only a leftover is left out. Two entries that are both in use are two machines, however alike
+        their names: an entry that connected within ``live_window_hours`` of the most recent one is
+        collected too, and so is one whose full name puts it in a different DNS domain."""
         groups: dict[str, list[Record]] = {}
         for r in res.records:
             name = (r.identifiers.get("hostname") or r.name or "").strip().lower()
             if name and name not in GENERIC_NAMES:
                 groups.setdefault(name, []).append(r)
         drop: dict[str, Record] = {}
-        for group in groups.values():
+        both_live: set[str] = set()
+        for name, group in groups.items():
             seen = sorted((r.attributes.get("last_connected_at") or "") for r in group)
             # no entry has ever connected, or the two most recent tie: no basis to choose - keep all
             if len(group) < 2 or not seen[-1] or seen[-1] == seen[-2]:
                 continue
             keep = max(group, key=lambda r: r.attributes.get("last_connected_at") or "")
+            newest = parse_ts(keep.attributes.get("last_connected_at"))
             for r in group:
-                if r is not keep:
-                    drop[r.source_id] = keep
+                if r is keep:
+                    continue
+                mine, theirs = r.identifiers.get("fqdn"), keep.identifiers.get("fqdn")
+                if mine and theirs and mine != theirs:
+                    both_live.add(name)  # same short name in two DNS domains: not the same machine
+                    continue
+                last = parse_ts(r.attributes.get("last_connected_at"))
+                if last is not None and newest is not None and newest - last <= timedelta(hours=live_window_hours):
+                    both_live.add(name)  # it has been in contact as well: a second machine, not a stale entry
+                    continue
+                drop[r.source_id] = keep
+        if both_live:
+            res.warnings.append(
+                f"{len(both_live)} endpoint name(s) are used by more than one Trend endpoint that is in use (connected "
+                f"within {live_window_hours:g} hours of each other, or in different DNS domains); all of those endpoints "
+                "were collected.")
         if not drop:
             return
         kept: list[Record] = []
@@ -715,7 +757,7 @@ class TrendVisionOneConnector(Connector):
                             "Vision One Endpoint Inventory.")
 
     @staticmethod
-    def _drop_stale_serial_twins(res: CategoryResult) -> None:
+    def _drop_stale_serial_twins(res: CategoryResult, live_window_hours: float = 0) -> None:
         groups: dict[str, list[Record]] = {}
         for r in res.records:
             serial = (r.identifiers.get("serial_number") or "").strip().upper()
@@ -733,9 +775,16 @@ class TrendVisionOneConnector(Connector):
                 shared += 1
                 continue
             keep = max(group, key=lambda r: r.attributes["last_connected_at"])
-            for r in group:
-                if r is not keep:
-                    drop[r.source_id] = (keep, serial)
+            newest = parse_ts(keep.attributes["last_connected_at"])
+            stale = [r for r in group if r is not keep]
+            # an entry in contact within the window of the newest one is in use too (cloned machines can
+            # share a serial): nothing is left out unless every other entry has clearly gone quiet
+            if newest is None or any((last := parse_ts(r.attributes["last_connected_at"])) is None
+                                     or newest - last <= timedelta(hours=live_window_hours) for r in stale):
+                shared += 1
+                continue
+            for r in stale:
+                drop[r.source_id] = (keep, serial)
         if drop:
             kept: list[Record] = []
             for r in res.records:
@@ -754,7 +803,7 @@ class TrendVisionOneConnector(Connector):
                                 "Vision One Endpoint Inventory.")
         if shared:
             res.warnings.append(f"{shared} serial number(s) are shared by several Trend endpoints that could not be told "
-                                "apart by connection time; all of those endpoints were kept.")
+                                "apart by connection time, or that are all in use; all of those endpoints were kept.")
 
     # ------------------------------------------------------------------ workbench
     async def _alerts(self) -> CategoryResult:

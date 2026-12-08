@@ -6,7 +6,7 @@ import { useQueries, useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { DataTable, type Column } from "@/components/table/DataTable";
-import { EmptyState, ErrorState, type EmptyVariant } from "@/components/ui/empty-state";
+import { EmptyState, ErrorState } from "@/components/ui/empty-state";
 import { Badge, PageHeader, RelativeTime, Skeleton } from "@/components/ui/misc";
 import { StatTile } from "@/components/ui/stat-tile";
 import { SeverityBadge } from "@/components/ui/status";
@@ -15,10 +15,9 @@ import { useIntegrationNames } from "@/lib/queries";
 import type { Issue } from "@/lib/types";
 import { cn, formatNumber } from "@/lib/utils";
 import { CapabilityPanel, ChecksPanel, InstanceStrip, useInstances, type DailyCheckItem } from "./panels";
-import { attrCols, instanceCol, nameCol, seenCol, type DomainConfig, type DomainTab, type Rec } from "./shared";
+import { attrCols, collectionEmptyState, instanceCol, nameCol, seenCol, type AssuranceItem, type DomainConfig, type DomainTab, type Rec } from "./shared";
 
 interface Facet { integration_type: string; instance_id: string; kind: string; total: number; missing: number }
-interface AssuranceItem { instance_id: string; category: string; status: string; type_key: string; exceptions: { code: string; message: string }[] }
 
 const ISSUE_COLUMNS: Column<Issue>[] = [
   { id: "severity", header: "Severity", sortKey: "severity", width: 104, cell: (r) => <SeverityBadge severity={r.severity} /> },
@@ -49,21 +48,7 @@ function RecordsTab({ cfg, tab, instanceId, hasInstances, assurance }: { cfg: Do
   const columns = useMemo(() => [nameCol(tab.nameHeader), ...attrCols(tab.columns), instanceCol, seenCol], [tab]);
   const tabTypes = tab.types.split(",");
   const rel = assurance.filter((a) => tabTypes.includes(a.type_key) && (!tab.category || a.category === tab.category) && (!instanceId || a.instance_id === instanceId));
-  let variant: EmptyVariant = "no-records";
-  let title: string | undefined;
-  let body: string | undefined;
-  if (!hasInstances) {
-    title = "No integration configured";
-    body = "No integration instance of this type has been added, so there is nothing to show. An administrator can add one under Administration → Integrations.";
-  } else if (rel.length && rel.every((a) => a.exceptions?.some((e) => e.code === "capability_unsupported"))) {
-    variant = "unsupported";
-    body = rel[0].exceptions.find((e) => e.code === "capability_unsupported")?.message;
-  } else if (rel.some((a) => a.status === "failed")) {
-    variant = "collection-failed";
-  } else if (rel.length === 0 || rel.every((a) => a.status === "not_collected")) {
-    title = "Not yet collected";
-    body = "No collection has completed for this data category yet. An empty list here does not mean there is nothing to report.";
-  }
+  const { variant, title, body } = collectionEmptyState(rel, hasInstances);
   return (
     <>
       {tab.note && <div className="mb-3 rounded border border-border bg-muted/40 px-3 py-2 text-xs text-fg-muted">{tab.note}</div>}
@@ -108,7 +93,8 @@ export function DomainPage({ config }: { config: DomainConfig }) {
   const tileQueries = useQueries({
     queries: tiles.map((t) => {
       const dt = config.tabs.find((x) => x.id === t.tab)!;
-      const params = { field: t.field, integration_type: dt.types, kind: dt.kinds, asset_type: dt.assetTypes, instance_id: instanceId || undefined, exclude_vdi: config.tilesExcludeVdi || undefined, ...dt.extraBaseParams };
+      // exempt_check: a tile about a condition counts the devices the check for it reports - not the ones an engineer exempted
+      const params = { field: t.field, integration_type: dt.types, kind: dt.kinds, asset_type: dt.assetTypes, instance_id: instanceId || undefined, exclude_vdi: config.tilesExcludeVdi || undefined, exempt_check: t.exemptCheck, ...dt.extraBaseParams };
       return { queryKey: ["/records/breakdown", params], queryFn: () => api.get<{ total: number; groups: { value: string | null; count: number }[] }>("/records/breakdown", params), staleTime: 30_000 };
     }),
   });
@@ -146,6 +132,7 @@ export function DomainPage({ config }: { config: DomainConfig }) {
             const n = q.data ? q.data.groups.filter((g) => g.value !== null && t.values.map((v) => v.toLowerCase()).includes(String(g.value).toLowerCase())).reduce((a, g) => a + g.count, 0) : null;
             const nulls = q.data?.groups.find((g) => g.value === null)?.count ?? 0;
             const qs = new URLSearchParams({ tab: t.tab, [`f.${t.field}`]: t.values.join("|") });
+            if (t.exemptCheck) qs.set("exempt_check", t.exemptCheck);  // the list behind the tile shows the same devices it counted
             if (instanceId) qs.set("instance_id", instanceId);
             return <StatTile key={t.label} label={t.label} value={q.isError ? "—" : n === null ? "…" : formatNumber(n)} tone={n ? t.tone ?? "default" : "default"} to={`?${qs}`}
               sub={q.data ? `of ${formatNumber(q.data.total)}${nulls ? ` · ${nulls} not reported` : ""}` : undefined} info={t.info} />;
@@ -166,7 +153,8 @@ export function DomainPage({ config }: { config: DomainConfig }) {
         })}
       </div>
       <div className="pt-3" role="tabpanel">
-        {tab ? <RecordsTab cfg={config} tab={{ ...tab, passthrough: { ...Object.fromEntries(tiles.filter((t) => t.tab === tab.id && !(tab.filters ?? []).some((f) => f.key === `f.${t.field}`)).map((t) => [`f.${t.field}`, t.label])), ...tab.passthrough } }}
+        {tab ? <RecordsTab cfg={config} tab={{ ...tab, passthrough: { ...Object.fromEntries(tiles.filter((t) => t.tab === tab.id && !(tab.filters ?? []).some((f) => f.key === `f.${t.field}`)).map((t) => [`f.${t.field}`, t.label])),
+          ...(tiles.some((t) => t.tab === tab.id && t.exemptCheck) ? { exempt_check: "Exempt devices left out" } : {}), ...tab.passthrough } }}
           instanceId={instanceId} hasInstances={inst.instances.some((i) => tab.types.split(",").includes(i.type_key)) || !inst.data} assurance={assurance.data?.items ?? []} />
           : tabId === "checks" ? <ChecksPanel filter={checkFilter} />
           : tabId === "issues" ? <IssuesTable tableId={`domain-${config.id}-issues`} types={config.types} instanceId={instanceId} />

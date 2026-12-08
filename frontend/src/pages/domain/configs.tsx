@@ -315,6 +315,7 @@ export const FIREWALLS: DomainConfig = {
 };
 
 // ----------------------------------------------------------------------------- Security
+const EXEMPT_INFO = "Devices an engineer has exempted from the check for this condition are not counted (and the “of” figure leaves them out too). The list behind the tile starts with the same devices; remove the “Exempt devices left out” filter there to see every endpoint.";
 const TREND_ENDPOINTS: DomainTab = {
   id: "endpoints", label: "Endpoints", types: "trend_vision_one", kinds: "endpoint", category: "endpoints",
   extraBaseParams: { exclude_vdi: "true" },  // VDI desktops are exempt from Trend's checks: not listed either
@@ -348,7 +349,8 @@ export const TREND: DomainConfig = {
   description: "Endpoint security agents and Workbench alerts from the Trend Vision One tenant.",
   tabs: [TREND_ENDPOINTS, TREND_ALERTS],
   tilesExcludeVdi: true,
-  tiles: [{ label: "Endpoints disconnected", tab: "endpoints", field: "edr_connectivity", values: ["disconnected"], tone: "warn" }, { label: "Open Workbench alerts", tab: "alerts", field: "is_open", values: ["true"], tone: "warn" }],
+  tiles: [{ label: "Endpoints disconnected", tab: "endpoints", field: "edr_connectivity", values: ["disconnected"], tone: "warn", exemptCheck: "trend_vision_one.endpoint.sensor_connectivity", info: EXEMPT_INFO },
+    { label: "Open Workbench alerts", tab: "alerts", field: "is_open", values: ["true"], tone: "warn" }],
   extraCheckKeys: ["coverage.vm_endpoint_protection", "coverage.ninjaone_endpoint_protection", "coverage.ninjaone_server_protection", "coverage.security_agent_rmm"],
 };
 export const ENDPOINT_PROTECTION: DomainConfig = {
@@ -369,8 +371,9 @@ export const ENDPOINT_PROTECTION: DomainConfig = {
     { id: "agent", label: "Agent update failed / end of life", filters: { "f.agent_version_status": "updateFailed|agentEndOfLife|osVersionNotSupported" } },
     { id: "comp", label: "Components out of date", filters: { "f.component_version": "outdatedVersion" } },
     { id: "iso", label: "Isolated", filters: { "f.isolation_status": "on" } }, ] }],
-  tiles: [{ label: "Stopped reporting", tab: "endpoints", field: "edr_connectivity", values: ["disconnected"], tone: "warn" }, { label: "EDR sensor disabled", tab: "endpoints", field: "edr_status", values: ["disabled"], tone: "warn" },
-    { label: "Agent end of life", tab: "endpoints", field: "agent_version_status", values: ["agentEndOfLife"], tone: "crit" }],
+  tiles: [{ label: "Stopped reporting", tab: "endpoints", field: "edr_connectivity", values: ["disconnected"], tone: "warn", exemptCheck: "trend_vision_one.endpoint.sensor_connectivity", info: EXEMPT_INFO },
+    { label: "EDR sensor disabled", tab: "endpoints", field: "edr_status", values: ["disabled"], tone: "warn", exemptCheck: "trend_vision_one.endpoint.edr_sensor_status", info: EXEMPT_INFO },
+    { label: "Agent end of life", tab: "endpoints", field: "agent_version_status", values: ["agentEndOfLife"], tone: "crit", exemptCheck: "trend_vision_one.endpoint.agent_version_status", info: EXEMPT_INFO }],
   checkFilter: (k) => !/alert/.test(k),
   extraCheckKeys: ["coverage.vm_endpoint_protection", "coverage.ninjaone_endpoint_protection", "coverage.ninjaone_server_protection", "coverage.security_agent_rmm"],
 };

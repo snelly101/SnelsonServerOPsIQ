@@ -8,12 +8,16 @@ Tolerances are set per device class under System Settings (``trend_currency``):
 """
 from __future__ import annotations
 
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import SystemSetting
+from app.models import SourceRecord, SystemSetting
 
 SETTING_KEY = "trend_currency"
 CLASSES = ("server", "workstation")
@@ -42,14 +46,35 @@ def settings(s: Session) -> dict[str, dict[str, int]]:
     return out
 
 
-def validate(value: dict) -> dict[str, dict[str, int]]:
-    """Raises ValueError with a message fit for the user."""
-    out: dict[str, dict[str, int]] = {}
+def validate(value: Any, stored: dict[str, dict[str, int]] | None = None) -> dict[str, dict[str, int]]:
+    """Check a save and return the complete setting. Raises ValueError with a message fit for the user.
+
+    A save changes what it names and nothing else: a class or an allowance that is not sent keeps its
+    value in ``stored`` (the current setting, as ``settings()`` returns it), so saving one figure can
+    never quietly put every other figure back to its default. Anything that is not understood is
+    refused rather than ignored."""
+    if not isinstance(value, dict):
+        raise ValueError("the allowances must be given per device class (server, workstation)")
+    unknown = sorted(str(k) for k in value if k not in CLASSES)
+    if unknown:
+        raise ValueError(f"unknown device class '{unknown[0]}' (expected server or workstation)")
+    out = {c: dict((stored or DEFAULTS).get(c) or DEFAULTS[c]) for c in CLASSES}
     for c in CLASSES:
-        given = value.get(c) if isinstance(value.get(c), dict) else {}
-        out[c] = {}
+        if c not in value:
+            continue
+        given = value[c]
+        if not isinstance(given, dict):
+            raise ValueError(f"{c} allowances must be an object, e.g. {{\"agent_days\": 7}}")
+        unknown = sorted(str(k) for k in given if k not in LIMITS and k != LEGACY_ONLINE)
+        if unknown:
+            raise ValueError(f"unknown {c} allowance '{unknown[0]}'")
         for k, (lo, hi) in LIMITS.items():
-            v = given.get(k, given.get(LEGACY_ONLINE, DEFAULTS[c][k]) if k.endswith("_online_days") else DEFAULTS[c][k])
+            if k in given:
+                v = given[k]
+            elif k.endswith("_online_days") and LEGACY_ONLINE in given:
+                v = given[LEGACY_ONLINE]
+            else:
+                continue
             if not isinstance(v, int) or isinstance(v, bool) or not lo <= v <= hi:
                 raise ValueError(f"{c} {k.replace('_', ' ')} must be a whole number between {lo} and {hi}")
             out[c][k] = v
@@ -60,13 +85,6 @@ def allowance_days(cfg: dict[str, dict[str, int]], endpoint_class: Any, kind: st
     """``kind``: "agent" or "components". A device Trend has not classed uses the workstation allowance."""
     t = cfg.get(endpoint_class if endpoint_class in CLASSES else "workstation", DEFAULTS["workstation"])
     return float(t["agent_days"]) if kind == "agent" else t["component_hours"] / 24.0
-
-
-def agent_beyond_version_allowance(attrs: dict, cfg: dict[str, dict[str, int]]) -> bool:
-    """The installed agent is more releases behind the newest Trend offers than the class allows."""
-    cls = attrs.get("endpoint_class") if attrs.get("endpoint_class") in CLASSES else "workstation"
-    gap = monthly_releases_behind(attrs.get("agent_version"), attrs.get("agent_release_latest"))
-    return gap is not None and gap > cfg.get(cls, DEFAULTS[cls])["agent_versions_behind"]
 
 
 def online_days(cfg: dict[str, dict[str, int]], endpoint_class: Any, kind: str) -> float:
@@ -113,25 +131,47 @@ def reference(s: Session) -> dict[str, Any]:
             "components": {str(k): str(x).strip() for k, x in comps.items() if str(x or "").strip()}}
 
 
-def validate_reference(value: dict) -> dict[str, Any]:
+def validate_reference(value: Any, stored: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Check a save of the entered latest versions and return the complete setting. Raises ValueError.
+
+    As with the allowances, a save changes only what it names: an agent class or a component that is
+    not sent keeps its entered version; an empty string clears it (back to the worked-out latest)."""
     from app.engines.checks import version_tuple
-    agent = value.get("agent") if isinstance(value.get("agent"), dict) else {}
-    comps = value.get("components") if isinstance(value.get("components"), dict) else {}
-    if len(comps) > 200:
-        raise ValueError("at most 200 component reference versions")
-    out: dict[str, Any] = {"agent": {}, "components": {}}
-    for c in CLASSES:
-        v = str(agent.get(c) or "").strip()
+    if not isinstance(value, dict):
+        raise ValueError("expected the latest versions as {\"agent\": {...}, \"components\": {...}}")
+    unknown = sorted(str(k) for k in value if k not in ("agent", "components"))
+    if unknown:
+        raise ValueError(f"unknown entry '{unknown[0]}' (expected agent and/or components)")
+    agent, comps = value.get("agent", {}), value.get("components", {})
+    if not isinstance(agent, dict):
+        raise ValueError("agent must be an object with a version per device class (server, workstation)")
+    if not isinstance(comps, dict):
+        raise ValueError("components must be an object of component name to version")
+    unknown = sorted(str(k) for k in agent if k not in CLASSES)
+    if unknown:
+        raise ValueError(f"unknown device class '{unknown[0]}' (expected server or workstation)")
+    stored = stored or {}
+    out: dict[str, Any] = {"agent": {c: str((stored.get("agent") or {}).get(c) or "").strip() for c in CLASSES},
+                           "components": {str(k): str(v) for k, v in (stored.get("components") or {}).items()}}
+    for c, raw in agent.items():
+        if raw is not None and not isinstance(raw, str):
+            raise ValueError(f"{c} agent version must be text, e.g. \"14.0.0.13500\" or \"202610\"")
+        v = (raw or "").strip()
         if v and (len(v) > 64 or version_tuple(v) is None):
             raise ValueError(f"{c} agent version must contain a version number, e.g. 14.0.0.13500 or 202610")
         out["agent"][c] = v
-    for name, v in comps.items():
-        v = str(v or "").strip()
+    for name, raw in comps.items():
+        if raw is not None and not isinstance(raw, str):
+            raise ValueError(f"reference version for '{name}' must be text")
+        v = (raw or "").strip()
         if not v:
-            continue  # cleared: stop comparing this component
+            out["components"].pop(str(name), None)  # cleared: stop comparing this component
+            continue
         if len(str(name)) > 200 or len(v) > 64 or version_tuple(v) is None:
             raise ValueError(f"reference version for '{name}' must contain a version number")
         out["components"][str(name)] = v
+    if len(out["components"]) > 200:
+        raise ValueError("at most 200 component reference versions")
     return out
 
 
@@ -171,3 +211,106 @@ def behind(installed: Any, latest: Any) -> bool | None:
     if (len(a) == 1) != (len(b) == 1):
         return None  # a monthly release (202612) and a build number (14.0.0.1) cannot be compared
     return a < b
+
+
+# ----------------------------------------------------------------------------- one verdict for checks and screen
+# The endpoint-protection checks and the Endpoint Protection screen must agree on which devices are out
+# of date, so both ask the two functions below and neither works it out for itself.
+#
+#   * Trend's own verdict governs. "Up to date" is never a finding, whatever the versions look like.
+#   * "Out of date" gets the time allowance, unless the device is further behind the latest version than
+#     the class allows - that is evidence it has been out of date for a long time.
+#   * The latest version is the one an administrator entered, when there is one. Without one it is the
+#     newest release Trend offers (agent); components are then judged on Trend's verdict and time alone.
+#   * No verdict from Trend ("unknownVersions"): reported only on the strength of an *entered* version
+#     the device is further behind than allowed. A status Trend did not send at all is not assessed.
+OUT_OF_DATE = ("recent", "offline", "overdue")
+
+
+@dataclass(frozen=True)
+class Assessment:
+    verdict: str  # current | recent | offline | overdue | unknown
+    beyond_versions: bool = False  # further behind the latest version than allowed: no time allowance
+    by_reference: bool = False  # Trend gave no verdict; out of date on the entered latest version alone
+    detail: str = ""
+
+
+def _class(attrs: dict) -> str:
+    return attrs.get("endpoint_class") if attrs.get("endpoint_class") in CLASSES else "workstation"
+
+
+def component_context(s: Session, instance_id: uuid.UUID | None = None) -> dict[str, Any]:
+    """The patterns / engines each endpoint reports, and every version of each seen on the estate.
+
+    ``sets``: Trend agent GUID -> {component name: {version, updated_at, kind}}.
+    ``releases``: component name -> the distinct versions seen (how "N releases behind" is counted)."""
+    stmt = select(SourceRecord.source_id, SourceRecord.attributes).where(
+        SourceRecord.kind == "endpoint_components", SourceRecord.missing_since.is_(None))
+    stmt = stmt.where(SourceRecord.instance_id == instance_id) if instance_id is not None \
+        else stmt.where(SourceRecord.integration_type == "trend_vision_one")
+    sets = {sid: c if isinstance(c := (attrs or {}).get("components"), dict) else {} for sid, attrs in s.execute(stmt)}
+    releases: dict[str, set[str]] = {}
+    for comps in sets.values():
+        for name, c in comps.items():
+            if isinstance(c, dict) and c.get("version"):
+                releases.setdefault(name, set()).add(c["version"])
+    return {"sets": sets, "releases": {n: sorted(v) for n, v in releases.items()}}
+
+
+def components_against_reference(installed: dict | None, entered: dict[str, str], releases: dict[str, list[str]],
+                                 allowed: int) -> tuple[int, int]:
+    """(beyond, unknown) among the components with an entered latest version: how many this device has
+    further behind than allowed, and how many could not be compared (not reported, or no version)."""
+    beyond = unknown = 0
+    for name, latest in entered.items():
+        mine = ((installed or {}).get(name) or {}).get("version")
+        gap = releases_behind(mine, latest, releases.get(name, []))
+        if gap is None:
+            unknown += 1
+        elif gap > allowed:
+            beyond += 1
+    return beyond, unknown
+
+
+def _assess(out_of_date: bool | None, reported: bool, entered: bool, beyond: bool, since: datetime | None,
+            live: Callable[[], datetime | None], grace_days: float, online_days_: float, now: datetime,
+            what: str) -> Assessment:
+    by_reference = out_of_date is None and reported and entered and beyond
+    if by_reference:
+        out_of_date = True
+    if out_of_date is not True:
+        return Assessment(verdict(out_of_date, None, None, grace_days, now))
+    v = verdict(True, since, live(), grace_days, now, long_out_of_date=beyond, online_within_days=online_days_)
+    detail = f"further behind the latest {what} than allowed" if beyond else ""
+    return Assessment(v, beyond, by_reference, detail)
+
+
+def assess_agent(attrs: dict, cfg: dict[str, dict[str, int]], ref: dict[str, Any], out_of_date: bool | None,
+                 since: datetime | None, live: Callable[[], datetime | None], now: datetime,
+                 reported: bool = True) -> Assessment:
+    """``out_of_date``: Trend's verdict (True / False / None = none given). ``reported``: Trend sent a
+    status at all. ``live``: called only when needed - when the device was last in contact."""
+    cls = _class(attrs)
+    allowed = cfg.get(cls, DEFAULTS[cls])["agent_versions_behind"]
+    installed, entered = attrs.get("agent_version"), ref["agent"].get(cls) or ""
+    if entered:
+        gap = monthly_releases_behind(installed, entered)
+        # where the gap cannot be counted in releases, simply "older than the entered latest"
+        beyond = gap > allowed if gap is not None else behind(installed, entered) is True
+    else:
+        gap = monthly_releases_behind(installed, attrs.get("agent_release_latest"))
+        beyond = gap is not None and gap > allowed
+    return _assess(out_of_date, reported, bool(entered), beyond, since, live, allowance_days(cfg, cls, "agent"),
+                   online_days(cfg, cls, "agent"), now, "agent version")
+
+
+def assess_components(attrs: dict, cfg: dict[str, dict[str, int]], ref: dict[str, Any], installed: dict | None,
+                      releases: dict[str, list[str]], out_of_date: bool | None, since: datetime | None,
+                      live: Callable[[], datetime | None], now: datetime, reported: bool = True) -> Assessment:
+    """As ``assess_agent``. ``installed``: the components this device reports, or None when not read."""
+    cls = _class(attrs)
+    entered = ref["components"]
+    beyond = bool(entered) and components_against_reference(
+        installed, entered, releases, cfg.get(cls, DEFAULTS[cls])["component_versions_behind"])[0] > 0
+    return _assess(out_of_date, reported, bool(entered), beyond, since, live, allowance_days(cfg, cls, "components"),
+                   online_days(cfg, cls, "components"), now, "component version")

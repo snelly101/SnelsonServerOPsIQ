@@ -114,7 +114,9 @@ def _review_reminder(s, now: datetime) -> None:
 
     local = now.astimezone(ZoneInfo(get_settings().timezone))
     row = s.get(SystemSetting, "daily_review")
-    hour = int((row.value or {}).get("reminder_hour", 14)) if row else 14
+    hour = (row.value or {}).get("reminder_hour") if row and isinstance(row.value, dict) else None
+    if not isinstance(hour, int) or isinstance(hour, bool) or not 0 <= hour <= 23:
+        hour = 14  # nothing usable stored: the default, never an error that stops the scheduler tick
     if local.hour < hour:
         return
     day = reporting.operational_date(now)

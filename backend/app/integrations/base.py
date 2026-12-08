@@ -155,6 +155,11 @@ class Metric:
     ts: datetime | None = None
 
 
+# Markers for a "<condition>_since" attribute, resolved by the collection engine when the record is stored:
+FIRST_SEEN = "@first_seen"  # the condition holds now - carry the stored time forward, or start the clock now
+KEEP_FIRST_SEEN = "@keep_first_seen"  # no verdict from the source this time - leave the stored time as it is
+
+
 @dataclass
 class RecordIssue:
     """A raw item the connector could not turn into a Record (never silently dropped)."""

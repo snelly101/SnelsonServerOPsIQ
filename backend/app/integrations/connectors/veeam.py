@@ -81,6 +81,10 @@ class VeeamConfig(BaseConfig):
     page_size: int = 200
     session_lookback_hours: int = 48
     restore_point_concurrency: int = 4
+    # Two backup objects with one VM name are normally an old chain and its successor. When they are
+    # different VMs (another vCenter, or another object in the same one) and both have a restore point
+    # within this many hours of each other, both are being backed up and both are assessed (0 = no such test).
+    same_name_live_window_hours: int = 24
 
 
 def _chk(key: str, name: str, group: str, category: str, kind: str, evaluator: str, spec: dict,
@@ -545,37 +549,57 @@ class VeeamVBRConnector(Connector):
                     "last_restore_point_at": last_rp,
                 },
             ))
-        self._mark_older_copies(result)
+        self._mark_older_copies(result, self.config.same_name_live_window_hours)  # type: ignore[attr-defined]
         return result
 
     @staticmethod
-    def _mark_older_copies(result: CategoryResult) -> None:
+    def _mark_older_copies(result: CategoryResult, live_window_hours: float = 0) -> None:
         """Veeam keeps a separate backup object for every chain a VM has ever had - an old job, a backup
         copy, the VM before it was re-registered. Only the object with the newest restore point stands
         for the VM: the older ones stay visible as records, are flagged ``is_older_copy`` and neither
-        become assets nor count against the restore point age check."""
+        become assets nor count against the restore point age check.
+
+        Two VMs can also simply share a name (one on each vCenter). An object that is a different VM -
+        another object reference or another location - and whose newest restore point is within
+        ``live_window_hours`` of the newest one is still being backed up: it is not an older copy."""
+        def where(r: Record) -> tuple[str, str]:
+            return (r.identifiers.get("vmware_moref") or "").lower(), str(r.attributes.get("path") or "").lower()
+
         groups: dict[str, list[Record]] = {}
         for r in result.records:
             r.attributes["is_older_copy"] = False
             r.attributes["other_copies_count"] = 0
             if r.asset_type == "virtual_machine" and r.name.strip():
                 groups.setdefault(r.name.strip().lower(), []).append(r)
-        older = 0
+        older = live = 0
         for group in groups.values():
             dated = [r for r in group if r.attributes.get("last_restore_point_at")]
             if len(group) < 2 or not dated:
                 continue  # nothing to choose between, or no restore point anywhere to choose by
             keep = max(dated, key=lambda r: r.attributes["last_restore_point_at"])
-            keep.attributes["other_copies_count"] = len(group) - 1
+            newest = parse_ts(keep.attributes["last_restore_point_at"])
+            copies = 0
             for r in group:
-                if r is not keep:
-                    r.attributes["is_older_copy"] = True
-                    r.asset_type, r.identifiers = None, {}
-                    older += 1
+                if r is keep:
+                    continue
+                last = parse_ts(r.attributes.get("last_restore_point_at"))
+                if (where(r) != where(keep) and any(where(r)) and last is not None and newest is not None
+                        and newest - last <= timedelta(hours=live_window_hours)):
+                    live += 1  # a different VM with the same name, backed up as recently: assessed in its own right
+                    continue
+                r.attributes["is_older_copy"] = True
+                r.asset_type, r.identifiers = None, {}
+                older += 1
+                copies += 1
+            keep.attributes["other_copies_count"] = copies
         if older:
             result.warnings.append(f"{older} older backup object(s) share a VM name with a newer one. They are kept as "
                                    "records (Backup & Replication, protected VMs, 'older copy') but do not become "
                                    "assets and are not assessed for restore point age.")
+        if live:
+            result.warnings.append(f"{live} backup object(s) share a VM name with another VM that is also being backed up "
+                                   f"(different object or location, restore points within {live_window_hours:g} hours of "
+                                   "each other). Each is assessed for restore point age in its own right.")
 
     async def _collect_license(self) -> CategoryResult:
         try:

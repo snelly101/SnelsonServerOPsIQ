@@ -190,8 +190,14 @@ application. Known limitations:
   number, and - for servers and virtual machines only - the same computer name.
 * The computer-name rules link only when exactly one server or VM has that name; several candidates
   become a suggestion for an engineer. Workstations are never joined on name alone.
+* A rule limited to asset types (the computer-name rules: servers and virtual machines) applies that
+  limit to both sides: a server record is not joined to a workstation asset that has the same name.
 * An asset holds at most one record per platform instance, every link is recorded with the rule that
-  made it, and every link or merge can be reverted (a reverted one is not repeated).
+  made it, and every link or merge can be reverted. A reverted link is not made again, whichever of
+  the two records the next collection or rule run starts from.
+* An exemption recorded against an asset follows the device: when a link or merge empties that asset
+  the exemption moves to the asset the records went to (noted on the decision) and moves back if the
+  decision is reverted.
 
 ## The same device listed more than once inside one platform
 
@@ -205,6 +211,13 @@ what it did with the rest (collection run warnings and skipped records):
 | Trend Vision One | a serial number, or an endpoint name | most recent connection | skipped |
 | Veeam | a VM name | newest restore point | kept as records marked "older copy"; not assets, not assessed for restore point age |
 | Tintri | a live VM name on several VMstores | powered on / most recently snapshotted | kept as records; not assets |
+
+Only a leftover is set aside. Two entries that are both in use are two machines: an entry seen
+within the integration's live window of the most recent one (NinjaOne and Trend
+`duplicate_live_window_hours`, default 6; Veeam `same_name_live_window_hours`, default 24, and only
+for a different VM object or location) is collected and assessed in its own right, and the run
+warnings say so. NinjaOne names are compared within one organisation; Trend entries whose full names
+are in different DNS domains are never treated as one machine.
 
 Nothing is chosen when there is no basis to choose (no connection time or restore point on any
 entry, or a tie), and generic names such as `localhost` are never treated as one machine. Entra ID

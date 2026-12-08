@@ -270,50 +270,81 @@ class SettingIn(BaseModel):
     value: dict
 
 
+def _whole_number(v: Any, lo: int, hi: int) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool) and lo <= v <= hi
+
+
+def _names(v: Any, what: str) -> list[str]:
+    if not isinstance(v, list) or len(v) > 200 or any(not isinstance(x, str) or not x.strip() for x in v):
+        raise HTTPException(400, f"{what} must be a list of names")
+    return sorted({x.strip() for x in v})
+
+
 @router.put("/settings/{key}", tags=["settings"])
 def put_setting(key: str, body: SettingIn, user: User = Depends(require("settings.write")), db: Session = Depends(get_db)):
+    """Save part or all of a setting. What is sent is checked and merged into what is stored: a value
+    that is not sent keeps its current value, so saving one figure never resets the others. A value of
+    the wrong kind is refused - these settings are read by every collection and every correlation run,
+    and one that cannot be understood must never be stored."""
     if key not in SETTING_KEYS:
         raise HTTPException(404, "unknown setting")
-    if key == "helpdesk" and body.value.get("number_pattern"):
-        import re
-        try:
-            re.compile(body.value["number_pattern"])
-        except re.error as e:
-            raise HTTPException(400, f"invalid ticket number pattern: {e}") from e
-        tpl = body.value.get("url_template", "")
+    cur = db.get(SystemSetting, key)
+    stored = cur.value if cur is not None and isinstance(cur.value, dict) else {}
+    value: dict = {**stored, **body.value}
+    if key == "helpdesk":
+        pattern, tpl = value.get("number_pattern"), value.get("url_template")
+        if any(v is not None and not isinstance(v, str) for v in (pattern, tpl)):
+            raise HTTPException(400, "number_pattern and url_template must be text")
+        if pattern:
+            import re
+            try:
+                re.compile(pattern)
+            except re.error as e:
+                raise HTTPException(400, f"invalid ticket number pattern: {e}") from e
         if tpl and not tpl.lower().startswith(("https://", "http://")):
             raise HTTPException(400, "URL template must be http(s)")
+    if key == "correlation":
+        from app.engines import correlation
+        lo, hi = correlation.AUTO_LINK_THRESHOLD_RANGE
+        thr = value.get("auto_link_threshold", correlation.DEFAULT_AUTO_LINK_THRESHOLD)
+        if not isinstance(thr, int | float) or isinstance(thr, bool) or not lo <= thr <= hi:
+            raise HTTPException(400, f"auto_link_threshold must be a number between {lo} and {hi}")
+    if key == "daily_review" and not _whole_number(value.get("reminder_hour", 14), 0, 23):
+        raise HTTPException(400, "reminder_hour must be a whole hour between 0 and 23")
     if key == "vdi":
         from app.engines import naming
-        prefixes = body.value.get("name_prefixes", [])
+        prefixes = value.get("name_prefixes", [])
         if not isinstance(prefixes, list) or len(prefixes) > 50 or any(not isinstance(p, str) or len(p.strip()) < 2 for p in prefixes):
             raise HTTPException(400, "name_prefixes must be a list of up to 50 prefixes, each at least 2 characters")
-        days = body.value.get("purge_superseded_after_days", naming.DEFAULTS["purge_superseded_after_days"])
-        if not isinstance(days, int) or not 0 <= days <= 3650:
+        days = value.get("purge_superseded_after_days", naming.DEFAULTS["purge_superseded_after_days"])
+        if not _whole_number(days, 0, 3650):
             raise HTTPException(400, "purge_superseded_after_days must be a whole number of days (0 = never)")
-        body.value = {"name_prefixes": sorted({p.strip() for p in prefixes}), "purge_superseded_after_days": days,
-                      "exempt_checks": body.value.get("exempt_checks", naming.DEFAULT_EXEMPT_CHECKS),
-                      "exempt_platforms": body.value.get("exempt_platforms", naming.DEFAULT_EXEMPT_PLATFORMS)}
+        label = value.get("group_label", naming.DEFAULTS["group_label"])
+        if not isinstance(label, str) or not label.strip() or len(label) > 64:
+            raise HTTPException(400, "group_label must be a short text label")
+        value = {"name_prefixes": sorted({p.strip() for p in prefixes}), "purge_superseded_after_days": days,
+                 "exempt_checks": _names(value.get("exempt_checks", naming.DEFAULT_EXEMPT_CHECKS), "exempt_checks"),
+                 "exempt_platforms": _names(value.get("exempt_platforms", naming.DEFAULT_EXEMPT_PLATFORMS), "exempt_platforms"),
+                 "group_label": label.strip()}
     if key == "trend_currency":
         from app.engines import currency
         try:
-            body.value = currency.validate(body.value)
+            value = currency.validate(body.value, currency.settings(db))
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
     if key == "trend_reference_versions":
         from app.engines import currency
         try:
-            body.value = currency.validate_reference(body.value)
+            value = currency.validate_reference(body.value, currency.reference(db))
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
-    cur = db.get(SystemSetting, key)
     before = cur.value if cur else None
     if cur is None:
-        db.add(SystemSetting(key=key, value=body.value))
+        db.add(SystemSetting(key=key, value=value))
     else:
-        cur.value, cur.updated_at = body.value, utcnow()
-    audit.record(db, actor(user), "settings.update", "system_setting", key, before, body.value)
-    return {"key": key, "value": body.value}
+        cur.value, cur.updated_at = value, utcnow()
+    audit.record(db, actor(user), "settings.update", "system_setting", key, before, value)
+    return {"key": key, "value": value}
 
 
 # ----------------------------------------------------------------------------- audit

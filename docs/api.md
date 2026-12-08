@@ -84,4 +84,7 @@ Unauthenticated: `/healthz`, `/readyz` (outside `/api`), `/api/auth/config`, `/a
 * Test connection and Collect now are asynchronous (queued to workers); poll the test job or
   the runs list.
 * Integration responses never include secrets, only `secrets_fields`.
+* `PUT /settings/{key}` changes only the values it names; the rest of the stored setting is kept. A value of
+  the wrong type or an unknown name is refused with 400 and nothing is saved. An entered latest version is
+  cleared by sending an empty string for it.
 * Deleting an integration or ending an exclusion is a soft operation; history is kept.

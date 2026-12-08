@@ -8,6 +8,8 @@ import httpx
 import pytest
 
 from app.integrations.base import (
+    FIRST_SEEN,
+    KEEP_FIRST_SEEN,
     AuthenticationFailed,
     CapabilityUnsupported,
     DestinationNotAllowed,
@@ -315,9 +317,19 @@ async def test_stale_twin_with_the_same_name_is_skipped_even_without_a_serial():
     await conn.authenticate()
     res = await conn.collect("endpoints", None, True)
     kept = sorted(r.source_id[-2:] for r in res.records)
-    assert kept == ["01", "04", "06", "07", "08", "09", "10"]  # latest wins; 'localhost' and never-connected pairs are left alone
-    assert len(res.skipped) == 3 and all("duplicate endpoint name" in s.reason for s in res.skipped)
+    # latest wins; 'localhost' and never-connected pairs are left alone. Entry 5 connected under five hours before
+    # entry 4: inside the live window (6 hours), so it cannot yet be called a leftover and is still collected.
+    assert kept == ["01", "04", "05", "06", "07", "08", "09", "10"]
+    assert len(res.skipped) == 2 and all("duplicate endpoint name" in s.reason for s in res.skipped)
     assert len(res.records) + len(res.skipped) == len(items)
+    assert any("in use" in w and "all of those endpoints were collected" in w for w in res.warnings)
+    # ...a few hours on, entry 4 is still connecting and entry 5 is not: now it is the stale twin
+    items[3] = ep(4, "A57-TCP1-1", "2026-12-03T01:00:00Z")
+    conn, _ = make({EP: {"items": items, "totalCount": len(items)}})
+    await conn.authenticate()
+    res = await conn.collect("endpoints", None, True)
+    assert sorted(r.source_id[-2:] for r in res.records) == ["01", "04", "06", "07", "08", "09", "10"]
+    assert len(res.skipped) == 3 and len(res.records) + len(res.skipped) == len(items)
 
     cls = TrendVisionOneConnector
     off = cls(cls.config_model(latest_contact_wins_for_duplicate_names=False), {"api_key": "test-key"}, conn.http, "test")
@@ -374,3 +386,64 @@ async def test_component_versions_are_read_per_recently_connected_endpoint():
     await slow.authenticate()
     res = await slow.collect("component_versions", None, True)
     assert res.records == [] and res.is_full is False and any("2 left for the next round" in w for w in res.warnings)
+
+
+async def test_endpoints_that_are_both_in_use_are_both_collected_whatever_they_share():
+    """Review finding: 'latest contact wins' left a machine that was in use out of the collection whenever another
+    entry with the same short name or serial had connected a minute later - its record went missing and the
+    issues open on it were closed."""
+    def ep(n: int, name: str, seen: str, serial: str | None = None) -> dict[str, Any]:
+        e: dict[str, Any] = {"agentGuid": f"aaaaaaaa-1111-2222-3333-{n:012d}", "endpointName": name, "type": "server",
+                             "osName": "Windows Server 2022", "eppAgent": {"lastConnectedDateTime": seen}}
+        if serial:
+            e["serialNumber"] = serial
+        return e
+    items = [
+        # one short name in two DNS domains: two servers, however far apart they last connected
+        ep(1, "app01.site-a.example.test", "2026-11-01T10:00:00Z", "SERIAL-A"), ep(2, "app01.site-b.example.test", "2026-12-08T10:01:00Z", "SERIAL-B"),
+        # one name, both connected within the hour: both in use
+        ep(3, "KIOSK", "2026-12-08T09:30:00Z"), ep(4, "KIOSK", "2026-12-08T10:00:00Z"),
+        # one serial (a cloned image), both connected within the hour: both in use
+        ep(5, "CLONE-A", "2026-12-08T09:45:00Z", "CLONED1"), ep(6, "CLONE-B", "2026-12-08T10:00:00Z", "CLONED1"),
+        # a leftover is still left out: last connected a week before the entry that replaced it
+        ep(7, "REBUILT", "2026-12-01T10:00:00Z"), ep(8, "REBUILT", "2026-12-08T10:00:00Z"),
+        ep(9, "RENAMED-OLD", "2026-12-01T10:00:00Z", "REUSED1"), ep(10, "RENAMED-NEW", "2026-12-08T10:00:00Z", "REUSED1")]
+    conn, _ = make({EP: {"items": items, "totalCount": len(items)}})
+    await conn.authenticate()
+    res = await conn.collect("endpoints", None, True)
+    assert sorted(r.source_id[-2:] for r in res.records) == ["01", "02", "03", "04", "05", "06", "08", "10"]
+    assert sorted(s.ref[-2:] for s in res.skipped) == ["07", "09"]
+    assert len(res.records) + len(res.skipped) == len(items)
+    assert any("in use" in w and "all of those endpoints were collected" in w for w in res.warnings)  # names
+    assert any("all in use" in w and "all of those endpoints were kept" in w for w in res.warnings)  # serials
+
+    # how close together counts as "both in use" is an integration setting; a different DNS domain always does
+    cls = TrendVisionOneConnector
+    strict = cls(cls.config_model(duplicate_live_window_hours=0), {"api_key": "test-key"}, conn.http, "test")
+    await strict.authenticate()
+    res = await strict.collect("endpoints", None, True)
+    assert sorted(r.source_id[-2:] for r in res.records) == ["01", "02", "04", "06", "08", "10"]
+
+
+async def test_first_seen_out_of_date_is_started_kept_or_cleared_by_what_trend_says():
+    """Review finding: a reading with no verdict ('unknownVersions', or no status at all) cleared the time an agent
+    was first seen out of date, so the next 'out of date' reading began a fresh allowance and the issue closed."""
+    def ep(n: int, agent: str | None, comp: str | None) -> dict[str, Any]:
+        e: dict[str, Any] = {"agentGuid": f"aaaaaaaa-1111-2222-3333-{n:012d}", "endpointName": f"SRV-{n}", "type": "server",
+                             "osName": "Windows Server 2022", "eppAgent": {"lastConnectedDateTime": "2026-12-08T10:00:00Z"}}
+        if agent:
+            e["agentVersionStatus"] = agent
+        if comp:
+            e["eppAgent"]["componentVersion"] = comp
+        return e
+    items = [ep(1, "agentEndOfLife", "outdatedVersion"), ep(2, "latestVersion", "latestVersion"),
+             ep(3, "unknownVersions", "unknownVersions"), ep(4, None, None)]
+    conn, _ = make({EP: {"items": items, "totalCount": len(items)}})
+    await conn.authenticate()
+    res = await conn.collect("endpoints", None, True)
+    since = {r.source_id[-1]: (r.attributes["agent_out_of_date_since"], r.attributes["components_out_of_date_since"]) for r in res.records}
+    assert since["1"] == (FIRST_SEEN, FIRST_SEEN)  # out of date: the stored time is carried forward, or the clock starts
+    assert since["2"] == (None, None)  # up to date: cleared
+    assert since["3"] == since["4"] == (KEEP_FIRST_SEEN, KEEP_FIRST_SEEN)  # no verdict: whatever is stored stays
+    out = {r.source_id[-1]: (r.attributes["agent_out_of_date"], r.attributes["components_out_of_date"]) for r in res.records}
+    assert out == {"1": (True, True), "2": (False, False), "3": (None, None), "4": (None, None)}

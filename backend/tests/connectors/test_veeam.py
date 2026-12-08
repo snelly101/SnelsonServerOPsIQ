@@ -328,3 +328,29 @@ def test_default_checks_reference_real_categories_kinds_and_attributes():
         assert chk["capability_key"] is None or chk["capability_key"] in cap_keys
         assert chk["evaluator"] in ("threshold", "state")
         json.dumps(chk)
+
+
+async def test_a_same_named_vm_that_is_still_being_backed_up_is_not_an_older_copy():
+    """Review finding: of two VMs with one name (one on each vCenter) only the one backed up most recently was
+    assessed; the other was flagged 'older copy', lost its asset and dropped out of the restore point age check."""
+    fake = Fake()
+    vm = {"platformName": "VMware", "viType": "VirtualMachine"}
+    fake.routes["/api/v1/backupObjects"] = page([
+        {"id": "a", "name": "APP01", "objectId": "vm-11", "path": "vc-a.example\\DC-A\\APP01", **vm},
+        # a different VM (other vCenter), backed up half an hour earlier: in use, assessed in its own right
+        {"id": "b", "name": "app01", "objectId": "vm-93", "path": "vc-b.example\\DC-B\\APP01", **vm},
+        # the same VM in the same place under a second backup object: another chain of "a", however recent
+        {"id": "c", "name": "APP01", "objectId": "vm-11", "path": "vc-a.example\\DC-A\\APP01", **vm},
+        # a different VM whose backups stopped weeks ago: an old incarnation
+        {"id": "d", "name": "APP01", "objectId": "vm-50", "path": "vc-c.example\\DC-C\\APP01", **vm}])
+    for oid, when in (("a", "2026-12-08T01:00:00Z"), ("b", "2026-12-08T00:30:00Z"), ("c", "2026-12-07T23:00:00Z"), ("d", "2026-11-01T01:00:00Z")):
+        fake.routes[f"/api/v1/backupObjects/{oid}/restorePoints"] = page([{"id": "rp", "creationTime": when}], total=1)
+    res = await make(fake).collect("protected_objects", None, True)
+    by = {r.source_id: r for r in res.records}
+    assert {k: r.attributes["is_older_copy"] for k, r in by.items()} == {"a": False, "b": False, "c": True, "d": True}
+    assert by["b"].asset_type == "virtual_machine" and by["b"].identifiers["vmware_moref"] == "vm-93"
+    assert by["c"].asset_type is None and by["d"].asset_type is None and by["a"].attributes["other_copies_count"] == 2
+    assert any("older backup object" in w for w in res.warnings) and any("also being backed up" in w for w in res.warnings)
+    # how recent counts as "still being backed up" is an integration setting
+    res = await make(fake, same_name_live_window_hours=0).collect("protected_objects", None, True)
+    assert {r.source_id: r.attributes["is_older_copy"] for r in res.records} == {"a": False, "b": True, "c": True, "d": True}

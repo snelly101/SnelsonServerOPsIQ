@@ -348,3 +348,27 @@ async def test_vmware_guest_exposes_its_bios_uuid_for_matching_to_vcenter():
     r = (await make(fake).collect("devices", None, True)).records[0]
     assert r.identifiers["bios_uuid"] == "4234cf9c-4f9d-17ba-1022-b42ca760fec2" and "serial_number" not in r.identifiers
     assert r.asset_type == "virtual_machine"
+
+
+async def test_devices_that_are_both_in_use_are_both_collected_even_with_one_name():
+    """Review finding: 'latest contact wins' left a workstation that was in use out of the collection whenever a
+    device with the same name - in any organisation - had been in contact a minute later."""
+    fake = Fake()
+    fake.routes["/v2/organizations"] = [{"id": 1, "name": "Example Org A"}, {"id": 2, "name": "Example Org B"}]
+    now, hour, day = 1796700000.0, 3600.0, 86400.0
+
+    def ws(i, name, org, seen):
+        return device(i, "WINDOWS_WORKSTATION", systemName=name, organizationId=org, lastContact=seen)
+    devs = [
+        ws(1, "RECEPTION", 1, now - 30 * day), ws(2, "RECEPTION", 2, now),  # one name in two organisations: two machines
+        ws(3, "KIOSK", 1, now - hour), ws(4, "kiosk", 1, now),  # one organisation, both seen within the hour: both in use
+        ws(5, "REBUILT", 1, now - 7 * day), ws(6, "REBUILT", 1, now)]  # a leftover is still left out
+    fake.routes["/v2/devices-detailed"] = by_after(devs)
+    res = await make(fake).collect("devices", None, True)
+    assert sorted(r.source_id for r in res.records) == ["1", "2", "3", "4", "6"]
+    assert [(s.ref, s.detail["kept_device_id"]) for s in res.skipped] == [("device:5", 6)]
+    assert any("in use" in w and "all of those devices were collected" in w for w in res.warnings)
+    # how close together counts as "both in use" is an integration setting
+    res = await make(fake, duplicate_live_window_hours=0).collect("devices", None, True)
+    assert sorted(r.source_id for r in res.records) == ["1", "2", "4", "6"]
+    assert sorted(s.ref for s in res.skipped) == ["device:3", "device:5"]

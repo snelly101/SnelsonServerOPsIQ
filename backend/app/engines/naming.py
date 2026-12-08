@@ -26,13 +26,25 @@ DEFAULTS: dict[str, Any] = {"name_prefixes": [], "exempt_checks": DEFAULT_EXEMPT
                             "exempt_platforms": DEFAULT_EXEMPT_PLATFORMS, "purge_superseded_after_days": 7, "group_label": "VDI"}
 
 
+def _strings(v: Any) -> list[str]:
+    return [x for x in v if isinstance(x, str)] if isinstance(v, list) else []
+
+
 def settings(s: Session) -> dict[str, Any]:
+    """The setting as every collection, check and correlation run reads it. Whatever is stored, this
+    returns something usable: a value of the wrong kind is ignored (the built-in default applies)
+    rather than raised, because an error here would stop every integration at once."""
     row = s.get(SystemSetting, "vdi")
-    val = {**DEFAULTS, **((row.value or {}) if row else {})}
+    val = {**DEFAULTS, **(row.value if row is not None and isinstance(row.value, dict) else {})}
     # built-in exemptions always apply, including on installations that saved this setting before they existed
-    val["exempt_checks"] = sorted({*(val.get("exempt_checks") or []), *DEFAULT_EXEMPT_CHECKS})
-    val["exempt_platforms"] = sorted({*(val.get("exempt_platforms") or []), *DEFAULT_EXEMPT_PLATFORMS})
-    val["name_prefixes"] = [p.strip().lower() for p in val.get("name_prefixes") or [] if isinstance(p, str) and len(p.strip()) >= 2]
+    val["exempt_checks"] = sorted({*_strings(val.get("exempt_checks")), *DEFAULT_EXEMPT_CHECKS})
+    val["exempt_platforms"] = sorted({*_strings(val.get("exempt_platforms")), *DEFAULT_EXEMPT_PLATFORMS})
+    val["name_prefixes"] = [p.strip().lower() for p in _strings(val.get("name_prefixes")) if len(p.strip()) >= 2]
+    days = val.get("purge_superseded_after_days")
+    if not isinstance(days, int) or isinstance(days, bool) or days < 0:
+        val["purge_superseded_after_days"] = DEFAULTS["purge_superseded_after_days"]
+    if not isinstance(val.get("group_label"), str) or not val["group_label"].strip():
+        val["group_label"] = DEFAULTS["group_label"]
     return val
 
 

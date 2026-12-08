@@ -400,8 +400,9 @@ def test_trend_agent_currency_screen_data(client):
         ep(2, "AGENT-OVERDUE", agent_out_of_date=True, agent_out_of_date_since=iso(10), agent_version_status="updateRecommended",
            components_out_of_date=False, last_connected_at=iso(1))
         ep(3, "AGENT-RECENT", agent_out_of_date=True, agent_out_of_date_since=iso(2), components_out_of_date=False, last_connected_at=iso(0))
-        ep(4, "COMP-OFFLINE", agent_out_of_date=False, components_out_of_date=True, components_updated_at=iso(9), last_connected_at=iso(9))
-        seen = ep(5, "COMP-SEEN-BY-NINJA", agent_out_of_date=False, components_out_of_date=True, components_updated_at=iso(9), last_connected_at=iso(9))
+        ep(4, "COMP-OFFLINE", agent_out_of_date=False, components_out_of_date=True, components_out_of_date_since=iso(9), last_connected_at=iso(9))
+        seen = ep(5, "COMP-SEEN-BY-NINJA", agent_out_of_date=False, components_out_of_date=True, components_out_of_date_since=iso(9),
+                  last_connected_at=iso(9))
         s.add(SourceRecord(instance_id=ninja.id, integration_type="ninjaone", category="devices", kind="device", source_id="n5",
                            name="comp-seen-by-ninja", identifiers={}, content_hash="n5", first_seen_at=now, last_seen_at=now,
                            asset_id=seen.id, asset_type="windows_laptop", attributes={"last_contact_at": iso(0)}))
@@ -441,7 +442,11 @@ def test_trend_agent_currency_screen_data(client):
         s.merge(SystemSetting(key="trend_currency", value={"workstation": {"online_days": 21}}))
     legacy = client.get("/api/settings").json()["trend_currency"]["value"]["workstation"]
     assert (legacy["agent_online_days"], legacy["component_online_days"]) == (21, 21)
+    # a save changes only what it names: an empty one changes nothing, the defaults are restored by sending them
     assert client.put("/api/settings/trend_currency", json={"value": {}}).status_code == 200
+    assert client.get("/api/settings").json()["trend_currency"]["value"]["workstation"]["agent_online_days"] == 21
+    from app.engines.currency import DEFAULTS as default_allowances
+    assert client.put("/api/settings/trend_currency", json={"value": default_allowances}).status_code == 200
     login(client, "engineer")
 
     # tolerances are changed in the app, separately for servers and workstations
@@ -512,8 +517,10 @@ def test_trend_agent_currency_screen_data(client):
     # Seen live: Trend said "latest version" for an agent on 202610 while 202612 was on offer, and the screen
     # showed that as behind with "0 releases behind". Monthly releases are now counted from the installed
     # version against what Trend offers, with an N-x allowance like the components.
-    client.put("/api/settings/trend_reference_versions", json={"value": {}})
-    client.put("/api/settings/trend_currency", json={"value": {}})
+    assert client.put("/api/settings/trend_reference_versions", json={"value": {
+        "agent": {"workstation": ""}, "components": {"Smart Scan Agent Pattern": ""}}}).status_code == 200  # "" clears an entry
+    assert client.get("/api/settings").json()["trend_reference_versions"]["value"] == {"agent": {"server": "", "workstation": ""}, "components": {}}
+    assert client.put("/api/settings/trend_currency", json={"value": default_allowances}).status_code == 200
     with session_scope() as s:
         for r in s.query(SourceRecord).filter(SourceRecord.kind == "endpoint"):
             v = {"AGENT-OVERDUE": "202610", "AGENT-RECENT": "202609"}.get(r.name, "202612")

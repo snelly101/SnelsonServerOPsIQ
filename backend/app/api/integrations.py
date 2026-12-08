@@ -370,14 +370,35 @@ def _without_vdi(stmt, db: Session):
     return stmt
 
 
+def _without_exempt(stmt, db: Session, check_key: str):
+    """Leave out records an engineer has exempted from ``check_key`` - by asset, by record or by name
+    pattern, decided by the same code the check itself uses - so a count shown next to that check
+    cannot include devices the check deliberately does not report."""
+    from types import SimpleNamespace
+
+    from app.engines import checks
+    excl = checks.ExclusionIndex(db, utcnow())
+    excl.rows = [ex for ex in excl.rows if excl._applies_to_check(ex, check_key)]
+    if not excl.rows:
+        return stmt
+    light = stmt.with_only_columns(SourceRecord.id, SourceRecord.name, SourceRecord.instance_id, SourceRecord.kind,
+                                   SourceRecord.asset_id)
+    hidden = [rid for rid, name, inst, kind, asset in db.execute(light)
+              if excl.match(SimpleNamespace(id=rid, name=name, instance_id=inst, kind=kind, asset_id=asset), check_key)]  # type: ignore[arg-type]
+    return stmt.where(SourceRecord.id.not_in(hidden)) if hidden else stmt
+
+
 @router.get("/records", tags=["records"])
 def list_records(request: Request, page: Page = Depends(), integration_type: str = "", instance_id: uuid.UUID | None = None,
                  kind: str = "", category: str = "", asset_type: str = "", presence: str = "present", q: str = "",
-                 unlinked: bool | None = None, exclude_vdi: bool = False, format: str = "json",
+                 unlinked: bool | None = None, exclude_vdi: bool = False, exempt_check: str = "", format: str = "json",
                  user: User = Depends(read), db: Session = Depends(get_db)):
+    """``exempt_check`` = a check key: leave out the records exempted from that check (see ``/records/breakdown``)."""
     stmt = _record_query(request, integration_type, instance_id, kind, category, asset_type, presence, q, unlinked)
     if exclude_vdi:
         stmt = _without_vdi(stmt, db)
+    if exempt_check:
+        stmt = _without_exempt(stmt, db, exempt_check)
     stmt = apply_sort(stmt, page.sort, RECORD_COLS, [SourceRecord.name, SourceRecord.id], SourceRecord.attributes)
     if format == "csv":
         rows = db.execute(stmt.limit(50_000)).all()
@@ -405,12 +426,17 @@ def record_facets(integration_type: str = "", user: User = Depends(read), db: Se
 
 @router.get("/records/breakdown", tags=["records"])
 def record_breakdown(request: Request, field: str, integration_type: str = "", instance_id: uuid.UUID | None = None, kind: str = "",
-                     asset_type: str = "", exclude_vdi: bool = False, user: User = Depends(read), db: Session = Depends(get_db)):
+                     asset_type: str = "", exclude_vdi: bool = False, exempt_check: str = "",
+                     user: User = Depends(read), db: Session = Depends(get_db)):
     """Group current records by one attribute (e.g. compliance_state) - for summary tiles and charts.
-    ``exclude_vdi`` leaves out name-identified (VDI) devices, as the platform's checks do."""
+    ``exclude_vdi`` leaves out name-identified (VDI) devices, as the platform's checks do.
+    ``exempt_check`` = a check key: leave out the records an engineer has exempted from that check, so a
+    tile about a condition counts the same devices as the check that reports it."""
     stmt = _record_query(request, integration_type, instance_id, kind, "", asset_type, "present", "", None)
     if exclude_vdi:
         stmt = _without_vdi(stmt, db)
+    if exempt_check:
+        stmt = _without_exempt(stmt, db, exempt_check)
     base = stmt.subquery()
     expr = attr_expr(base.c.attributes, field)
     rows = db.execute(select(expr, func.count()).select_from(base).group_by(expr).order_by(func.count().desc()).limit(50)).all()

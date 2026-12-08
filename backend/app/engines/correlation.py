@@ -32,6 +32,7 @@ from app.models import (
     AssetMatchingRule,
     AttributePrecedence,
     CollectionRun,
+    Exclusion,
     SourceRecord,
     SystemSetting,
 )
@@ -41,6 +42,8 @@ PLACEHOLDER_VALUES = {
     "0", "00000000", "123456789", "not specified", "not available", "chassis serial number", "invalid",
     "00000000-0000-0000-0000-000000000000", "ffffffff-ffff-ffff-ffff-ffffffffffff", "00:00:00:00:00:00",
     "000000000000", "vmware virtual platform", "virtual machine",
+    # the name every unconfigured machine has: never evidence that two records are one device
+    "localhost", "localhost.localdomain",
 }
 COMPAT = [
     {"windows_laptop", "windows_desktop", "physical_server", "virtual_machine", "cloud_workload"},
@@ -48,8 +51,19 @@ COMPAT = [
     {"vmware_host", "physical_server"},  # an ESXi host is a physical server to every other platform
 ]
 DEFAULT_AUTO_LINK_THRESHOLD = 0.85
+AUTO_LINK_THRESHOLD_RANGE = (0.5, 0.99)  # below 0.5 everything would link; rule confidence never exceeds 0.99
 ANY_PLATFORM = "*"  # rule source type meaning "records from every platform"
 DORMANT_DAYS = 90  # a candidate silent for longer loses a tie against one that is still reporting
+
+
+def auto_link_threshold(setting: Any) -> float:
+    """The confidence at which a rule links without review. A stored value that is not a number in the
+    permitted range is ignored (the default applies) - it must never stop correlation or lower the bar."""
+    v = setting.get("auto_link_threshold") if isinstance(setting, dict) else None
+    lo, hi = AUTO_LINK_THRESHOLD_RANGE
+    if isinstance(v, int | float) and not isinstance(v, bool) and lo <= v <= hi:
+        return float(v)
+    return DEFAULT_AUTO_LINK_THRESHOLD
 
 
 def _parse_iso(v: Any):
@@ -135,7 +149,7 @@ class Matcher:
             select(AssetMatchingRule).where(AssetMatchingRule.enabled.is_(True))
             .order_by(AssetMatchingRule.priority, AssetMatchingRule.name)).scalars())
         row = s.get(SystemSetting, "correlation")
-        self.threshold = float((row.value or {}).get("auto_link_threshold", DEFAULT_AUTO_LINK_THRESHOLD)) if row else DEFAULT_AUTO_LINK_THRESHOLD
+        self.threshold = auto_link_threshold(row.value if row else None)
         self._idx: dict[tuple, dict[str, set[uuid.UUID]]] = {}
         self._idx_transforms: dict[tuple, list] = {}
         self._asset_types: dict[uuid.UUID, str] = {}
@@ -221,7 +235,9 @@ class Matcher:
                 if aid in self._asset_types:
                     self._vdi_assets[name] = aid
         aid = self._vdi_assets.get(naming.norm(rec.name))
-        return aid if aid is not None and compatible(rec.asset_type, self._asset_types.get(aid)) else None
+        if aid is None or (rec.id, aid) in self._rejected:  # an engineer undid this join: not made again
+            return None
+        return aid if compatible(rec.asset_type, self._asset_types.get(aid)) else None
 
     def _evaluate(self, rule: AssetMatchingRule, rec: SourceRecord, target_type: str | None, flip: bool,
                   ignore_asset: uuid.UUID | None, may_link: bool) -> Proposal | None:
@@ -250,6 +266,9 @@ class Matcher:
         cand = {
             a for a in cand
             if compatible(rec.asset_type, self._asset_types.get(a))
+            # a rule limited to certain asset types is limited on both sides: "servers and VMs by name"
+            # must not join a server's record to a workstation that happens to carry the same name
+            and (not rule.asset_types or self._asset_types.get(a) in rule.asset_types)
             and (rec.instance_id, rec.kind) not in self._asset_members[a]  # one record per instance+kind per asset
             and (rec.id, a) not in self._rejected
             and a != ignore_asset
@@ -641,7 +660,8 @@ def _merge_groups(s: Session, matcher: Matcher) -> int:
             s.add(AssetMatchingDecision(
                 source_record_id=rec.id, asset_id=target, previous_asset_id=own, decision="auto_merged", actor="system",
                 rule_id=p.rule.id if p.rule else None, rule_version=p.rule.version if p.rule else None,
-                confidence=p.confidence, reason={**p.reason, "moved_record_ids": [r.id for r in moved]}))
+                confidence=p.confidence, reason=_with_exclusions({**p.reason, "moved_record_ids": [r.id for r in moved]},
+                                                                 _move_exclusions(s, own, target))))
             src = s.get(Asset, own)
             src.status, src.merged_into_id = "merged", target
             s.flush()
@@ -719,12 +739,16 @@ def consolidate_name_identified(s: Session) -> dict[str, int]:
         or_(*[name_l.like(p.replace("%", r"\%").replace("_", r"\_") + "%", escape="\\") for p in prefixes]))).scalars().all()
     emptied: set[uuid.UUID] = set()
     touched: set[uuid.UUID] = set()
+    rejected = set(s.execute(select(AssetMatchingDecision.source_record_id, AssetMatchingDecision.asset_id).where(
+        AssetMatchingDecision.decision == "rejected", AssetMatchingDecision.status == "active")).tuples())
     for rec in recs:
         if not naming.matches(rec.name, prefixes) or rec.match_excluded:
             continue
         target = primaries.get(naming.norm(rec.name))
         if target is None or rec.asset_id == target:
             continue
+        if (rec.id, target) in rejected:
+            continue  # an engineer undid this join: it is not made again
         tgt = s.get(Asset, target)
         if tgt is None or not compatible(rec.asset_type, tgt.asset_type):
             continue
@@ -870,16 +894,49 @@ def bulk_decide(s: Session, decision_ids: list[int], action: str, actor: audit.A
 
 
 # ----------------------------------------------------------------------------- manual operations
-def _retire_if_empty(s: Session, asset_id: uuid.UUID | None, merged_into: uuid.UUID | None = None) -> None:
+def _move_exclusions(s: Session, source: uuid.UUID | None, target: uuid.UUID | None) -> list[str]:
+    """An exemption is made against an asset. When that asset's records all move to another asset, the
+    exemption goes with them - otherwise the device an engineer exempted would be reported again the
+    moment it is linked or merged. Returns the ids that moved, so a revert can put them back."""
+    if source is None or target is None or source == target:
+        return []
+    rows = s.execute(select(Exclusion).where(Exclusion.asset_id == source)).scalars().all()
+    for ex in rows:
+        ex.asset_id = target
+    return [str(ex.id) for ex in rows]
+
+
+def _restore_exclusions(s: Session, d: AssetMatchingDecision, back_to: uuid.UUID) -> None:
+    """Undo ``_move_exclusions`` for the exemptions a decision carried across (those still where it put them)."""
+    for raw in (d.reason or {}).get("moved_exclusion_ids") or []:
+        try:
+            ex = s.get(Exclusion, uuid.UUID(str(raw)))
+        except ValueError:
+            continue
+        if ex is not None and ex.asset_id == d.asset_id:
+            ex.asset_id = back_to
+
+
+def _with_exclusions(reason: dict, moved: list[str]) -> dict:
+    return {**reason, "moved_exclusion_ids": moved} if moved else reason
+
+
+def _retire_if_empty(s: Session, asset_id: uuid.UUID | None, merged_into: uuid.UUID | None = None,
+                     heir: uuid.UUID | None = None) -> list[str]:
+    """Mark an asset that has no records left as merged. Its exemptions follow its records to
+    ``merged_into`` (or to ``heir``, the asset its last record now belongs to, when it was not a merge).
+    Returns the ids of the exemptions that moved."""
     if asset_id is None:
-        return
+        return []
     s.flush()
     left = s.execute(select(func.count()).select_from(SourceRecord).where(SourceRecord.asset_id == asset_id)).scalar_one()
     a = s.get(Asset, asset_id)
     if a is not None and left == 0:
         a.status, a.merged_into_id = "merged", merged_into
-    elif a is not None:
+        return _move_exclusions(s, asset_id, merged_into or heir)
+    if a is not None:
         refresh_asset(s, asset_id)
+    return []
 
 
 def _move_record(s: Session, rec: SourceRecord, asset_id: uuid.UUID, decision: str, actor_name: str,
@@ -895,7 +952,7 @@ def _move_record(s: Session, rec: SourceRecord, asset_id: uuid.UUID, decision: s
     target = s.get(Asset, asset_id)
     if target.status != "active":
         target.status, target.merged_into_id = "active", None
-    _retire_if_empty(s, prev, asset_id)
+    d.reason = _with_exclusions(d.reason or {}, _retire_if_empty(s, prev, asset_id))
     refresh_asset(s, asset_id)
     return d
 
@@ -922,7 +979,7 @@ def split_record(s: Session, rec: SourceRecord, actor: audit.Actor, note: str = 
                                     reason={"note": "split by engineer: " + note}))
     s.flush()
     refresh_asset(s, new.id)
-    _retire_if_empty(s, prev)
+    _retire_if_empty(s, prev, heir=new.id)
     audit.record(s, actor, "asset.split_record", "source_record", rec.id,
                  {"asset_id": str(prev) if prev else None}, {"asset_id": str(new.id), "note": note})
     return new
@@ -938,7 +995,8 @@ def merge_assets(s: Session, source: Asset, target: Asset, actor: audit.Actor, n
         _attach(s, r, target.id)
     d = AssetMatchingDecision(asset_id=target.id, previous_asset_id=source.id, decision="manual_merge",
                               actor=actor.name, confidence=1.0,
-                              reason={"note": note, "moved_record_ids": [r.id for r in recs]})
+                              reason=_with_exclusions({"note": note, "moved_record_ids": [r.id for r in recs]},
+                                                      _move_exclusions(s, source.id, target.id)))
     s.add(d)
     source.status, source.merged_into_id = "merged", target.id
     s.flush()
@@ -974,35 +1032,64 @@ def reject_suggestion(s: Session, d: AssetMatchingDecision, actor: audit.Actor) 
                  {"rejected_assets": [str(t) for t in targets]})
 
 
+def _reject_both_ways(s: Session, rec: SourceRecord, other_asset: uuid.UUID, actor: audit.Actor, note: str) -> None:
+    """Remember that an engineer separated ``rec`` from ``other_asset``, so no rule joins them again -
+    in either direction: the record must not be moved back, and the records it was separated from must
+    not be moved across to it."""
+    pairs = [(rec.id, other_asset)]
+    if rec.asset_id is not None and rec.asset_id != other_asset:
+        pairs += [(rid, rec.asset_id) for rid in s.execute(select(SourceRecord.id).where(
+            SourceRecord.asset_id == other_asset, SourceRecord.id != rec.id)).scalars()]
+    for rid, aid in pairs:
+        s.add(AssetMatchingDecision(source_record_id=rid, asset_id=aid, decision="rejected", actor=actor.name,
+                                    reason={"note": note}))
+
+
 def revert_decision(s: Session, d: AssetMatchingDecision, actor: audit.Actor) -> None:
-    """Undo a link / merge / split / confirmation / rejection."""
+    """Undo a link / merge / split / confirmation / rejection.
+
+    Undoing a link or an automatic merge also records that the two were separated on purpose: the
+    rules run again every few minutes and would otherwise make the same join straight away."""
     if d.status != "active":
         raise ValueError("decision is not active")
     if d.decision == "rejected":
         d.status = "reverted"
     elif d.decision in ("manual_merge", "auto_merged"):
-        src = s.get(Asset, d.previous_asset_id)
+        src = s.get(Asset, d.previous_asset_id) if d.previous_asset_id is not None else None
+        if src is None:
+            raise ValueError("the asset that was merged away no longer exists; split the records out instead")
         src.status, src.merged_into_id = "active", None
+        moved_back: list[SourceRecord] = []
         for rid in (d.reason or {}).get("moved_record_ids", []):
             r = s.get(SourceRecord, rid)
             if r is not None and r.asset_id == d.asset_id:
                 _attach(s, r, src.id)
-                if d.decision == "auto_merged":  # an engineer undid it: do not merge them again automatically
-                    s.add(AssetMatchingDecision(source_record_id=r.id, asset_id=d.asset_id, decision="rejected",
-                                                actor=actor.name, reason={"note": "automatic merge reverted"}))
+                moved_back.append(r)
+        _restore_exclusions(s, d, src.id)
         d.status = "reverted"
         s.flush()
+        if d.decision == "auto_merged":  # an engineer undid it: do not merge them again automatically
+            for r in moved_back:
+                s.add(AssetMatchingDecision(source_record_id=r.id, asset_id=d.asset_id, decision="rejected",
+                                            actor=actor.name, reason={"note": "automatic merge reverted"}))
         refresh_asset(s, src.id)
         refresh_asset(s, d.asset_id)
     elif d.decision in ("auto_linked", "manual_link", "confirmed", "manual_split"):
         rec = s.get(SourceRecord, d.source_record_id)
+        if rec is None:
+            raise ValueError("the record this decision was about no longer exists")
         if rec.asset_id != d.asset_id:
             raise ValueError("record has since been moved; revert the later decision first")
+        # The asset the record came from may be gone: it was never recorded (a link made as the record
+        # was first collected) or it was deleted when name-identified duplicates were folded together.
+        prev = s.get(Asset, d.previous_asset_id) if d.previous_asset_id is not None else None
+        if d.decision == "manual_split" and d.previous_asset_id is not None and prev is None:
+            raise ValueError("the asset this record was split from no longer exists; link the record by hand instead")
         d.status = "reverted"
-        if d.previous_asset_id is not None:
-            prev = s.get(Asset, d.previous_asset_id)
+        if prev is not None:
             prev.status, prev.merged_into_id = "active", None
             _attach(s, rec, prev.id)
+            _restore_exclusions(s, d, prev.id)
             if d.decision == "manual_split":  # also lift the rejection created by the split
                 for rj in s.execute(select(AssetMatchingDecision).where(
                         AssetMatchingDecision.source_record_id == rec.id, AssetMatchingDecision.asset_id == prev.id,
@@ -1016,10 +1103,9 @@ def revert_decision(s: Session, d: AssetMatchingDecision, actor: audit.Actor) ->
             _attach(s, rec, new.id)
             s.flush()
             refresh_asset(s, new.id)
-            _retire_if_empty(s, d.asset_id)
-            if d.decision != "manual_split":  # do not immediately re-link automatically
-                s.add(AssetMatchingDecision(source_record_id=rec.id, asset_id=d.asset_id, decision="rejected",
-                                            actor=actor.name, reason={"note": "link reverted"}))
+            _retire_if_empty(s, d.asset_id, heir=new.id)
+        if d.decision != "manual_split":  # do not immediately re-link automatically, from either side
+            _reject_both_ways(s, rec, d.asset_id, actor, "link reverted")
     else:
         raise ValueError(f"'{d.decision}' decisions cannot be reverted")
     s.add(AssetMatchingDecision(source_record_id=d.source_record_id, asset_id=d.asset_id, decision="reverted",

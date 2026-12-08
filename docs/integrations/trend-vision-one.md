@@ -19,6 +19,8 @@ Read-only, Trend Vision One public API **v3.0**, Bearer API key.
 | `alert_lookback_days` | Workbench window (default 30) |
 | `workstation_default_asset_type` | Asset type for Windows workstations (no form factor in the API) |
 | `latest_contact_wins_for_duplicate_serials` | Default on. When two or three Trend entries share a serial number (a re-registered agent), only the one that connected most recently is collected; the rest are listed as skipped records |
+| `latest_contact_wins_for_duplicate_names` | Default on. The same for entries that share an endpoint name |
+| `duplicate_live_window_hours` | Default 6. An entry that connected within this many hours of the most recent one is in use as well - a second machine, not a leftover - and is collected too. So is an entry whose full name puts it in a different DNS domain |
 
 ## Role permissions for the API key
 
@@ -95,7 +97,11 @@ date, and are the protection components up to date?
 | | Out of date when Trend reports | Allowance before it is raised | Date used |
 |---|---|---|---|
 | Agent | update recommended, update failed, OS version not supported, end of life | 7 days | when OpsIQ first collected it out of date (Trend provides no date) |
-| Components | `outdatedVersion` | 48 hours | Trend's component update time, read per endpoint for outdated ones only (`GET /v3.0/endpointSecurity/endpoints/{id}`); otherwise when OpsIQ first saw it |
+| Components | `outdatedVersion` | 48 hours | when OpsIQ first collected them out of date. Trend's component update time (the most recent update of *any* component) is shown on the screen for information only |
+
+The clock starts at the first collection that finds the device out of date and is cleared only when
+Trend says it is up to date. A collection in which Trend gives no verdict (no status, or
+`unknownVersions`) leaves the clock as it is: nothing is known, so nothing changes.
 
 A device is only reported if it has been **online in that same period** - last connection in Trend
 or last check-in in NinjaOne, whichever is later. A machine that has been switched off could not
@@ -121,10 +127,18 @@ pattern and engine per endpoint (`GET /v3.0/endpointSecurity/endpoints/{id}`), e
 only for endpoints that connected in the last 14 days - one request each, capped by
 `component_inventory_limit` (default 5000). Trend publishes no "latest" figure, so it is worked out: the
 highest agent version among endpoints Trend marks `latestVersion` (per device class), and the highest
-version of each component among endpoints whose components Trend marks `latestVersion`. A version
-entered under *System Settings → Endpoint protection: latest versions* overrides the worked-out one. The screens show installed
-against entered and highlight devices that are behind. This comparison is information only and does
-not change which devices raise issues.
+version of each component among endpoints whose components Trend marks `latestVersion`. The worked-out
+figure is shown for information only and never changes which devices raise issues.
+
+**Entered latest versions.** A version entered under *System Settings → Endpoint protection: latest
+versions* takes part in the checks, on the screens and in the issues alike:
+
+* Trend's verdict still governs: a device Trend calls up to date is never reported.
+* A device Trend calls out of date that is further behind the entered version than the allowed number
+  of versions is reported at once, without waiting for the time allowance.
+* A device for which Trend gives no verdict but which is further behind the entered version than
+  allowed is reported as a warning, marked as judged by the entered version.
+* A component whose installed version is not known is counted as unknown, never as within the allowance.
 
 **Tabs.** Agents and components each have their own tab, for servers and for workstations (four tabs).
 A device is listed on an agent tab by its agent alone and on a component tab by its components alone.

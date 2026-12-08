@@ -31,6 +31,8 @@ from sqlalchemy.orm import Session
 from app.core.crypto import decrypt_secrets
 from app.core.db import get_engine, session_scope, utcnow
 from app.integrations.base import (
+    FIRST_SEEN,
+    KEEP_FIRST_SEEN,
     CapabilityUnsupported,
     CategoryResult,
     CategorySpec,
@@ -94,9 +96,6 @@ def _category(cls: type[Connector], key: str) -> CategorySpec:
 def _lock_key(instance_id: uuid.UUID, category: str) -> int:
     h = hashlib.sha256(f"collect:{instance_id}:{category}".encode()).digest()
     return int.from_bytes(h[:8], "big", signed=True)
-
-
-FIRST_SEEN = "@first_seen"
 
 
 def content_hash(r: Record) -> str:
@@ -371,7 +370,7 @@ def _run_locked(instance_id, category, trigger, force_full, transport, postproce
         )
     # Records the connector deliberately left out (stale duplicates, non-device entries) *were* retrieved:
     # they are accounted for as skipped, so they must not make the collection look incomplete.
-    skipped_total = sum(int((i.detail or {}).get("count", 1)) for i in result.skipped)
+    skipped_total = sum(_skipped_records(i) for i in result.skipped)
     count_mismatch = (
         result.is_full and result.source_reported_count is not None
         and received + skipped_total != result.source_reported_count
@@ -417,7 +416,7 @@ def _run_locked(instance_id, category, trigger, force_full, transport, postproce
         run.unique_count = len(valid)
         run.processed_count = len(valid)
         run.rejected_count = len(rejected_all)
-        run.skipped_count = len(result.skipped)
+        run.skipped_count = skipped_total  # records, not lines: one line can stand for many ("4 monitors left out")
         run.duplicate_count = dups
         run.persisted_count = persisted
         run.new_count, run.changed_count, run.missing_count = counts["new"], counts["changed"], counts["missing"]
@@ -445,6 +444,12 @@ def _run_locked(instance_id, category, trigger, force_full, transport, postproce
     if postprocess:
         run_postprocess(run_id)
     return RunOutcome(run_id, status)
+
+
+def _skipped_records(issue: Any) -> int:
+    """How many source records one 'skipped' line stands for (1 unless the connector says otherwise)."""
+    n = (issue.detail or {}).get("count", 1)
+    return n if isinstance(n, int) and not isinstance(n, bool) and n >= 0 else 1
 
 
 def config_verify(conn: Connector) -> bool:
@@ -485,10 +490,13 @@ def _persist(s: Session, run_id, instance_id, type_key: str, spec: CategorySpec,
         cur = existing.get(key)
         # "<something>_since": FIRST_SEEN asks for the time this collector first saw the condition. It is
         # carried forward from the stored record while the condition lasts, and starts now otherwise.
+        # KEEP_FIRST_SEEN is for a reading that says nothing either way (the source returned no verdict):
+        # the stored time stays as it is, so one empty reading cannot restart the clock.
         for k, v in r.attributes.items():
-            if v == FIRST_SEEN:
+            if v in (FIRST_SEEN, KEEP_FIRST_SEEN):
                 prev = (cur[4] or {}).get(k) if cur is not None else None
-                r.attributes[k] = prev if isinstance(prev, str) and prev != FIRST_SEEN else now.strftime("%Y-%m-%dT%H:%M:%SZ")
+                carried = prev if isinstance(prev, str) and prev not in (FIRST_SEEN, KEEP_FIRST_SEEN) else None
+                r.attributes[k] = carried if carried or v == KEEP_FIRST_SEEN else now.strftime("%Y-%m-%dT%H:%M:%SZ")
         h = content_hash(r)
         if cur is None:
             stmt = pg_insert(SourceRecord).values(

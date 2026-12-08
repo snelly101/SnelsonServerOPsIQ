@@ -120,9 +120,13 @@ def evaluate_run(s: Session, run_id: uuid.UUID, evaluated: dict[str, int] | None
                 evaluated["population"] != (evaluated.get("evaluated", 0) + evaluated.get("excluded", 0)):
             reconciles = False
             exc("evaluation_mismatch", "evaluated + excluded != records present")
-        if run.source_reported_count is not None and run.is_full and run.received_count != run.source_reported_count:
+        # Records a connector deliberately left out (stale duplicates, non-device entries) were retrieved
+        # from the source too: they count towards its total, exactly as the collection itself counts them.
+        retrieved = (run.received_count or 0) + (run.skipped_count or 0)
+        if run.source_reported_count is not None and run.is_full and retrieved != run.source_reported_count:
             exc("source_count_mismatch",
-                f"source reports {run.source_reported_count} records, {run.received_count} retrieved")
+                f"source reports {run.source_reported_count} records, {retrieved} retrieved"
+                + (f" ({run.skipped_count} of them deliberately skipped)" if run.skipped_count else ""))
         if run.pagination_complete is False:
             exc("pagination_incomplete", "pagination did not reach the end of the source data")
         if run.rejected_count:

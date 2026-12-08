@@ -6,6 +6,7 @@
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 import type { Column, FilterDef, QuickFilter } from "@/components/table/DataTable";
+import type { EmptyVariant } from "@/components/ui/empty-state";
 import { Badge, RelativeTime } from "@/components/ui/misc";
 import { formatDateTime, formatNumber, titleCase } from "@/lib/utils";
 
@@ -114,6 +115,31 @@ export interface TileSpec {
   values: string[];
   tone?: "default" | "ok" | "warn" | "crit" | "unknown" | "info";
   info?: string;
+  /** key of the check that reports this condition: devices exempted from that check are left out of the count */
+  exemptCheck?: string;
+}
+
+export interface AssuranceItem { instance_id: string; category: string; status: string; type_key: string; exceptions: { code: string; message: string }[] }
+
+/**
+ * What an empty list means, given the state of the collection behind it. An empty list only means
+ * "nothing to report" when the data was collected: otherwise it says why there is nothing to show.
+ * ``rel`` = the latest assurance results for the data the list is drawn from.
+ */
+export function collectionEmptyState(rel: AssuranceItem[], hasInstances: boolean): { variant: EmptyVariant; title?: string; body?: string; collected: boolean } {
+  if (!hasInstances) {
+    return { variant: "no-records", collected: false, title: "No integration configured",
+      body: "No integration instance of this type has been added, so there is nothing to show. An administrator can add one under Administration → Integrations." };
+  }
+  if (rel.length && rel.every((a) => a.exceptions?.some((e) => e.code === "capability_unsupported"))) {
+    return { variant: "unsupported", collected: false, body: rel[0].exceptions.find((e) => e.code === "capability_unsupported")?.message };
+  }
+  if (rel.some((a) => a.status === "failed")) return { variant: "collection-failed", collected: false };
+  if (rel.length === 0 || rel.every((a) => a.status === "not_collected")) {
+    return { variant: "no-records", collected: false, title: "Not yet collected",
+      body: "No collection has completed for this data category yet. An empty list here does not mean there is nothing to report." };
+  }
+  return { variant: "no-records", collected: true };
 }
 
 export interface DomainTab {
