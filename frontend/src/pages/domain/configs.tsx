@@ -356,8 +356,10 @@ export const ENDPOINT_PROTECTION: DomainConfig = {
   notice: <>Not every device is required to run the agent. Eligibility is expressed with coverage-check applicability and “no endpoint protection required” exclusions; devices missing protection are listed on <Link className="underline" to="/security/coverage">Security Coverage</Link>.</>,
   tilesExcludeVdi: true,
   leadTabs: [
-    { id: "servers", label: "Servers: agent & components", render: ({ instanceId }) => <TrendAgentCurrency key="server" instanceId={instanceId} endpointClass="server" /> },
-    { id: "workstations", label: "Workstations: agent & components", render: ({ instanceId }) => <TrendAgentCurrency key="workstation" instanceId={instanceId} endpointClass="workstation" /> },
+    { id: "server-agents", label: "Server agents", render: ({ instanceId }) => <TrendAgentCurrency key="sa" instanceId={instanceId} endpointClass="server" view="agent" /> },
+    { id: "server-components", label: "Server components", render: ({ instanceId }) => <TrendAgentCurrency key="sc" instanceId={instanceId} endpointClass="server" view="components" /> },
+    { id: "workstation-agents", label: "Workstation agents", render: ({ instanceId }) => <TrendAgentCurrency key="wa" instanceId={instanceId} endpointClass="workstation" view="agent" /> },
+    { id: "workstation-components", label: "Workstation components", render: ({ instanceId }) => <TrendAgentCurrency key="wc" instanceId={instanceId} endpointClass="workstation" view="components" /> },
   ],
   tabs: [{ ...TREND_ENDPOINTS, label: "All endpoint details", quickFilters: [
     { id: "disc", label: "Stopped reporting (disconnected)", filters: { "f.edr_connectivity": "disconnected" } },

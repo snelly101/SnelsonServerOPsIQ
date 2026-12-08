@@ -843,7 +843,8 @@ def _trend_latest(db: Session) -> dict[str, Any]:
 @router.get("/security/trend-agents", tags=["security"])
 def trend_agent_currency(page: Page = Depends(), q: str = "", state: str = "out_of_date", hide_recent: bool = False,
                          hide_offline: bool = False, agent_problem: bool = False, components_problem: bool = False,
-                         agent_eol: bool = False, endpoint_class: str = "", instance_id: uuid.UUID | None = None,
+                         agent_eol: bool = False, focus: str = "", endpoint_class: str = "",
+                         instance_id: uuid.UUID | None = None,
                          format: str = "json", user: User = Depends(read), db: Session = Depends(get_db)):
     """One row per Trend endpoint: is the agent current, are the protection components current, and
     has the device been online (in Trend or NinjaOne) long enough to have updated.
@@ -852,6 +853,9 @@ def trend_agent_currency(page: Page = Depends(), q: str = "", state: str = "out_
     still inside its allowance and ``hide_offline`` devices that have not been online within it.
     Allowances are per device class (System Settings). With both set, the rows are exactly what the
     two endpoint-protection checks report.
+
+    ``focus`` = ``agent`` or ``components`` makes the list about that one thing: a device is listed, and
+    the two "hide" options apply, according to its agent alone or its components alone.
 
     ``agent_problem`` / ``components_problem`` / ``agent_eol`` narrow the list to devices with that
     problem (any of the ones asked for): an agent, or components, out of date beyond the allowance -
@@ -928,18 +932,30 @@ def trend_agent_currency(page: Page = Depends(), q: str = "", state: str = "out_
         agent_days, comp_days = currency.allowance_days(cfg, cls, "agent"), currency.allowance_days(cfg, cls, "components")
         comp_since = parse_ts(a.get("components_updated_at")) or parse_ts(a.get("components_out_of_date_since"))
         agent = currency.verdict(a.get("agent_out_of_date"), parse_ts(a.get("agent_out_of_date_since")), live, agent_days, now,
-                                 long_out_of_date=currency.agent_beyond_version_allowance(a, cfg))
-        comp = currency.verdict(a.get("components_out_of_date"), comp_since, live, comp_days, now)
-        if state == "out_of_date" and not (a.get("agent_out_of_date") or a.get("components_out_of_date")):
-            continue
-        keep = [v for v in (agent, comp) if v not in ("current", "unknown")]
-        if hide_recent:
-            keep = [v for v in keep if v != "recent"]
-        if hide_offline:
-            keep = [v for v in keep if v != "offline"]
-        if (hide_recent or hide_offline) and not keep:
-            continue
+                                 long_out_of_date=currency.agent_beyond_version_allowance(a, cfg),
+                                 online_within_days=currency.online_days(cfg, cls))
+        comp = currency.verdict(a.get("components_out_of_date"), comp_since, live, comp_days, now,
+                                online_within_days=currency.online_days(cfg, cls))
         comps_behind = sum(1 for c in tracked if c["behind"]) if installed is not None and tracked else None
+        if focus in ("agent", "components"):
+            v = agent if focus == "agent" else comp
+            # out of date by Trend's verdict, or further behind the latest version than allowed
+            is_out = (bool(a.get("agent_out_of_date")) or bool(agent_is_behind)) if focus == "agent" \
+                else (bool(a.get("components_out_of_date")) or bool(comps_behind))
+            if state == "out_of_date" and not is_out:
+                continue
+            if (hide_recent and v == "recent") or (hide_offline and v == "offline"):
+                continue
+        else:
+            if state == "out_of_date" and not (a.get("agent_out_of_date") or a.get("components_out_of_date")):
+                continue
+            keep = [v for v in (agent, comp) if v not in ("current", "unknown")]
+            if hide_recent:
+                keep = [v for v in keep if v != "recent"]
+            if hide_offline:
+                keep = [v for v in keep if v != "offline"]
+            if (hide_recent or hide_offline) and not keep:
+                continue
         problems = {"agent_problem": agent == "overdue" or bool(agent_is_behind),
                     "components_problem": comp == "overdue" or bool(comps_behind),
                     "agent_eol": a.get("agent_version_status") == "agentEndOfLife"}
@@ -951,7 +967,7 @@ def trend_agent_currency(page: Page = Depends(), q: str = "", state: str = "out_
             **problems,
             "id": r.id, "name": r.name, "asset_id": str(r.asset_id) if r.asset_id else None,
             "asset_name": names.get(r.asset_id) if r.asset_id else None, "instance_id": str(r.instance_id),
-            "endpoint_class": cls, "agent_allowance_days": agent_days, "components_allowance_hours": round(comp_days * 24),
+            "endpoint_class": cls, "online_within_days": currency.online_days(cfg, cls), "agent_allowance_days": agent_days, "components_allowance_hours": round(comp_days * 24),
             "agent_version": a.get("agent_version"), "agent_version_status": a.get("agent_version_status"),
             "agent_out_of_date_since": a.get("agent_out_of_date_since"), "agent_verdict": agent,
             "agent_latest_entered": agent_ref, "agent_latest_source": agent_latest["source"],

@@ -478,7 +478,8 @@ def evaluate_check(s: Session, check: CheckDefinition, instance: IntegrationInst
             since = next((t for t in (parse_ts(a.get(f)) for f in (check.spec.get("since_fields") or [])) if t), None)
             cv = currency.verdict(True, since, liveness.last_live_at(s, rec),
                                   currency.allowance_days(cfg, a.get("endpoint_class"), kind), now,
-                                  long_out_of_date=kind == "agent" and currency.agent_beyond_version_allowance(a, cfg))
+                                  long_out_of_date=kind == "agent" and currency.agent_beyond_version_allowance(a, cfg),
+                                  online_within_days=currency.online_days(cfg, a.get("endpoint_class")))
             if cv == "recent":
                 v = Verdict("healthy", v.value, "out of date, within the allowance")
             elif cv == "offline":

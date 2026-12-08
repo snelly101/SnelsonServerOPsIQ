@@ -5,7 +5,7 @@ import { Badge, RelativeTime } from "@/components/ui/misc";
 import { Tooltip } from "@/components/ui/tooltip";
 
 interface Row {
-  agent_allowance_days: number; components_allowance_hours: number;
+  agent_allowance_days: number; components_allowance_hours: number; online_within_days: number;
   id: number; name: string; asset_id: string | null; asset_name: string | null; endpoint_class: string | null;
   agent_version: string | null; agent_version_status: string | null; agent_out_of_date_since: string | null; agent_verdict: Verdict;
   agent_latest_entered: string | null; agent_latest_source: "entered" | "derived" | "offered" | null; agent_behind_entered: boolean | null; agent_versions_allowed_behind: number; component_versions_known: boolean;
@@ -25,7 +25,7 @@ const AGENT_STATUS: Record<string, string> = {
 const VERDICT: Record<Verdict, { label: string; cls: string; tip: (allowance: string) => string }> = {
   current: { label: "Up to date", cls: "bg-ok-soft text-ok", tip: () => "Trend reports this as up to date." },
   recent: { label: "Out of date – within allowance", cls: "bg-muted text-fg-muted", tip: (a) => `First seen out of date less than ${a} ago, and not far enough behind the latest release to count regardless. Not raised as an issue yet.` },
-  offline: { label: "Out of date – device offline", cls: "bg-unknown-soft text-unknown", tip: (a) => `Out of date, but the device has not been online in Trend or NinjaOne in the last ${a}, so it could not have updated. Not raised as an issue.` },
+  offline: { label: "Out of date – device offline", cls: "bg-unknown-soft text-unknown", tip: () => "Out of date, but the device has not been online in Trend or NinjaOne recently enough to have updated (the period is set under System Settings). Not raised as an issue." },
   overdue: { label: "Out of date", cls: "bg-warn-soft text-warn", tip: (a) => `Out of date for more than ${a} although the device has been online in that time. Raised as an issue.` },
   unknown: { label: "Not reported", cls: "border border-border text-fg-muted", tip: () => "Trend did not report a definite status. It is not assumed to be up to date." },
 };
@@ -54,10 +54,10 @@ function ComponentVersions({ r }: { r: Row }) {
 const days = (n: number) => `${n} day${n === 1 ? "" : "s"}`;
 const hours = (n: number) => (n % 24 === 0 && n >= 48 ? `${n} hours (${n / 24} days)` : `${n} hour${n === 1 ? "" : "s"}`);
 
-export function TrendAgentCurrency({ instanceId, endpointClass }: { instanceId: string; endpointClass: "server" | "workstation" }) {
+export function TrendAgentCurrency({ instanceId, endpointClass, view }: { instanceId: string; endpointClass: "server" | "workstation"; view: "agent" | "components" }) {
   const what = endpointClass === "server" ? "servers" : "workstations";
   // Read left to right: which device, has it been online, then the agent, then the components.
-  const columns: Column<Row>[] = [
+  const all: Column<Row>[] = [
     { id: "asset", header: "Asset", sortKey: "name", pinned: true, minWidth: 170, cell: (r) => r.asset_id
       ? <Link to={`/assets/${r.asset_id}`} onClick={(e) => e.stopPropagation()} className="font-medium text-accent hover:underline" title="Open the unified asset">{r.asset_name || r.name}</Link>
       : <Link to={`/records/${r.id}`} onClick={(e) => e.stopPropagation()} className="font-medium hover:underline" title="Not matched to an asset yet - opens the Trend record">{r.name}</Link> },
@@ -87,22 +87,24 @@ export function TrendAgentCurrency({ instanceId, endpointClass }: { instanceId: 
     { id: "ninja_seen", header: "Last NinjaOne check-in", sortKey: "ninjaone_last_contact_at", width: 160, defaultHidden: true, cell: (r) => r.ninjaone_last_contact_at ? <RelativeTime value={r.ninjaone_last_contact_at} /> : <span className="text-fg-subtle">Not in NinjaOne</span> },
     { id: "class", header: "Class", sortKey: "endpoint_class", width: 110, defaultHidden: true, cell: (r) => <span className="text-xs">{r.endpoint_class ?? "—"}</span> },
   ];
+  const AGENT_COLS = ["agent", "agent_version", "agent_latest", "agent_behind", "agent_status", "agent_since", "agent_release"];
+  const COMPONENT_COLS = ["components", "components_updated", "component_versions"];
+  const drop = new Set(view === "agent" ? COMPONENT_COLS : AGENT_COLS);
+  const columns = all.filter((c) => !drop.has(c.id));
   const filters: FilterDef[] = [
-    { key: "agent_problem", label: "Agent out of date", type: "checkbox", placeholder: `Only ${what} whose agent is out of date beyond the allowance - by time, or by more releases behind than allowed.` },
-    { key: "components_problem", label: "Components out of date", type: "checkbox", placeholder: `Only ${what} whose components are out of date beyond the allowance - by time, or with a component further behind than allowed.` },
-    { key: "agent_eol", label: "Agent end of life", type: "checkbox", placeholder: `Only ${what} whose agent Trend reports as end of life. Ticking more than one of these three shows devices with any of them.` },
+    ...(view === "agent" ? [{ key: "agent_eol", label: "Agent end of life", type: "checkbox" as const, placeholder: `Only ${what} whose agent Trend reports as end of life.` }] : []),
     { key: "hide_recent", label: "Hide within allowance", type: "checkbox", placeholder: `Leave out ${what} that have been out of date for less than their allowance (set under System Settings).` },
-    { key: "hide_offline", label: "Hide devices not online", type: "checkbox", placeholder: "Leave out devices that have not been online in Trend or NinjaOne within that same period - they could not have updated." },
+    { key: "hide_offline", label: "Hide devices not online", type: "checkbox", placeholder: "Leave out devices that have not been online in Trend or NinjaOne recently enough to have updated. How recently is set under System Settings (“Counts as online if seen within”)." },
     { key: "state", label: "Show", type: "select", options: [{ value: "out_of_date", label: "Out of date only" }, { value: "all", label: "Every endpoint" }] },
   ];
   return (
     <>
-      <DataTable<Row> tableId={`trend-agent-currency-v2-${endpointClass}`} endpoint="/security/trend-agents" columns={columns} rowKey={(r) => r.id}
-        baseParams={{ instance_id: instanceId || undefined, endpoint_class: endpointClass }} filters={filters} defaultFilters={{ hide_recent: "true", hide_offline: "true", state: "out_of_date" }}
-        defaultSort="name" searchable="Search endpoint name" exportName={`opsiq-trend-agents-${what}`}
+      <DataTable<Row> tableId={`trend-${view}-currency-${endpointClass}`} endpoint="/security/trend-agents" columns={columns} rowKey={(r) => r.id}
+        baseParams={{ instance_id: instanceId || undefined, endpoint_class: endpointClass, focus: view }} filters={filters} defaultFilters={{ hide_recent: "true", hide_offline: "true", state: "out_of_date" }}
+        defaultSort="name" searchable="Search endpoint name" exportName={`opsiq-trend-${view}-${what}`}
         emptyTitle="Nothing is out of date" emptyBody="No endpoint matches the current view. Untick the boxes above to include devices that are within their allowance or have not been online." />
       <p className="mt-2 text-2xs text-fg-subtle">
-        With both “Hide” boxes ticked, this list is what raises issues for {what}. Allowances and latest versions are set under <Link className="underline" to="/admin/settings">System Settings</Link>; hover any status or number for how it was worked out. More columns are available under Columns.
+        With both “Hide” boxes ticked, this list is what raises {view === "agent" ? "agent" : "component"} issues for {what}. Allowances and latest versions are set under <Link className="underline" to="/admin/settings">System Settings</Link>; hover any status or number for how it was worked out. More columns are available under Columns.
       </p>
     </>
   );

@@ -20,9 +20,11 @@ CLASSES = ("server", "workstation")
 # component_versions_behind: how many releases behind the latest a pattern / engine may be before the
 # device is shown as behind ("N-2" = 2). Releases are the distinct versions seen across the estate.
 DEFAULTS: dict[str, dict[str, int]] = {c: {"agent_days": 7, "component_hours": 48, "component_versions_behind": 2,
-                                           "agent_versions_behind": 2} for c in CLASSES}
+                                           "agent_versions_behind": 2, "online_days": 7} for c in CLASSES}
+# online_days: a device counts as online - able to have updated - if its security or RMM agent has been
+# in contact within this many days. Devices not online in that time are "offline" and are not reported.
 LIMITS = {"agent_days": (0, 365), "component_hours": (0, 8760), "component_versions_behind": (0, 50),
-          "agent_versions_behind": (0, 24)}
+          "agent_versions_behind": (0, 24), "online_days": (1, 365)}
 
 
 def settings(s: Session) -> dict[str, dict[str, int]]:
@@ -64,8 +66,12 @@ def agent_beyond_version_allowance(attrs: dict, cfg: dict[str, dict[str, int]]) 
     return gap is not None and gap > cfg.get(cls, DEFAULTS[cls])["agent_versions_behind"]
 
 
+def online_days(cfg: dict[str, dict[str, int]], endpoint_class: Any) -> float:
+    return float(cfg.get(endpoint_class if endpoint_class in CLASSES else "workstation", DEFAULTS["workstation"])["online_days"])
+
+
 def verdict(out_of_date: Any, since: datetime | None, last_live: datetime | None, grace_days: float, now: datetime,
-            long_out_of_date: bool = False) -> str:
+            long_out_of_date: bool = False, online_within_days: float | None = None) -> str:
     """current | recent | offline | overdue | unknown
 
     recent  - out of date, but for less than the allowance
@@ -80,7 +86,8 @@ def verdict(out_of_date: Any, since: datetime | None, last_live: datetime | None
     # Hard evidence that it has been out of date for a long time (many releases behind) overrides it.
     if not long_out_of_date and since is not None and (now - since).total_seconds() < grace_days * 86400:
         return "recent"
-    if last_live is not None and (now - last_live).total_seconds() > grace_days * 86400:
+    window = grace_days if online_within_days is None else online_within_days
+    if last_live is not None and (now - last_live).total_seconds() > window * 86400:
         return "offline"
     return "overdue"
 

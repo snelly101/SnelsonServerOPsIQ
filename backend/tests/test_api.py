@@ -421,7 +421,19 @@ def test_trend_agent_currency_screen_data(client):
     assert by["COMP-SEEN-BY-NINJA"]["ninjaone_last_contact_at"] and by["AGENT-OVERDUE"]["asset_name"] == "AGENT-OVERDUE"
     assert body["summary"]["agent_overdue"] == 1 and body["summary"]["components_overdue"] == 1
     assert body["summary"]["allowances"]["server"] == {"agent_days": 7, "component_hours": 48, "component_versions_behind": 2,
-                                                         "agent_versions_behind": 2}
+                                                         "agent_versions_behind": 2, "online_days": 7}
+    # a tab about one thing: listed, and hidden, by the agent alone or by the components alone
+    assert names("&focus=agent") == ["AGENT-OVERDUE", "AGENT-RECENT"]
+    assert names("&focus=agent&hide_recent=true") == ["AGENT-OVERDUE"]
+    assert names("&focus=components") == ["COMP-OFFLINE", "COMP-SEEN-BY-NINJA"]
+    assert names("&focus=components&hide_offline=true") == ["COMP-SEEN-BY-NINJA"]
+    # how recently a device must have been online is its own setting
+    client.headers["X-CSRF-Token"] = client.headers.get("X-CSRF-Token", "")
+    login(client, "administrator")
+    assert client.put("/api/settings/trend_currency", json={"value": {"workstation": {"online_days": 30}, "server": {"online_days": 30}}}).status_code == 200
+    assert names("&focus=components&hide_offline=true") == ["COMP-OFFLINE", "COMP-SEEN-BY-NINJA"]  # 9 days ago now counts as online
+    assert client.put("/api/settings/trend_currency", json={"value": {}}).status_code == 200
+    login(client, "engineer")
 
     # tolerances are changed in the app, separately for servers and workstations
     with session_scope() as s:

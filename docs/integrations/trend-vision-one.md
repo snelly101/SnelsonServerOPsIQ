@@ -125,3 +125,10 @@ version of each component among endpoints whose components Trend marks `latestVe
 entered under *System Settings → Endpoint protection: latest versions* overrides the worked-out one. The screens show installed
 against entered and highlight devices that are behind. This comparison is information only and does
 not change which devices raise issues.
+
+**Tabs.** Agents and components each have their own tab, for servers and for workstations (four tabs).
+A device is listed on an agent tab by its agent alone and on a component tab by its components alone.
+
+**Online window.** *Counts as online if seen within (days)* - per device class, default 7 - is how
+recently a device must have been seen by Trend or NinjaOne to be reported. It is separate from the
+out-of-date allowances and is what "Hide devices not online" and the checks use.
