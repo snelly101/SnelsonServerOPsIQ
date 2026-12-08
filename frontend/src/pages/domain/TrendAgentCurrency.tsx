@@ -24,7 +24,7 @@ const AGENT_STATUS: Record<string, string> = {
 };
 const VERDICT: Record<Verdict, { label: string; cls: string; tip: (allowance: string) => string }> = {
   current: { label: "Up to date", cls: "bg-ok-soft text-ok", tip: () => "Trend reports this as up to date." },
-  recent: { label: "Out of date – within allowance", cls: "bg-muted text-fg-muted", tip: (a) => `Out of date for less than ${a}. Not raised as an issue yet.` },
+  recent: { label: "Out of date – within allowance", cls: "bg-muted text-fg-muted", tip: (a) => `First seen out of date less than ${a} ago, and not far enough behind the latest release to count regardless. Not raised as an issue yet.` },
   offline: { label: "Out of date – device offline", cls: "bg-unknown-soft text-unknown", tip: (a) => `Out of date, but the device has not been online in Trend or NinjaOne in the last ${a}, so it could not have updated. Not raised as an issue.` },
   overdue: { label: "Out of date", cls: "bg-warn-soft text-warn", tip: (a) => `Out of date for more than ${a} although the device has been online in that time. Raised as an issue.` },
   unknown: { label: "Not reported", cls: "border border-border text-fg-muted", tip: () => "Trend did not report a definite status. It is not assumed to be up to date." },

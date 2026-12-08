@@ -913,7 +913,8 @@ def trend_agent_currency(page: Page = Depends(), q: str = "", state: str = "out_
                             "behind": None if gap is None else gap > allowed})
         agent_days, comp_days = currency.allowance_days(cfg, cls, "agent"), currency.allowance_days(cfg, cls, "components")
         comp_since = parse_ts(a.get("components_updated_at")) or parse_ts(a.get("components_out_of_date_since"))
-        agent = currency.verdict(a.get("agent_out_of_date"), parse_ts(a.get("agent_out_of_date_since")), live, agent_days, now)
+        agent = currency.verdict(a.get("agent_out_of_date"), parse_ts(a.get("agent_out_of_date_since")), live, agent_days, now,
+                                 long_out_of_date=currency.agent_beyond_version_allowance(a, cfg))
         comp = currency.verdict(a.get("components_out_of_date"), comp_since, live, comp_days, now)
         if state == "out_of_date" and not (a.get("agent_out_of_date") or a.get("components_out_of_date")):
             continue

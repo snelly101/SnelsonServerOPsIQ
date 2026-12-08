@@ -503,3 +503,13 @@ def test_trend_agent_currency_screen_data(client):
         ("202612", "offered", 2, False)   # two releases behind: inside N-2
     assert (three["agent_releases_behind"], three["agent_behind_entered"]) == (3, True)
     assert by["CURRENT"]["agent_releases_behind"] == 0 and by["CURRENT"]["agent_behind_entered"] is False
+
+    # Seen live: an agent 17 releases behind shown as "within allowance" because OpsIQ had only first seen it
+    # out of date six days earlier. The version gap is evidence in itself and overrides the first-seen date.
+    with session_scope() as s:
+        for r in s.query(SourceRecord).filter(SourceRecord.kind == "endpoint", SourceRecord.name == "AGENT-RECENT"):
+            r.attributes = {**r.attributes, "agent_version": "202507", "agent_out_of_date": True,
+                            "agent_version_status": "updateRecommended",
+                            "agent_out_of_date_since": (now - timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ")}
+    row = client.get("/api/security/trend-agents?page_size=50&state=all&q=AGENT-RECENT").json()["items"][0]
+    assert row["agent_releases_behind"] == 17 and row["agent_verdict"] == "overdue"

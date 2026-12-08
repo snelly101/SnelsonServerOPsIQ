@@ -57,7 +57,15 @@ def allowance_days(cfg: dict[str, dict[str, int]], endpoint_class: Any, kind: st
     return float(t["agent_days"]) if kind == "agent" else t["component_hours"] / 24.0
 
 
-def verdict(out_of_date: Any, since: datetime | None, last_live: datetime | None, grace_days: float, now: datetime) -> str:
+def agent_beyond_version_allowance(attrs: dict, cfg: dict[str, dict[str, int]]) -> bool:
+    """The installed agent is more releases behind the newest Trend offers than the class allows."""
+    cls = attrs.get("endpoint_class") if attrs.get("endpoint_class") in CLASSES else "workstation"
+    gap = monthly_releases_behind(attrs.get("agent_version"), attrs.get("agent_release_latest"))
+    return gap is not None and gap > cfg.get(cls, DEFAULTS[cls])["agent_versions_behind"]
+
+
+def verdict(out_of_date: Any, since: datetime | None, last_live: datetime | None, grace_days: float, now: datetime,
+            long_out_of_date: bool = False) -> str:
     """current | recent | offline | overdue | unknown
 
     recent  - out of date, but for less than the allowance
@@ -68,7 +76,9 @@ def verdict(out_of_date: Any, since: datetime | None, last_live: datetime | None
         return "unknown"
     if out_of_date is False:
         return "current"
-    if since is not None and (now - since).total_seconds() < grace_days * 86400:
+    # ``since`` is when OpsIQ first *saw* it out of date, which can be long after it went out of date.
+    # Hard evidence that it has been out of date for a long time (many releases behind) overrides it.
+    if not long_out_of_date and since is not None and (now - since).total_seconds() < grace_days * 86400:
         return "recent"
     if last_live is not None and (now - last_live).total_seconds() > grace_days * 86400:
         return "offline"
