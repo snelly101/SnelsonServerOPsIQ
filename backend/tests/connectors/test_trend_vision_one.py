@@ -359,3 +359,18 @@ async def test_component_versions_are_read_per_recently_connected_endpoint():
     assert a["components"]["Virus Scan Engine"]["kind"] == "engine" and a["component_count"] == 3  # the unnamed one is left out
     assert (a["newest_update_at"], a["oldest_update_at"]) == ("2026-12-01T08:00:00Z", "2026-10-01T00:00:00Z")
     assert any("1 request(s) failed" in w for w in res.warnings)
+    # rounds: never a "full" collection, and it remembers what it has read so the next round continues
+    assert res.is_full is False and list(res.cursor["read_at"]) == ["aaaaaaaa-1111-2222-3333-000000000001"]
+    conn, seen = make({EP: {"items": [ep(1, 0), ep(2, 3)]}, EP + "/aaaaaaaa-1111-2222-3333-000000000001": detail,
+                       EP + "/aaaaaaaa-1111-2222-3333-000000000002": detail})
+    await conn.authenticate()
+    await conn.collect("component_versions", res.cursor, False)
+    order = [r.url.path[-1] for r in seen if r.url.path != EP]
+    assert order[0] == "2"  # the endpoint not read last time goes first
+
+    # out of time: nothing more is requested, what was read is kept, the rest waits for the next round
+    cls = TrendVisionOneConnector
+    slow = cls(cls.config_model(component_time_budget_seconds=-1), {"api_key": "test-key"}, conn.http, "test")
+    await slow.authenticate()
+    res = await slow.collect("component_versions", None, True)
+    assert res.records == [] and res.is_full is False and any("2 left for the next round" in w for w in res.warnings)

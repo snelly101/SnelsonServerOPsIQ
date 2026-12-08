@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlsplit
@@ -88,6 +89,7 @@ class TrendConfig(BaseConfig):
     component_detail_limit: int = 500
     component_detail_recent_days: int = 14  # ...and only for endpoints that connected this recently
     component_inventory_limit: int = 5000  # most endpoints read per 'Component versions' collection
+    component_time_budget_seconds: int = 180  # ...and how long one round may spend (keep below the timeout)
 
     @field_validator("region")
     @classmethod
@@ -128,7 +130,8 @@ class TrendVisionOneConnector(Connector):
         CategorySpec("workbench_alerts", "Workbench alerts", kinds=("workbench_alert",),
                      capability_key="workbench.alerts"),
         CategorySpec("component_versions", "Component versions", kinds=("endpoint_components",),
-                     default_interval_minutes=360, capability_key="endpoints.component_versions"),
+                     default_interval_minutes=360, supports_incremental=True,
+                     capability_key="endpoints.component_versions"),
     )
     capability_matrix = (
         Capability("endpoints.inventory", "Endpoint inventory, agent version, last connection, agent and "
@@ -435,7 +438,7 @@ class TrendVisionOneConnector(Connector):
         if category == "workbench_alerts":
             return await self._alerts()
         if category == "component_versions":
-            return await self._component_versions()
+            return await self._component_versions(cursor)
         raise CapabilityUnsupported(f"Trend Vision One connector has no category '{category}'")
 
     # ------------------------------------------------------------------ endpoints
@@ -555,7 +558,7 @@ class TrendVisionOneConnector(Connector):
             elif mine and (m := _RELATIVE_RELEASE.fullmatch(mine.strip().lower())):
                 r.attributes["agent_releases_behind"] = int(m.group(1) or 0)  # "n" = latest, "n-2" = two behind
 
-    async def _component_versions(self) -> CategoryResult:
+    async def _component_versions(self, cursor: dict[str, Any] | None = None) -> CategoryResult:
         """Version and update time of every pattern and engine, per endpoint.
 
         The endpoint list does not carry them, so this costs one request per endpoint; it therefore runs on
@@ -574,19 +577,31 @@ class TrendVisionOneConnector(Connector):
             seen = max((t for t in (ts(epp.get("lastConnectedDateTime")), ts(edr.get("lastConnectedDateTime"))) if t), default="")
             if guid and seen >= cutoff:
                 recent.append((seen, guid, _s(raw.get("endpointName")) or ""))
-        recent.sort(reverse=True)
-        todo, over = recent[:cfg.component_inventory_limit], max(len(recent) - cfg.component_inventory_limit, 0)
-        sem = asyncio.Semaphore(4)
-        failed = 0
+        # One request per endpoint cannot finish for a large estate inside one collection (seen live: 2,500
+        # requests and Trend's rate limit ran past the collection timeout, and nothing was kept). So this
+        # works in rounds: each run reads as many endpoints as fit in its time budget, starting with the
+        # ones read longest ago, and remembers when each was read. Rounds are never "full" collections,
+        # so endpoints not reached this time keep the versions read last time.
+        read_at: dict[str, str] = dict((cursor or {}).get("read_at") or {})
+        recent.sort(key=lambda x: (read_at.get(x[1], ""), "~" if not x[0] else x[0]))
+        todo = recent[:cfg.component_inventory_limit]
+        res.is_full = False
+        deadline = time.monotonic() + cfg.component_time_budget_seconds
+        sem = asyncio.Semaphore(3)
+        failed = not_reached = 0
 
         async def one(guid: str, name: str) -> None:
-            nonlocal failed
+            nonlocal failed, not_reached
             async with sem:
+                if time.monotonic() > deadline:
+                    not_reached += 1
+                    return
                 try:
                     body = await self._get(f"{self._base}/v3.0/endpointSecurity/endpoints/{guid}", "Endpoint Inventory - View")
                 except IntegrationError:
                     failed += 1
                     return
+            read_at[guid] = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
             epp = body.get("eppAgent") if isinstance(body.get("eppAgent"), dict) else {}
             comps: dict[str, dict[str, Any]] = {}
             for kind in ("patterns", "engines"):
@@ -604,10 +619,17 @@ class TrendVisionOneConnector(Connector):
 
         await asyncio.gather(*(one(g, n) for _seen, g, n in todo))
         res.records.sort(key=lambda r: r.source_id)
-        note = f"Component versions read for {len(res.records)} endpoint(s) that connected in the last " \
-               f"{cfg.component_detail_recent_days} days"
-        if failed or over:
-            note += f"; {failed} request(s) failed, {over} over the limit of {cfg.component_inventory_limit}"
+        current = {g for _s2, g, _n in recent}
+        res.cursor = {"read_at": {g: t for g, t in read_at.items() if g in current}}
+        never = sum(1 for g in current if g not in read_at)
+        note = (f"Component versions read for {len(res.records)} of {len(recent)} endpoint(s) that connected in the last "
+                f"{cfg.component_detail_recent_days} days")
+        if not_reached:
+            note += f"; {not_reached} left for the next round (time budget {cfg.component_time_budget_seconds}s)"
+        if never:
+            note += f"; {never} not read yet"
+        if failed:
+            note += f"; {failed} request(s) failed"
         res.warnings.append(note + ".")
         return res
 
