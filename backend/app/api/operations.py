@@ -919,8 +919,6 @@ def trend_agent_currency(page: Page = Depends(), q: str = "", state: str = "out_
         agent_ref = agent_latest["version"]
         agent_allowed = cfg[cls if cls in currency.CLASSES else "workstation"]["agent_versions_behind"]
         agent_gap = currency.monthly_releases_behind(a.get("agent_version"), agent_ref)
-        if agent_gap is None and isinstance(a.get("agent_releases_behind"), int) and not agent_ref:
-            agent_gap = a["agent_releases_behind"]
         # behind = further back than the allowance; where the gap cannot be counted, simply "older than latest"
         agent_is_behind = (agent_gap > agent_allowed) if agent_gap is not None else currency.behind(a.get("agent_version"), agent_ref)
         installed = comp_sets.get(r.source_id)

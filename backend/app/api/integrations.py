@@ -361,11 +361,23 @@ def _rec(r: SourceRecord, instance_name: str) -> dict:
                "missing_since", "asset_id", "match_excluded", instance_name=instance_name)
 
 
+def _without_vdi(stmt, db: Session):
+    """Leave out name-identified (VDI) devices: names that start with a configured prefix."""
+    from app.engines import naming
+    for prefix in naming.settings(db)["name_prefixes"]:
+        like_ = naming.norm(prefix).replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        stmt = stmt.where(func.lower(SourceRecord.name).not_like(like_, escape="\\"))
+    return stmt
+
+
 @router.get("/records", tags=["records"])
 def list_records(request: Request, page: Page = Depends(), integration_type: str = "", instance_id: uuid.UUID | None = None,
                  kind: str = "", category: str = "", asset_type: str = "", presence: str = "present", q: str = "",
-                 unlinked: bool | None = None, format: str = "json", user: User = Depends(read), db: Session = Depends(get_db)):
+                 unlinked: bool | None = None, exclude_vdi: bool = False, format: str = "json",
+                 user: User = Depends(read), db: Session = Depends(get_db)):
     stmt = _record_query(request, integration_type, instance_id, kind, category, asset_type, presence, q, unlinked)
+    if exclude_vdi:
+        stmt = _without_vdi(stmt, db)
     stmt = apply_sort(stmt, page.sort, RECORD_COLS, [SourceRecord.name, SourceRecord.id], SourceRecord.attributes)
     if format == "csv":
         rows = db.execute(stmt.limit(50_000)).all()
@@ -398,9 +410,7 @@ def record_breakdown(request: Request, field: str, integration_type: str = "", i
     ``exclude_vdi`` leaves out name-identified (VDI) devices, as the platform's checks do."""
     stmt = _record_query(request, integration_type, instance_id, kind, "", asset_type, "present", "", None)
     if exclude_vdi:
-        from app.engines import naming
-        for prefix in naming.settings(db)["name_prefixes"]:
-            stmt = stmt.where(func.lower(SourceRecord.name).not_like(naming.norm(prefix).replace("%", "\\%").replace("_", "\\_") + "%", escape="\\"))
+        stmt = _without_vdi(stmt, db)
     base = stmt.subquery()
     expr = attr_expr(base.c.attributes, field)
     rows = db.execute(select(expr, func.count()).select_from(base).group_by(expr).order_by(func.count().desc()).limit(50)).all()

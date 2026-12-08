@@ -166,4 +166,8 @@ def behind(installed: Any, latest: Any) -> bool | None:
     a, b = version_tuple(installed), version_tuple(latest)
     if a is None or b is None or not str(latest or "").strip():
         return None
+    if not any(a):
+        return None  # "0.0.0.0": the platform has no version for this device - unknown, not "very old"
+    if (len(a) == 1) != (len(b) == 1):
+        return None  # a monthly release (202612) and a build number (14.0.0.1) cannot be compared
     return a < b

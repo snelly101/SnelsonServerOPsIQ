@@ -109,6 +109,11 @@ def _val(v: Any) -> Any:
     return v.get("value") if isinstance(v, dict) and "value" in v else v
 
 
+def _real_version(v: str | None) -> str | None:
+    """Trend sends 0.0.0.0 where it has no agent version: that is 'not reported', not a version."""
+    return None if v is None or not any(c in "123456789" for c in v) else v
+
+
 def _s(v: Any) -> str | None:
     v = _val(v)
     return v.strip() or None if isinstance(v, str) else None
@@ -492,7 +497,7 @@ class TrendVisionOneConnector(Connector):
                     "os_name": os_name,
                     "os_version": _s(raw.get("osVersion")),
                     "os_platform": _s(raw.get("osPlatform")),
-                    "agent_version": _s(raw.get("agentVersion")) or _s(epp.get("version")) or _s(edr.get("version")),
+                    "agent_version": _real_version(_s(raw.get("agentVersion")) or _s(epp.get("version")) or _s(edr.get("version"))),
                     "agent_version_status": (agent_status := _s(raw.get("agentVersionStatus"))),
                     # True / False only on a definite verdict from Trend; anything else stays unknown
                     "agent_out_of_date": True if agent_status in AGENT_OUT_OF_DATE

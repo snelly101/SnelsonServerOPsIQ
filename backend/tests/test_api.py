@@ -567,3 +567,15 @@ def test_trend_agent_currency_screen_data(client):
     agent_tab = client.get("/api/security/trend-agents?page_size=50&state=all&focus=agent").json()
     assert "AGENT-OVERDUE" not in {i["name"] for i in agent_tab["items"]} and agent_tab["summary"]["exempt_excluded"] == 1
     assert "AGENT-OVERDUE" in {i["name"] for i in client.get("/api/security/trend-agents?page_size=50&state=all&focus=components").json()["items"]}
+
+    # the raw endpoint list can leave VDI out too, and a "0.0.0.0" agent version is unknown - not out of date
+    assert client.get("/api/records?integration_type=trend_vision_one&kind=endpoint&exclude_vdi=true").json()["total"] == 4
+    assert client.get("/api/records?integration_type=trend_vision_one&kind=endpoint").json()["total"] == 5
+    with session_scope() as s:
+        for r in s.query(SourceRecord).filter(SourceRecord.kind == "endpoint", SourceRecord.name == "COMP-OFFLINE"):
+            r.attributes = {**r.attributes, "agent_version": "0.0.0.0", "agent_out_of_date": None, "agent_version_status": "unknownVersions",
+                            "agent_release_latest": "202612"}
+    agents = client.get("/api/security/trend-agents?page_size=50&focus=agent").json()["items"]
+    assert "COMP-OFFLINE" not in {i["name"] for i in agents}  # nothing known about its agent: not on the out-of-date list
+    row = client.get("/api/security/trend-agents?page_size=50&state=all&focus=agent&q=COMP-OFFLINE").json()["items"][0]
+    assert row["agent_behind_entered"] is None and row["agent_verdict"] == "unknown"

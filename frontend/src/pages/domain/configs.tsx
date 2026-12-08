@@ -317,6 +317,7 @@ export const FIREWALLS: DomainConfig = {
 // ----------------------------------------------------------------------------- Security
 const TREND_ENDPOINTS: DomainTab = {
   id: "endpoints", label: "Endpoints", types: "trend_vision_one", kinds: "endpoint", category: "endpoints",
+  extraBaseParams: { exclude_vdi: "true" },  // VDI desktops are exempt from Trend's checks: not listed either
   columns: [{ attr: "endpoint_class", header: "Class", type: "enum" }, { attr: "os_name", header: "OS", width: 180 }, { attr: "os_version", header: "OS version", hidden: true },
     { attr: "agent_version", header: "Agent version" }, { attr: "agent_version_status", header: "Agent version status", type: "enum" },
     { attr: "epp_status", header: "Protection agent connection", type: "enum" }, { attr: "edr_status", header: "EDR sensor", type: "enum" },
@@ -331,7 +332,7 @@ const TREND_ENDPOINTS: DomainTab = {
     sel("f.agent_version_status", "Agent version status", ["latestVersion", "controlledLatestVersion", "updateRecommended", "updateFailed", "agentEndOfLife", "osVersionNotSupported", "unknownVersions"]), { key: "f.agent_version__contains", label: "Agent version", type: "text", placeholder: "Agent version contains" }],
   quickFilters: [{ id: "disc", label: "Disconnected", filters: { "f.edr_connectivity": "disconnected" } }, { id: "servers", label: "Servers", filters: { "f.endpoint_class": "server" } },
     { id: "ws", label: "Workstations", filters: { "f.endpoint_class": "workstation" } }],
-  note: "Workstation / server class comes from the endpoint type Trend reports (else the operating system). “Protection agent connection” is whether the protection agent is talking to Trend - not whether protection is enabled. Trend supplies a serial number for Windows devices only, so other endpoints are matched to other platforms by name.",
+  note: "VDI desktops (System Settings → VDI) are not listed. Workstation / server class comes from the endpoint type Trend reports (else the operating system). “Protection agent connection” is whether the protection agent is talking to Trend - not whether protection is enabled. Trend supplies a serial number for Windows devices only, so other endpoints are matched to other platforms by name.",
 };
 const TREND_ALERTS: DomainTab = {
   id: "alerts", label: "Workbench alerts", types: "trend_vision_one", kinds: "workbench_alert", category: "workbench_alerts", nameHeader: "Alert", defaultSort: "-attr.created_at",
