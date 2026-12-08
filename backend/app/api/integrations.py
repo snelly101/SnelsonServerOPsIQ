@@ -393,9 +393,15 @@ def record_facets(integration_type: str = "", user: User = Depends(read), db: Se
 
 @router.get("/records/breakdown", tags=["records"])
 def record_breakdown(request: Request, field: str, integration_type: str = "", instance_id: uuid.UUID | None = None, kind: str = "",
-                     asset_type: str = "", user: User = Depends(read), db: Session = Depends(get_db)):
-    """Group current records by one attribute (e.g. compliance_state) - for summary tiles and charts."""
-    base = _record_query(request, integration_type, instance_id, kind, "", asset_type, "present", "", None).subquery()
+                     asset_type: str = "", exclude_vdi: bool = False, user: User = Depends(read), db: Session = Depends(get_db)):
+    """Group current records by one attribute (e.g. compliance_state) - for summary tiles and charts.
+    ``exclude_vdi`` leaves out name-identified (VDI) devices, as the platform's checks do."""
+    stmt = _record_query(request, integration_type, instance_id, kind, "", asset_type, "present", "", None)
+    if exclude_vdi:
+        from app.engines import naming
+        for prefix in naming.settings(db)["name_prefixes"]:
+            stmt = stmt.where(func.lower(SourceRecord.name).not_like(naming.norm(prefix).replace("%", "\\%").replace("_", "\\_") + "%", escape="\\"))
+    base = stmt.subquery()
     expr = attr_expr(base.c.attributes, field)
     rows = db.execute(select(expr, func.count()).select_from(base).group_by(expr).order_by(func.count().desc()).limit(50)).all()
     return {"field": field, "total": sum(c for _, c in rows),

@@ -145,6 +145,8 @@ export interface DomainConfig {
   types: string[];
   tabs: DomainTab[];
   tiles?: TileSpec[];
+  /** leave name-identified (VDI) devices out of the tile counts, as this platform's checks do */
+  tilesExcludeVdi?: boolean;
   notice?: ReactNode;
   /** only show checks whose key matches */
   checkFilter?: (key: string, integrationType: string) => boolean;

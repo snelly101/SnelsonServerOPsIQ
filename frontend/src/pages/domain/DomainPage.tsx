@@ -108,7 +108,7 @@ export function DomainPage({ config }: { config: DomainConfig }) {
   const tileQueries = useQueries({
     queries: tiles.map((t) => {
       const dt = config.tabs.find((x) => x.id === t.tab)!;
-      const params = { field: t.field, integration_type: dt.types, kind: dt.kinds, asset_type: dt.assetTypes, instance_id: instanceId || undefined, ...dt.extraBaseParams };
+      const params = { field: t.field, integration_type: dt.types, kind: dt.kinds, asset_type: dt.assetTypes, instance_id: instanceId || undefined, exclude_vdi: config.tilesExcludeVdi || undefined, ...dt.extraBaseParams };
       return { queryKey: ["/records/breakdown", params], queryFn: () => api.get<{ total: number; groups: { value: string | null; count: number }[] }>("/records/breakdown", params), staleTime: 30_000 };
     }),
   });

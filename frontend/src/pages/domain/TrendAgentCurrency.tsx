@@ -56,52 +56,53 @@ const hours = (n: number) => (n % 24 === 0 && n >= 48 ? `${n} hours (${n / 24} d
 
 export function TrendAgentCurrency({ instanceId, endpointClass }: { instanceId: string; endpointClass: "server" | "workstation" }) {
   const what = endpointClass === "server" ? "servers" : "workstations";
+  // Read left to right: which device, has it been online, then the agent, then the components.
   const columns: Column<Row>[] = [
-    { id: "asset", header: "Asset", sortKey: "name", pinned: true, minWidth: 180, cell: (r) => r.asset_id
+    { id: "asset", header: "Asset", sortKey: "name", pinned: true, minWidth: 170, cell: (r) => r.asset_id
       ? <Link to={`/assets/${r.asset_id}`} onClick={(e) => e.stopPropagation()} className="font-medium text-accent hover:underline" title="Open the unified asset">{r.asset_name || r.name}</Link>
       : <Link to={`/records/${r.id}`} onClick={(e) => e.stopPropagation()} className="font-medium hover:underline" title="Not matched to an asset yet - opens the Trend record">{r.name}</Link> },
-    { id: "agent", header: "Agent", sortKey: "agent_verdict", width: 220, cell: (r) => <VerdictBadge v={r.agent_verdict} allowance={days(r.agent_allowance_days)} /> },
-    { id: "agent_status", header: "Agent status (Trend)", sortKey: "agent_version_status", width: 170, cell: (r) => <span className="text-xs">{r.agent_version_status ? AGENT_STATUS[r.agent_version_status] ?? r.agent_version_status : "—"}</span> },
-    { id: "agent_version", header: "Agent version", sortKey: "agent_version", width: 190, cell: (r) => (
-      <span className="tabular text-xs">
-        <span className={r.agent_behind_entered ? "font-medium text-warn" : undefined}>{r.agent_version ?? "—"}</span>
-        {r.agent_latest_entered && <Tooltip content={`Latest ${r.agent_latest_source === "entered" ? "as entered in System Settings" : r.agent_latest_source === "offered" ? "release Trend currently offers" : "as run by devices Trend reports as up to date"}. ${r.agent_releases_behind === null ? (r.agent_behind_entered ? "This device is older." : "") : r.agent_releases_behind === 0 ? "This device is on it." : `This device is ${r.agent_releases_behind} release${r.agent_releases_behind === 1 ? "" : "s"} behind - ${r.agent_behind_entered ? "beyond" : "within"} the allowance of N-${r.agent_versions_allowed_behind}.`}`}>
-          <span className="text-fg-subtle"> / latest {r.agent_latest_entered}</span></Tooltip>}
-      </span>) },
-    { id: "component_versions", header: "Component versions", sortKey: "components_behind_entered", width: 250, cell: (r) => <ComponentVersions r={r} /> },
-    { id: "agent_release", header: "Agent release", sortKey: "agent_release", width: 110, cell: (r) => <span className="tabular text-xs">{r.agent_release ?? "—"}</span> },
-    { id: "agent_latest", header: "Latest available", sortKey: "agent_release_latest", width: 120, cell: (r) => <span className="tabular text-xs">{r.agent_release_latest ?? "—"}</span> },
-    { id: "agent_behind", header: "Releases behind", sortKey: "agent_releases_behind", width: 120, align: "right", cell: (r) => r.agent_releases_behind === null || r.agent_releases_behind === undefined
-      ? <Tooltip content="Trend did not report which release this endpoint is on, or it is not one of the releases currently offered."><span className="text-fg-subtle">—</span></Tooltip>
-      : <span className={r.agent_behind_entered ? "tabular font-medium text-warn" : "tabular text-fg-muted"}>{r.agent_releases_behind}</span> },
-    { id: "agent_since", header: "Agent out of date since", sortKey: "agent_out_of_date_since", width: 160, cell: (r) => r.agent_out_of_date_since ? <RelativeTime value={r.agent_out_of_date_since} /> : <span className="text-fg-subtle">—</span> },
-    { id: "components", header: "Components", sortKey: "components_verdict", width: 220, cell: (r) => <VerdictBadge v={r.components_verdict} allowance={hours(r.components_allowance_hours)} /> },
-    { id: "components_updated", header: "Components last updated", sortKey: "components_updated_at", width: 170, cell: (r) => r.components_updated_at ? <RelativeTime value={r.components_updated_at} />
+    { id: "live", header: "Last online", sortKey: "last_live_at", width: 120, cell: (r) => <RelativeTime value={r.last_live_at} /> },
+
+    { id: "agent", header: "Agent", sortKey: "agent_verdict", width: 210, cell: (r) => <VerdictBadge v={r.agent_verdict} allowance={days(r.agent_allowance_days)} /> },
+    { id: "agent_version", header: "Agent version", sortKey: "agent_version", width: 110, cell: (r) => <span className={r.agent_behind_entered ? "tabular text-xs font-medium text-warn" : "tabular text-xs"}>{r.agent_version ?? "—"}</span> },
+    { id: "agent_latest", header: "Latest agent", sortKey: "agent_latest_entered", width: 110, cell: (r) => r.agent_latest_entered
+      ? <Tooltip content={`Latest ${r.agent_latest_source === "entered" ? "as entered in System Settings" : r.agent_latest_source === "offered" ? "release Trend currently offers" : "as run by devices Trend reports as up to date"}.`}><span className="tabular text-xs text-fg-muted">{r.agent_latest_entered}</span></Tooltip>
+      : <span className="text-fg-subtle">—</span> },
+    { id: "agent_behind", header: "Releases behind", sortKey: "agent_releases_behind", width: 125, align: "right", cell: (r) => r.agent_releases_behind === null || r.agent_releases_behind === undefined
+      ? <Tooltip content="The agent version is not in Trend’s monthly release form, so the gap cannot be counted."><span className="text-fg-subtle">—</span></Tooltip>
+      : <Tooltip content={r.agent_releases_behind === 0 ? "On the latest release." : `${r.agent_releases_behind} release${r.agent_releases_behind === 1 ? "" : "s"} behind - ${r.agent_behind_entered ? "beyond" : "within"} the allowance of N-${r.agent_versions_allowed_behind}.`}>
+          <span className={r.agent_behind_entered ? "tabular font-medium text-warn" : "tabular text-fg-muted"}>{r.agent_releases_behind}</span></Tooltip> },
+
+    { id: "components", header: "Components", sortKey: "components_verdict", width: 210, cell: (r) => <VerdictBadge v={r.components_verdict} allowance={hours(r.components_allowance_hours)} /> },
+    { id: "components_updated", header: "Components updated", sortKey: "components_updated_at", width: 150, cell: (r) => r.components_updated_at ? <RelativeTime value={r.components_updated_at} />
       : r.components_out_of_date_since ? <Tooltip content="Trend did not give an update time; this is when OpsIQ first saw the components out of date."><span className="text-fg-muted">seen outdated <RelativeTime value={r.components_out_of_date_since} /></span></Tooltip>
       : <span className="text-fg-subtle">—</span> },
-    { id: "live", header: "Last online", sortKey: "last_live_at", width: 130, cell: (r) => <RelativeTime value={r.last_live_at} /> },
+    { id: "component_versions", header: "Component versions", sortKey: "components_behind_entered", width: 190, cell: (r) => <ComponentVersions r={r} /> },
+
+    // detail, off by default (Columns button)
+    { id: "agent_status", header: "Agent status (Trend)", sortKey: "agent_version_status", width: 170, defaultHidden: true, cell: (r) => <span className="text-xs">{r.agent_version_status ? AGENT_STATUS[r.agent_version_status] ?? r.agent_version_status : "—"}</span> },
+    { id: "agent_since", header: "Agent first seen out of date", sortKey: "agent_out_of_date_since", width: 180, defaultHidden: true, cell: (r) => r.agent_out_of_date_since ? <RelativeTime value={r.agent_out_of_date_since} /> : <span className="text-fg-subtle">—</span> },
+    { id: "agent_release", header: "Agent update policy", sortKey: "agent_release", width: 140, defaultHidden: true, cell: (r) => <span className="tabular text-xs">{r.agent_release ?? "—"}</span> },
     { id: "trend_seen", header: "Last seen in Trend", sortKey: "trend_last_connected_at", width: 140, defaultHidden: true, cell: (r) => <RelativeTime value={r.trend_last_connected_at} /> },
     { id: "ninja_seen", header: "Last NinjaOne check-in", sortKey: "ninjaone_last_contact_at", width: 160, defaultHidden: true, cell: (r) => r.ninjaone_last_contact_at ? <RelativeTime value={r.ninjaone_last_contact_at} /> : <span className="text-fg-subtle">Not in NinjaOne</span> },
     { id: "class", header: "Class", sortKey: "endpoint_class", width: 110, defaultHidden: true, cell: (r) => <span className="text-xs">{r.endpoint_class ?? "—"}</span> },
   ];
   const filters: FilterDef[] = [
+    { key: "agent_problem", label: "Agent out of date", type: "checkbox", placeholder: `Only ${what} whose agent is out of date beyond the allowance - by time, or by more releases behind than allowed.` },
+    { key: "components_problem", label: "Components out of date", type: "checkbox", placeholder: `Only ${what} whose components are out of date beyond the allowance - by time, or with a component further behind than allowed.` },
+    { key: "agent_eol", label: "Agent end of life", type: "checkbox", placeholder: `Only ${what} whose agent Trend reports as end of life. Ticking more than one of these three shows devices with any of them.` },
     { key: "hide_recent", label: "Hide within allowance", type: "checkbox", placeholder: `Leave out ${what} that have been out of date for less than their allowance (set under System Settings).` },
     { key: "hide_offline", label: "Hide devices not online", type: "checkbox", placeholder: "Leave out devices that have not been online in Trend or NinjaOne within that same period - they could not have updated." },
     { key: "state", label: "Show", type: "select", options: [{ value: "out_of_date", label: "Out of date only" }, { value: "all", label: "Every endpoint" }] },
   ];
   return (
     <>
-      <DataTable<Row> tableId={`trend-agent-currency-${endpointClass}`} endpoint="/security/trend-agents" columns={columns} rowKey={(r) => r.id}
+      <DataTable<Row> tableId={`trend-agent-currency-v2-${endpointClass}`} endpoint="/security/trend-agents" columns={columns} rowKey={(r) => r.id}
         baseParams={{ instance_id: instanceId || undefined, endpoint_class: endpointClass }} filters={filters} defaultFilters={{ hide_recent: "true", hide_offline: "true", state: "out_of_date" }}
         defaultSort="name" searchable="Search endpoint name" exportName={`opsiq-trend-agents-${what}`}
         emptyTitle="Nothing is out of date" emptyBody="No endpoint matches the current view. Untick the boxes above to include devices that are within their allowance or have not been online." />
       <p className="mt-2 text-2xs text-fg-subtle">
-        With both boxes ticked this list is exactly what raises issues for {what}: an agent out of date, or components not updated, for longer than the allowance, on a device that has been online (in Trend or NinjaOne) in that time.
-        Allowances are set separately for servers and workstations under <Link className="underline" to="/admin/settings">System Settings</Link>; hover a status to see the one applied.
-        “Agent out of date since” is when OpsIQ first saw it out of date - Trend does not provide that date.
-        Trend publishes no “latest” version, so it is worked out: the version run by the devices Trend itself reports as up to date. A version entered under System Settings overrides it. The comparison is shown for information and does not change what raises an issue.
-        “Latest available” is the newest agent release Trend currently offers (releases are named by month, e.g. 202408) and “Releases behind” counts how far the device is from it. That is information only:
-        a device your version control policy deliberately holds back is still compliant, and it is Trend’s own agent status that decides whether an issue is raised.
+        With both “Hide” boxes ticked, this list is what raises issues for {what}. Allowances and latest versions are set under <Link className="underline" to="/admin/settings">System Settings</Link>; hover any status or number for how it was worked out. More columns are available under Columns.
       </p>
     </>
   );

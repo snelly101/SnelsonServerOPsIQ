@@ -346,6 +346,7 @@ export const TREND: DomainConfig = {
   id: "trend", title: "Trend Vision One", types: ["trend_vision_one"],
   description: "Endpoint security agents and Workbench alerts from the Trend Vision One tenant.",
   tabs: [TREND_ENDPOINTS, TREND_ALERTS],
+  tilesExcludeVdi: true,
   tiles: [{ label: "Endpoints disconnected", tab: "endpoints", field: "edr_connectivity", values: ["disconnected"], tone: "warn" }, { label: "Open Workbench alerts", tab: "alerts", field: "is_open", values: ["true"], tone: "warn" }],
   extraCheckKeys: ["coverage.vm_endpoint_protection", "coverage.ninjaone_endpoint_protection", "coverage.ninjaone_server_protection", "coverage.security_agent_rmm"],
 };
@@ -353,6 +354,7 @@ export const ENDPOINT_PROTECTION: DomainConfig = {
   id: "endpoint-protection", title: "Endpoint Protection", types: ["trend_vision_one"],
   description: "Protection state of endpoints: agent connectivity, protection features, agent and component currency, and devices that are expected to have protection but do not.",
   notice: <>Not every device is required to run the agent. Eligibility is expressed with coverage-check applicability and “no endpoint protection required” exclusions; devices missing protection are listed on <Link className="underline" to="/security/coverage">Security Coverage</Link>.</>,
+  tilesExcludeVdi: true,
   leadTabs: [
     { id: "servers", label: "Servers: agent & components", render: ({ instanceId }) => <TrendAgentCurrency key="server" instanceId={instanceId} endpointClass="server" /> },
     { id: "workstations", label: "Workstations: agent & components", render: ({ instanceId }) => <TrendAgentCurrency key="workstation" instanceId={instanceId} endpointClass="workstation" /> },

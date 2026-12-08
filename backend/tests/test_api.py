@@ -514,7 +514,25 @@ def test_trend_agent_currency_screen_data(client):
     row = client.get("/api/security/trend-agents?page_size=50&state=all&q=AGENT-RECENT").json()["items"][0]
     assert row["agent_releases_behind"] == 17 and row["agent_verdict"] == "overdue"
 
+    # tick boxes that narrow the list to one kind of problem (any of the ticked ones)
+    def only(qs):
+        return sorted(i["name"] for i in client.get("/api/security/trend-agents?page_size=50&state=all" + qs).json()["items"])
+    with session_scope() as s:
+        for r in s.query(SourceRecord).filter(SourceRecord.kind == "endpoint", SourceRecord.name == "CURRENT"):
+            r.attributes = {**r.attributes, "agent_version_status": "agentEndOfLife"}
+    assert only("&agent_problem=true") == ["AGENT-OVERDUE", "AGENT-RECENT"]  # past its days / 17 releases behind
+    assert only("&agent_eol=true") == ["CURRENT"]
+    assert "COMP-SEEN-BY-NINJA" in only("&components_problem=true") and "AGENT-RECENT" not in only("&components_problem=true")
+    assert set(only("&agent_problem=true&agent_eol=true")) == {"AGENT-OVERDUE", "AGENT-RECENT", "CURRENT"}
+    row = client.get("/api/security/trend-agents?page_size=50&state=all&q=AGENT-RECENT").json()["items"][0]
+    assert row["agent_problem"] is True and row["components_problem"] is False and row["agent_eol"] is False
+
     # VDI desktops are exempt from Trend's checks, so they are not on this screen either
     assert client.put("/api/settings/vdi", json={"value": {"name_prefixes": ["AGENT-REC"], "purge_superseded_after_days": 7}}).status_code == 200
     body = client.get("/api/security/trend-agents?page_size=50&state=all").json()
     assert "AGENT-RECENT" not in {i["name"] for i in body["items"]} and body["summary"]["vdi_excluded"] == 1
+
+    # ...nor in the tile counts
+    all_ = client.get("/api/records/breakdown?field=endpoint_class&integration_type=trend_vision_one&kind=endpoint").json()["total"]
+    no_vdi = client.get("/api/records/breakdown?field=endpoint_class&integration_type=trend_vision_one&kind=endpoint&exclude_vdi=true").json()["total"]
+    assert (all_, no_vdi) == (5, 4)

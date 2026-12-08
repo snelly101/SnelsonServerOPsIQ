@@ -842,7 +842,8 @@ def _trend_latest(db: Session) -> dict[str, Any]:
 
 @router.get("/security/trend-agents", tags=["security"])
 def trend_agent_currency(page: Page = Depends(), q: str = "", state: str = "out_of_date", hide_recent: bool = False,
-                         hide_offline: bool = False, endpoint_class: str = "", instance_id: uuid.UUID | None = None,
+                         hide_offline: bool = False, agent_problem: bool = False, components_problem: bool = False,
+                         agent_eol: bool = False, endpoint_class: str = "", instance_id: uuid.UUID | None = None,
                          format: str = "json", user: User = Depends(read), db: Session = Depends(get_db)):
     """One row per Trend endpoint: is the agent current, are the protection components current, and
     has the device been online (in Trend or NinjaOne) long enough to have updated.
@@ -850,7 +851,11 @@ def trend_agent_currency(page: Page = Depends(), q: str = "", state: str = "out_
     ``endpoint_class`` narrows to ``server`` or ``workstation``. ``hide_recent`` leaves out anything
     still inside its allowance and ``hide_offline`` devices that have not been online within it.
     Allowances are per device class (System Settings). With both set, the rows are exactly what the
-    two endpoint-protection checks report."""
+    two endpoint-protection checks report.
+
+    ``agent_problem`` / ``components_problem`` / ``agent_eol`` narrow the list to devices with that
+    problem (any of the ones asked for): an agent, or components, out of date beyond the allowance -
+    by time or by releases behind - or an agent Trend reports as end of life."""
     from app.engines import currency, liveness
     from app.engines.checks import parse_ts
 
@@ -934,7 +939,16 @@ def trend_agent_currency(page: Page = Depends(), q: str = "", state: str = "out_
             keep = [v for v in keep if v != "offline"]
         if (hide_recent or hide_offline) and not keep:
             continue
+        comps_behind = sum(1 for c in tracked if c["behind"]) if installed is not None and tracked else None
+        problems = {"agent_problem": agent == "overdue" or bool(agent_is_behind),
+                    "components_problem": comp == "overdue" or bool(comps_behind),
+                    "agent_eol": a.get("agent_version_status") == "agentEndOfLife"}
+        wanted = [k for k, on in (("agent_problem", agent_problem), ("components_problem", components_problem),
+                                  ("agent_eol", agent_eol)) if on]
+        if wanted and not any(problems[k] for k in wanted):
+            continue
         rows.append({
+            **problems,
             "id": r.id, "name": r.name, "asset_id": str(r.asset_id) if r.asset_id else None,
             "asset_name": names.get(r.asset_id) if r.asset_id else None, "instance_id": str(r.instance_id),
             "endpoint_class": cls, "agent_allowance_days": agent_days, "components_allowance_hours": round(comp_days * 24),
@@ -944,7 +958,7 @@ def trend_agent_currency(page: Page = Depends(), q: str = "", state: str = "out_
             "agent_behind_entered": agent_is_behind, "agent_versions_allowed_behind": agent_allowed,
             "component_versions_known": installed is not None, "tracked_components": tracked,
             "component_versions_allowed_behind": allowed,
-            "components_behind_entered": sum(1 for c in tracked if c["behind"]) if installed is not None and tracked else None,
+            "components_behind_entered": comps_behind,
             "agent_release": a.get("agent_release"), "agent_release_latest": a.get("agent_release_latest"),
             "agent_releases_behind": agent_gap,
             "component_version": a.get("component_version"), "components_updated_at": a.get("components_updated_at"),
