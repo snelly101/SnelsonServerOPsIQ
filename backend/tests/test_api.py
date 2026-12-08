@@ -513,3 +513,8 @@ def test_trend_agent_currency_screen_data(client):
                             "agent_out_of_date_since": (now - timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ")}
     row = client.get("/api/security/trend-agents?page_size=50&state=all&q=AGENT-RECENT").json()["items"][0]
     assert row["agent_releases_behind"] == 17 and row["agent_verdict"] == "overdue"
+
+    # VDI desktops are exempt from Trend's checks, so they are not on this screen either
+    assert client.put("/api/settings/vdi", json={"value": {"name_prefixes": ["AGENT-REC"], "purge_superseded_after_days": 7}}).status_code == 200
+    body = client.get("/api/security/trend-agents?page_size=50&state=all").json()
+    assert "AGENT-RECENT" not in {i["name"] for i in body["items"]} and body["summary"]["vdi_excluded"] == 1

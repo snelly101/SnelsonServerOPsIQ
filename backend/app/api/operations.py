@@ -879,8 +879,17 @@ def trend_agent_currency(page: Page = Depends(), q: str = "", state: str = "out_
 
     latest = _trend_latest(db)
     comp_sets = latest["sets"]
+    # the same devices the checks leave out: name-identified (VDI) desktops, when Trend is one of the
+    # platforms they are exempt from (System Settings)
+    from app.engines import naming
+    vdi = naming.settings(db)
+    vdi_prefixes = vdi["name_prefixes"] if "trend_vision_one" in vdi["exempt_platforms"] else []
+    vdi_hidden = 0
     rows: list[dict[str, Any]] = []
     for r in recs:
+        if vdi_prefixes and naming.matches(r.name, vdi_prefixes):
+            vdi_hidden += 1
+            continue
         a = r.attributes or {}
         live = liveness.last_live_at(db, r)
         cls = a.get("endpoint_class")
@@ -952,7 +961,7 @@ def trend_agent_currency(page: Page = Depends(), q: str = "", state: str = "out_
     summary = {"endpoints": len(recs),
                "agent_overdue": sum(1 for x in rows if x["agent_verdict"] == "overdue"),
                "components_overdue": sum(1 for x in rows if x["components_verdict"] == "overdue"),
-               "allowances": cfg}
+               "allowances": cfg, "vdi_excluded": vdi_hidden}
     if format == "csv":
         cols = ["name", "asset_name", "agent_version", "agent_version_status", "agent_verdict", "agent_out_of_date_since",
                 "agent_release", "agent_release_latest", "agent_releases_behind",
