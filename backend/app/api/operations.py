@@ -831,7 +831,12 @@ def _trend_latest(db: Session) -> dict[str, Any]:
                      "derived": agent[c]} for c in currency.CLASSES}
     out_comps = {n: {"version": ref["components"].get(n) or comps.get(n), "source": "entered" if n in ref["components"] else "derived",
                      "derived": comps.get(n)} for n in sorted(set(comps) | set(ref["components"]))}
-    return {"agent": out_agent, "components": out_comps, "sets": sets}
+    releases: dict[str, set[str]] = {}
+    for comps_ in sets.values():
+        for name, c in comps_.items():
+            if c.get("version"):
+                releases.setdefault(name, set()).add(c["version"])
+    return {"agent": out_agent, "components": out_comps, "sets": sets, "releases": {n: sorted(v) for n, v in releases.items()}}
 
 
 
@@ -884,11 +889,17 @@ def trend_agent_currency(page: Page = Depends(), q: str = "", state: str = "out_
         installed = comp_sets.get(r.source_id)
         # compared: every component this device reports that has a latest (entered or derived), plus
         # any with an entered latest that the device does not report at all
-        tracked = [{"name": n, "version": (installed or {}).get(n, {}).get("version"), "latest": c["version"], "source": c["source"],
-                    "updated_at": (installed or {}).get(n, {}).get("updated_at"),
-                    "behind": currency.behind((installed or {}).get(n, {}).get("version"), c["version"])}
-                   for n, c in latest["components"].items()
-                   if c["version"] and (c["source"] == "entered" or n in (installed or {}))]
+        allowed = cfg[cls if cls in currency.CLASSES else "workstation"]["component_versions_behind"]
+        tracked = []
+        for n, c in latest["components"].items():
+            if not c["version"] or not (c["source"] == "entered" or n in (installed or {})):
+                continue
+            mine = (installed or {}).get(n, {}).get("version")
+            gap = currency.releases_behind(mine, c["version"], latest["releases"].get(n, []))
+            tracked.append({"name": n, "version": mine, "latest": c["version"], "source": c["source"],
+                            "updated_at": (installed or {}).get(n, {}).get("updated_at"), "releases_behind": gap,
+                            # behind = further back than the allowance (N-2 by default), not merely "not the newest"
+                            "behind": None if gap is None else gap > allowed})
         agent_days, comp_days = currency.allowance_days(cfg, cls, "agent"), currency.allowance_days(cfg, cls, "components")
         comp_since = parse_ts(a.get("components_updated_at")) or parse_ts(a.get("components_out_of_date_since"))
         agent = currency.verdict(a.get("agent_out_of_date"), parse_ts(a.get("agent_out_of_date_since")), live, agent_days, now)
@@ -911,6 +922,7 @@ def trend_agent_currency(page: Page = Depends(), q: str = "", state: str = "out_
             "agent_latest_entered": agent_ref, "agent_latest_source": agent_latest["source"],
             "agent_behind_entered": currency.behind(a.get("agent_version"), agent_ref),
             "component_versions_known": installed is not None, "tracked_components": tracked,
+            "component_versions_allowed_behind": allowed,
             "components_behind_entered": sum(1 for c in tracked if c["behind"]) if installed is not None and tracked else None,
             "agent_release": a.get("agent_release"), "agent_release_latest": a.get("agent_release_latest"),
             "agent_releases_behind": a.get("agent_releases_behind"),

@@ -420,7 +420,7 @@ def test_trend_agent_currency_screen_data(client):
     assert by["COMP-OFFLINE"]["components_verdict"] == "offline" and by["COMP-SEEN-BY-NINJA"]["components_verdict"] == "overdue"
     assert by["COMP-SEEN-BY-NINJA"]["ninjaone_last_contact_at"] and by["AGENT-OVERDUE"]["asset_name"] == "AGENT-OVERDUE"
     assert body["summary"]["agent_overdue"] == 1 and body["summary"]["components_overdue"] == 1
-    assert body["summary"]["allowances"]["server"] == {"agent_days": 7, "component_hours": 48}
+    assert body["summary"]["allowances"]["server"] == {"agent_days": 7, "component_hours": 48, "component_versions_behind": 2}
 
     # tolerances are changed in the app, separately for servers and workstations
     with session_scope() as s:
@@ -464,9 +464,17 @@ def test_trend_agent_currency_screen_data(client):
     by = {i["name"]: i for i in client.get("/api/security/trend-agents?page_size=50&state=all").json()["items"]}
     over = by["AGENT-OVERDUE"]
     assert over["agent_latest_entered"] == "14.0.0.12500" and over["agent_latest_source"] == "derived" and over["agent_behind_entered"] is True
+    # one release behind the latest: inside the default N-2 allowance, so not counted as behind...
+    assert over["components_behind_entered"] == 0 and over["component_versions_allowed_behind"] == 2
+    assert {c["name"]: (c["version"], c["latest"], c["releases_behind"], c["behind"]) for c in over["tracked_components"]} == {
+        "Smart Scan Agent Pattern": ("19.801.00", "19.845.00", 1, False), "Virus Scan Engine": ("22.610", "22.610", 0, False)}
+    # ...until the allowance is tightened to "must be on the latest"
+    assert client.put("/api/settings/trend_currency", json={"value": {
+        "server": {"agent_days": 14, "component_hours": 24, "component_versions_behind": 0},
+        "workstation": {"agent_days": 1, "component_hours": 48, "component_versions_behind": 0}}}).status_code == 200
+    by = {i["name"]: i for i in client.get("/api/security/trend-agents?page_size=50&state=all").json()["items"]}
+    over = by["AGENT-OVERDUE"]
     assert over["components_behind_entered"] == 1 and by["AGENT-RECENT"]["components_behind_entered"] == 0
-    assert {c["name"]: (c["version"], c["latest"], c["behind"], c["source"]) for c in over["tracked_components"]} == {
-        "Smart Scan Agent Pattern": ("19.801.00", "19.845.00", True, "derived"), "Virus Scan Engine": ("22.610", "22.610", False, "derived")}
     assert by["CURRENT"]["component_versions_known"] is False and by["CURRENT"]["components_behind_entered"] is None  # not read: unknown, not 0
 
     # ...and a version entered by an administrator overrides the derived one

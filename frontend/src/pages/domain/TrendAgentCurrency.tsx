@@ -9,7 +9,8 @@ interface Row {
   id: number; name: string; asset_id: string | null; asset_name: string | null; endpoint_class: string | null;
   agent_version: string | null; agent_version_status: string | null; agent_out_of_date_since: string | null; agent_verdict: Verdict;
   agent_latest_entered: string | null; agent_latest_source: "entered" | "derived" | null; agent_behind_entered: boolean | null; component_versions_known: boolean;
-  tracked_components: { name: string; version: string | null; latest: string; updated_at: string | null; behind: boolean | null; source: "entered" | "derived" }[];
+  tracked_components: { name: string; version: string | null; latest: string; updated_at: string | null; behind: boolean | null; releases_behind: number | null; source: "entered" | "derived" }[];
+  component_versions_allowed_behind: number;
   components_behind_entered: number | null;
   agent_release: string | null; agent_release_latest: string | null; agent_releases_behind: number | null;
   component_version: string | null; components_updated_at: string | null; components_out_of_date_since: string | null; components_verdict: Verdict;
@@ -39,14 +40,15 @@ function ComponentVersions({ r }: { r: Row }) {
   if (!r.tracked_components.length) return <Tooltip content="No latest version is known yet for this device’s components: no device Trend reports as up to date has had its versions read, and none has been entered in System Settings."><span className="text-fg-subtle">—</span></Tooltip>;
   const list = (
     <div className="space-y-0.5 text-left">
-      {r.tracked_components.map((c) => <div key={c.name} className="tabular">{c.name}: {c.version ?? "not reported"} {c.behind ? `→ latest ${c.latest}` : c.behind === false ? "(latest)" : `(latest ${c.latest})`}{c.source === "entered" ? " ·entered" : ""}</div>)}
+      {r.tracked_components.map((c) => <div key={c.name} className="tabular">{c.name}: {c.version ?? "not reported"} {c.releases_behind === 0 ? "(latest)" : c.releases_behind === null ? `(latest ${c.latest})` : `→ latest ${c.latest}, ${c.releases_behind} behind${c.behind ? "" : " - within allowance"}`}{c.source === "entered" ? " ·entered" : ""}</div>)}
+      <div className="pt-1 text-fg-subtle">Allowed: up to {r.component_versions_allowed_behind} release{r.component_versions_allowed_behind === 1 ? "" : "s"} behind the latest (N-{r.component_versions_allowed_behind}).</div>
     </div>);
   if (r.tracked_components.length === 1) {
     const c = r.tracked_components[0];
     return <Tooltip content={list}><span className="tabular text-xs"><span className={c.behind ? "font-medium text-warn" : undefined}>{c.version ?? "not reported"}</span><span className="text-fg-subtle"> / latest {c.latest}</span></span></Tooltip>;
   }
   const n = r.components_behind_entered ?? 0;
-  return <Tooltip content={list}><span className={n ? "text-xs font-medium text-warn" : "text-xs text-fg-muted"}>{n ? `${n} of ${r.tracked_components.length} behind latest` : `All ${r.tracked_components.length} on latest`}</span></Tooltip>;
+  return <Tooltip content={list}><span className={n ? "text-xs font-medium text-warn" : "text-xs text-fg-muted"}>{n ? `${n} of ${r.tracked_components.length} beyond N-${r.component_versions_allowed_behind}` : `All ${r.tracked_components.length} within N-${r.component_versions_allowed_behind}`}</span></Tooltip>;
 }
 
 const days = (n: number) => `${n} day${n === 1 ? "" : "s"}`;

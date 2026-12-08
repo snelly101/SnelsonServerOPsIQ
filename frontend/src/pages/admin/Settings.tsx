@@ -25,7 +25,7 @@ export function Settings() {
   const comps = useQuery<any>({ queryKey: ["/security/trend-components"], queryFn: () => api.get("/security/trend-components") });
   const [refAgent, setRefAgent] = useState({ server: "", workstation: "" });
   const [refComp, setRefComp] = useState<Record<string, string>>({});
-  const [cur, setCur] = useState({ server_agent: "7", server_comp: "48", workstation_agent: "7", workstation_comp: "48" });
+  const [cur, setCur] = useState<Record<string, string>>({ server_agent: "7", server_comp: "48", server_ver: "2", workstation_agent: "7", workstation_comp: "48", workstation_ver: "2" });
   useEffect(() => {
     if (!q.data) return;
     const rv = q.data.trend_reference_versions?.value ?? {};
@@ -33,7 +33,8 @@ export function Settings() {
     setRefComp({ ...(rv.components ?? {}) });
     const tc = q.data.trend_currency?.value ?? {};
     setCur({ server_agent: String(tc.server?.agent_days ?? 7), server_comp: String(tc.server?.component_hours ?? 48),
-      workstation_agent: String(tc.workstation?.agent_days ?? 7), workstation_comp: String(tc.workstation?.component_hours ?? 48) });
+      workstation_agent: String(tc.workstation?.agent_days ?? 7), workstation_comp: String(tc.workstation?.component_hours ?? 48),
+      server_ver: String(tc.server?.component_versions_behind ?? 2), workstation_ver: String(tc.workstation?.component_versions_behind ?? 2) });
     setVdiPrefixes((q.data.vdi?.value?.name_prefixes ?? []).join("\n"));
     setVdiDays(String(q.data.vdi?.value?.purge_superseded_after_days ?? 7));
     setHd({ number_pattern: q.data.helpdesk?.value?.number_pattern ?? "", url_template: q.data.helpdesk?.value?.url_template ?? "" });
@@ -122,12 +123,14 @@ export function Settings() {
                         <Input id={i} type="number" min={0} max={365} className="w-28" disabled={!edit} value={cur[`${c}_agent`]} onChange={(e) => setCur({ ...cur, [`${c}_agent`]: e.target.value })} />}</Field>
                       <Field label="Components not updated for more than (hours)" hint="48 = two days." error={curBad(cur[`${c}_comp`], 8760) ? "Whole number, 0 to 8760" : undefined}>{(i) =>
                         <Input id={i} type="number" min={0} max={8760} className="w-28" disabled={!edit} value={cur[`${c}_comp`]} onChange={(e) => setCur({ ...cur, [`${c}_comp`]: e.target.value })} />}</Field>
+                      <Field label="Component versions behind allowed (N-x)" hint="2 = a component may be up to two releases behind the latest (N-2) before the device is shown as behind. 0 = must be on the latest." error={curBad(cur[`${c}_ver`], 50) ? "Whole number, 0 to 50" : undefined}>{(i) =>
+                        <Input id={i} type="number" min={0} max={50} className="w-28" disabled={!edit} value={cur[`${c}_ver`]} onChange={(e) => setCur({ ...cur, [`${c}_ver`]: e.target.value })} />}</Field>
                     </div>
                   ))}
                 </div>
                 <p className="text-xs text-fg-muted">Changes apply to the screens immediately and to issues at the next check evaluation (within a few minutes). Devices Trend has not classed as server or workstation use the workstation allowance.</p>
-                {edit && <div className="flex justify-end"><Button variant="primary" loading={act.busy} disabled={curBad(cur.server_agent, 365) || curBad(cur.workstation_agent, 365) || curBad(cur.server_comp, 8760) || curBad(cur.workstation_comp, 8760)}
-                  onClick={() => put("trend_currency", { server: { agent_days: Number(cur.server_agent), component_hours: Number(cur.server_comp) }, workstation: { agent_days: Number(cur.workstation_agent), component_hours: Number(cur.workstation_comp) } }, "Update allowances saved")}>Save</Button></div>}
+                {edit && <div className="flex justify-end"><Button variant="primary" loading={act.busy} disabled={curBad(cur.server_agent, 365) || curBad(cur.workstation_agent, 365) || curBad(cur.server_comp, 8760) || curBad(cur.workstation_comp, 8760) || curBad(cur.server_ver, 50) || curBad(cur.workstation_ver, 50)}
+                  onClick={() => put("trend_currency", { server: { agent_days: Number(cur.server_agent), component_hours: Number(cur.server_comp), component_versions_behind: Number(cur.server_ver) }, workstation: { agent_days: Number(cur.workstation_agent), component_hours: Number(cur.workstation_comp), component_versions_behind: Number(cur.workstation_ver) } }, "Update allowances saved")}>Save</Button></div>}
               </div>
             </Card>
             <Card>
@@ -147,7 +150,7 @@ export function Settings() {
                         <table className="w-full text-sm">
                           <thead className="sticky top-0 bg-surface"><tr className="border-b border-border text-left text-xs text-fg-muted">
                             <th scope="col" className="px-3 py-1.5 font-medium">Component</th><th scope="col" className="px-3 py-1.5 text-right font-medium">Devices</th>
-                            <th scope="col" className="px-3 py-1.5 font-medium">Latest (from up-to-date devices)</th><th scope="col" className="px-3 py-1.5 text-right font-medium">Devices behind</th><th scope="col" className="px-3 py-1.5 font-medium">Override</th>
+                            <th scope="col" className="px-3 py-1.5 font-medium">Latest (from up-to-date devices)</th><th scope="col" className="px-3 py-1.5 text-right font-medium">Devices not on latest</th><th scope="col" className="px-3 py-1.5 font-medium">Override</th>
                           </tr></thead>
                           <tbody>
                             {(comps.data.items as any[]).map((c) => (
@@ -162,7 +165,7 @@ export function Settings() {
                           </tbody>
                         </table>
                       </div>)}
-                  <p className="mt-1.5 text-xs text-fg-muted">“Latest” is the highest version among devices whose components Trend reports as up to date. “Devices behind” counts devices on an older version. An override is only needed if that value is wrong for your policy.</p>
+                  <p className="mt-1.5 text-xs text-fg-muted">“Latest” is the highest version among devices whose components Trend reports as up to date. “Devices not on latest” counts devices on any older version, before the N-x allowance above is applied. An override is only needed if that value is wrong for your policy.</p>
                 </div>
                 {edit && <div className="flex justify-end"><Button variant="primary" loading={act.busy}
                   onClick={() => act.run(() => api.put("/settings/trend_reference_versions", { value: { agent: refAgent, components: refComp } }), "Latest versions saved", ["/settings", "/security/trend-components"])}>Save</Button></div>}

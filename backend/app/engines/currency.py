@@ -17,8 +17,11 @@ from app.models import SystemSetting
 
 SETTING_KEY = "trend_currency"
 CLASSES = ("server", "workstation")
-DEFAULTS: dict[str, dict[str, int]] = {c: {"agent_days": 7, "component_hours": 48} for c in CLASSES}
-LIMITS = {"agent_days": (0, 365), "component_hours": (0, 8760)}
+# component_versions_behind: how many releases behind the latest a pattern / engine may be before the
+# device is shown as behind ("N-2" = 2). Releases are the distinct versions seen across the estate.
+DEFAULTS: dict[str, dict[str, int]] = {c: {"agent_days": 7, "component_hours": 48, "component_versions_behind": 2}
+                                       for c in CLASSES}
+LIMITS = {"agent_days": (0, 365), "component_hours": (0, 8760), "component_versions_behind": (0, 50)}
 
 
 def settings(s: Session) -> dict[str, dict[str, int]]:
@@ -107,6 +110,19 @@ def validate_reference(value: dict) -> dict[str, Any]:
             raise ValueError(f"reference version for '{name}' must contain a version number")
         out["components"][str(name)] = v
     return out
+
+
+def releases_behind(installed: Any, latest: Any, releases: list[str]) -> int | None:
+    """How many known releases lie between ``installed`` and ``latest`` (0 = on the latest or newer).
+    ``releases`` are the distinct versions of the component seen on the estate. None = cannot tell."""
+    from app.engines.checks import version_tuple
+    a, b = version_tuple(installed), version_tuple(latest)
+    if a is None or b is None:
+        return None
+    if a >= b:
+        return 0
+    newer = {t for v in releases if (t := version_tuple(v)) is not None and a < t <= b} | {b}
+    return len(newer)
 
 
 def behind(installed: Any, latest: Any) -> bool | None:
