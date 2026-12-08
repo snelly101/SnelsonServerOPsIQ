@@ -921,6 +921,10 @@ def trend_agent_currency(page: Page = Depends(), q: str = "", state: str = "out_
         agent_gap = currency.monthly_releases_behind(a.get("agent_version"), agent_ref)
         # behind = further back than the allowance; where the gap cannot be counted, simply "older than latest"
         agent_is_behind = (agent_gap > agent_allowed) if agent_gap is not None else currency.behind(a.get("agent_version"), agent_ref)
+        # Trend's own verdict governs. Where Trend says the agent is up to date (for instance held on an
+        # older release by a version control policy), a version gap is shown but is not a finding.
+        if a.get("agent_out_of_date") is False:
+            agent_is_behind = False
         installed = comp_sets.get(r.source_id)
         # compared: every component this device reports that has a latest (entered or derived), plus
         # any with an entered latest that the device does not report at all
@@ -943,6 +947,13 @@ def trend_agent_currency(page: Page = Depends(), q: str = "", state: str = "out_
         comp = currency.verdict(a.get("components_out_of_date"), comp_since, live, comp_days, now,
                                 online_within_days=currency.online_days(cfg, cls, "components"))
         comps_behind = sum(1 for c in tracked if c["behind"]) if installed is not None and tracked else None
+        # The same for components: OpsIQ's count of "releases behind" is worked out from the versions seen
+        # on the estate and is weaker evidence than Trend's verdict. If Trend says the components are up to
+        # date, differences are reported as information (components_differ), never as "beyond the allowance".
+        comps_differ = None
+        if a.get("components_out_of_date") is False and comps_behind:
+            comps_differ, comps_behind = comps_behind, 0
+            tracked = [{**c, "behind": False if c["behind"] else c["behind"], "differs": bool(c["behind"])} for c in tracked]
         if focus in ("agent", "components"):
             v = agent if focus == "agent" else comp
             # out of date by Trend's verdict, or further behind the latest version than allowed
@@ -981,7 +992,7 @@ def trend_agent_currency(page: Page = Depends(), q: str = "", state: str = "out_
             "agent_behind_entered": agent_is_behind, "agent_versions_allowed_behind": agent_allowed,
             "component_versions_known": installed is not None, "tracked_components": tracked,
             "component_versions_allowed_behind": allowed,
-            "components_behind_entered": comps_behind,
+            "components_behind_entered": comps_behind, "components_differ": comps_differ,
             "agent_release": a.get("agent_release"), "agent_release_latest": a.get("agent_release_latest"),
             "agent_releases_behind": agent_gap,
             "component_version": a.get("component_version"), "components_updated_at": a.get("components_updated_at"),

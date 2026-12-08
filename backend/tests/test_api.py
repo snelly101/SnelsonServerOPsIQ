@@ -478,7 +478,8 @@ def test_trend_agent_currency_screen_data(client):
             up = r.name == "AGENT-RECENT"  # g3: the one device Trend calls up to date
             r.attributes = {**r.attributes, "agent_version": "14.0.0.12500" if up else "14.0.0.12000",
                             "agent_version_status": "latestVersion" if up else "updateRecommended",
-                            "component_version": "latestVersion" if up else "outdatedVersion", "endpoint_class": "workstation"}
+                            "component_version": "latestVersion" if up else "outdatedVersion", "components_out_of_date": not up,
+                            "endpoint_class": "workstation"}
     comps = client.get("/api/security/trend-components").json()
     smart = next(c for c in comps["items"] if c["name"] == "Smart Scan Agent Pattern")
     assert smart["latest_derived"] == "19.845.00" and smart["latest_source"] == "derived" and smart["behind"] == 1
@@ -579,3 +580,21 @@ def test_trend_agent_currency_screen_data(client):
     assert "COMP-OFFLINE" not in {i["name"] for i in agents}  # nothing known about its agent: not on the out-of-date list
     row = client.get("/api/security/trend-agents?page_size=50&state=all&focus=agent&q=COMP-OFFLINE").json()["items"][0]
     assert row["agent_behind_entered"] is None and row["agent_verdict"] == "unknown"
+
+    # Seen live: "Up to date" from Trend next to "15 of 33 beyond N-2". Trend's verdict governs: a device Trend
+    # calls up to date is not listed as out of date; the version differences are kept as information only.
+    client.put("/api/settings/trend_currency", json={"value": {"server": {"component_versions_behind": 0},
+                                                              "workstation": {"component_versions_behind": 0}}})
+    client.put("/api/settings/vdi", json={"value": {"name_prefixes": [], "purge_superseded_after_days": 7}})
+    with session_scope() as s:
+        for r in s.query(SourceRecord).filter(SourceRecord.kind == "endpoint", SourceRecord.name.in_(["AGENT-OVERDUE", "AGENT-RECENT"])):
+            newest = r.name == "AGENT-RECENT"
+            r.attributes = {**r.attributes, "component_version": "latestVersion", "components_out_of_date": False,
+                            "agent_version": "202612" if newest else "202609", "agent_out_of_date": False,
+                            "agent_version_status": "latestVersion", "agent_release_latest": "202612"}
+    row = client.get("/api/security/trend-agents?page_size=50&state=all&q=AGENT-OVERDUE").json()["items"][0]
+    assert row["components_verdict"] == "current" and row["components_behind_entered"] == 0 and row["components_differ"] == 1
+    assert row["components_problem"] is False and not any(c["behind"] for c in row["tracked_components"])
+    assert row["agent_releases_behind"] == 3 and row["agent_behind_entered"] is False and row["agent_problem"] is False
+    assert "AGENT-OVERDUE" not in {i["name"] for i in client.get("/api/security/trend-agents?page_size=50&focus=components").json()["items"]}
+    assert "AGENT-OVERDUE" not in {i["name"] for i in client.get("/api/security/trend-agents?page_size=50&focus=agent").json()["items"]}
