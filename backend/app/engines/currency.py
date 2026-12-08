@@ -20,11 +20,13 @@ CLASSES = ("server", "workstation")
 # component_versions_behind: how many releases behind the latest a pattern / engine may be before the
 # device is shown as behind ("N-2" = 2). Releases are the distinct versions seen across the estate.
 DEFAULTS: dict[str, dict[str, int]] = {c: {"agent_days": 7, "component_hours": 48, "component_versions_behind": 2,
-                                           "agent_versions_behind": 2, "online_days": 7} for c in CLASSES}
-# online_days: a device counts as online - able to have updated - if its security or RMM agent has been
+                                           "agent_versions_behind": 2, "agent_online_days": 7, "component_online_days": 7}
+                                       for c in CLASSES}
+# agent_online_days / component_online_days: a device counts as online - able to have updated - if its security or RMM agent has been
 # in contact within this many days. Devices not online in that time are "offline" and are not reported.
 LIMITS = {"agent_days": (0, 365), "component_hours": (0, 8760), "component_versions_behind": (0, 50),
-          "agent_versions_behind": (0, 24), "online_days": (1, 365)}
+          "agent_versions_behind": (0, 24), "agent_online_days": (1, 365), "component_online_days": (1, 365)}
+LEGACY_ONLINE = "online_days"  # one value for both, saved by an earlier release: used where a new one is absent
 
 
 def settings(s: Session) -> dict[str, dict[str, int]]:
@@ -33,7 +35,8 @@ def settings(s: Session) -> dict[str, dict[str, int]]:
     out = {c: dict(DEFAULTS[c]) for c in CLASSES}
     for c in CLASSES:
         for k, (lo, hi) in LIMITS.items():
-            v = (stored.get(c) or {}).get(k) if isinstance(stored.get(c), dict) else None
+            given = stored.get(c) if isinstance(stored.get(c), dict) else {}
+            v = given.get(k, given.get(LEGACY_ONLINE) if k.endswith("_online_days") else None)
             if isinstance(v, int | float) and not isinstance(v, bool) and lo <= v <= hi:
                 out[c][k] = int(v)
     return out
@@ -46,7 +49,7 @@ def validate(value: dict) -> dict[str, dict[str, int]]:
         given = value.get(c) if isinstance(value.get(c), dict) else {}
         out[c] = {}
         for k, (lo, hi) in LIMITS.items():
-            v = given.get(k, DEFAULTS[c][k])
+            v = given.get(k, given.get(LEGACY_ONLINE, DEFAULTS[c][k]) if k.endswith("_online_days") else DEFAULTS[c][k])
             if not isinstance(v, int) or isinstance(v, bool) or not lo <= v <= hi:
                 raise ValueError(f"{c} {k.replace('_', ' ')} must be a whole number between {lo} and {hi}")
             out[c][k] = v
@@ -66,8 +69,10 @@ def agent_beyond_version_allowance(attrs: dict, cfg: dict[str, dict[str, int]]) 
     return gap is not None and gap > cfg.get(cls, DEFAULTS[cls])["agent_versions_behind"]
 
 
-def online_days(cfg: dict[str, dict[str, int]], endpoint_class: Any) -> float:
-    return float(cfg.get(endpoint_class if endpoint_class in CLASSES else "workstation", DEFAULTS["workstation"])["online_days"])
+def online_days(cfg: dict[str, dict[str, int]], endpoint_class: Any, kind: str) -> float:
+    """``kind``: "agent" or "components" - each has its own online window."""
+    t = cfg.get(endpoint_class if endpoint_class in CLASSES else "workstation", DEFAULTS["workstation"])
+    return float(t["agent_online_days" if kind == "agent" else "component_online_days"])
 
 
 def verdict(out_of_date: Any, since: datetime | None, last_live: datetime | None, grace_days: float, now: datetime,

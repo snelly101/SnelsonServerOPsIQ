@@ -479,7 +479,7 @@ def evaluate_check(s: Session, check: CheckDefinition, instance: IntegrationInst
             cv = currency.verdict(True, since, liveness.last_live_at(s, rec),
                                   currency.allowance_days(cfg, a.get("endpoint_class"), kind), now,
                                   long_out_of_date=kind == "agent" and currency.agent_beyond_version_allowance(a, cfg),
-                                  online_within_days=currency.online_days(cfg, a.get("endpoint_class")))
+                                  online_within_days=currency.online_days(cfg, a.get("endpoint_class"), kind))
             if cv == "recent":
                 v = Verdict("healthy", v.value, "out of date, within the allowance")
             elif cv == "offline":

@@ -5,7 +5,7 @@ import { Badge, RelativeTime } from "@/components/ui/misc";
 import { Tooltip } from "@/components/ui/tooltip";
 
 interface Row {
-  agent_allowance_days: number; components_allowance_hours: number; online_within_days: number;
+  agent_allowance_days: number; components_allowance_hours: number; agent_online_days: number; component_online_days: number;
   id: number; name: string; asset_id: string | null; asset_name: string | null; endpoint_class: string | null;
   agent_version: string | null; agent_version_status: string | null; agent_out_of_date_since: string | null; agent_verdict: Verdict;
   agent_latest_entered: string | null; agent_latest_source: "entered" | "derived" | "offered" | null; agent_behind_entered: boolean | null; agent_versions_allowed_behind: number; component_versions_known: boolean;

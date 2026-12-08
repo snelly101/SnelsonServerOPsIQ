@@ -421,7 +421,7 @@ def test_trend_agent_currency_screen_data(client):
     assert by["COMP-SEEN-BY-NINJA"]["ninjaone_last_contact_at"] and by["AGENT-OVERDUE"]["asset_name"] == "AGENT-OVERDUE"
     assert body["summary"]["agent_overdue"] == 1 and body["summary"]["components_overdue"] == 1
     assert body["summary"]["allowances"]["server"] == {"agent_days": 7, "component_hours": 48, "component_versions_behind": 2,
-                                                         "agent_versions_behind": 2, "online_days": 7}
+                                                         "agent_versions_behind": 2, "agent_online_days": 7, "component_online_days": 7}
     # a tab about one thing: listed, and hidden, by the agent alone or by the components alone
     assert names("&focus=agent") == ["AGENT-OVERDUE", "AGENT-RECENT"]
     assert names("&focus=agent&hide_recent=true") == ["AGENT-OVERDUE"]
@@ -430,8 +430,17 @@ def test_trend_agent_currency_screen_data(client):
     # how recently a device must have been online is its own setting
     client.headers["X-CSRF-Token"] = client.headers.get("X-CSRF-Token", "")
     login(client, "administrator")
-    assert client.put("/api/settings/trend_currency", json={"value": {"workstation": {"online_days": 30}, "server": {"online_days": 30}}}).status_code == 200
+    assert client.put("/api/settings/trend_currency", json={"value": {"workstation": {"component_online_days": 30, "agent_online_days": 2},
+                                                                      "server": {"component_online_days": 30}}}).status_code == 200
     assert names("&focus=components&hide_offline=true") == ["COMP-OFFLINE", "COMP-SEEN-BY-NINJA"]  # 9 days ago now counts as online
+    saved = client.get("/api/settings").json()["trend_currency"]["value"]["workstation"]
+    assert (saved["agent_online_days"], saved["component_online_days"]) == (2, 30)  # separate windows for agent and components
+    # a single value saved by the earlier release still applies to both
+    with session_scope() as s:
+        from app.models import SystemSetting
+        s.merge(SystemSetting(key="trend_currency", value={"workstation": {"online_days": 21}}))
+    legacy = client.get("/api/settings").json()["trend_currency"]["value"]["workstation"]
+    assert (legacy["agent_online_days"], legacy["component_online_days"]) == (21, 21)
     assert client.put("/api/settings/trend_currency", json={"value": {}}).status_code == 200
     login(client, "engineer")
 

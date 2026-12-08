@@ -941,9 +941,9 @@ def trend_agent_currency(page: Page = Depends(), q: str = "", state: str = "out_
         comp_since = parse_ts(a.get("components_updated_at")) or parse_ts(a.get("components_out_of_date_since"))
         agent = currency.verdict(a.get("agent_out_of_date"), parse_ts(a.get("agent_out_of_date_since")), live, agent_days, now,
                                  long_out_of_date=currency.agent_beyond_version_allowance(a, cfg),
-                                 online_within_days=currency.online_days(cfg, cls))
+                                 online_within_days=currency.online_days(cfg, cls, "agent"))
         comp = currency.verdict(a.get("components_out_of_date"), comp_since, live, comp_days, now,
-                                online_within_days=currency.online_days(cfg, cls))
+                                online_within_days=currency.online_days(cfg, cls, "components"))
         comps_behind = sum(1 for c in tracked if c["behind"]) if installed is not None and tracked else None
         if focus in ("agent", "components"):
             v = agent if focus == "agent" else comp
@@ -975,7 +975,8 @@ def trend_agent_currency(page: Page = Depends(), q: str = "", state: str = "out_
             **problems,
             "id": r.id, "name": r.name, "asset_id": str(r.asset_id) if r.asset_id else None,
             "asset_name": names.get(r.asset_id) if r.asset_id else None, "instance_id": str(r.instance_id),
-            "endpoint_class": cls, "online_within_days": currency.online_days(cfg, cls), "agent_allowance_days": agent_days, "components_allowance_hours": round(comp_days * 24),
+            "endpoint_class": cls, "agent_online_days": currency.online_days(cfg, cls, "agent"),
+            "component_online_days": currency.online_days(cfg, cls, "components"), "agent_allowance_days": agent_days, "components_allowance_hours": round(comp_days * 24),
             "agent_version": a.get("agent_version"), "agent_version_status": a.get("agent_version_status"),
             "agent_out_of_date_since": a.get("agent_out_of_date_since"), "agent_verdict": agent,
             "agent_latest_entered": agent_ref, "agent_latest_source": agent_latest["source"],
