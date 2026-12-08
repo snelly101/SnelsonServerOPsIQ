@@ -548,3 +548,13 @@ def test_trend_agent_currency_screen_data(client):
     all_ = client.get("/api/records/breakdown?field=endpoint_class&integration_type=trend_vision_one&kind=endpoint").json()["total"]
     no_vdi = client.get("/api/records/breakdown?field=endpoint_class&integration_type=trend_vision_one&kind=endpoint&exclude_vdi=true").json()["total"]
     assert (all_, no_vdi) == (5, 4)
+
+    # devices an engineer exempted from the agent check are not on the agent tab (but stay on the components tab)
+    from app.models import Exclusion
+    with session_scope() as s:
+        rec = s.query(SourceRecord).filter(SourceRecord.kind == "endpoint", SourceRecord.name == "AGENT-OVERDUE").one()
+        s.add(Exclusion(kind="custom", reason="vendor appliance", owner_name="test", asset_id=rec.asset_id,
+                        check_keys=["trend_vision_one.endpoint.agent_version_status"]))
+    agent_tab = client.get("/api/security/trend-agents?page_size=50&state=all&focus=agent").json()
+    assert "AGENT-OVERDUE" not in {i["name"] for i in agent_tab["items"]} and agent_tab["summary"]["exempt_excluded"] == 1
+    assert "AGENT-OVERDUE" in {i["name"] for i in client.get("/api/security/trend-agents?page_size=50&state=all&focus=components").json()["items"]}

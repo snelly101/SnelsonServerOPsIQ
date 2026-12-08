@@ -893,11 +893,19 @@ def trend_agent_currency(page: Page = Depends(), q: str = "", state: str = "out_
     from app.engines import naming
     vdi = naming.settings(db)
     vdi_prefixes = vdi["name_prefixes"] if "trend_vision_one" in vdi["exempt_platforms"] else []
-    vdi_hidden = 0
+    vdi_hidden = exempt_hidden = 0
+    # ...and devices an engineer has exempted from the agent / component check (exclusions by asset,
+    # record or name pattern), exactly as the checks apply them
+    excl = checks.ExclusionIndex(db, now)
+    agent_key, comp_key = "trend_vision_one.endpoint.agent_version_status", "trend_vision_one.endpoint.component_version"
     rows: list[dict[str, Any]] = []
     for r in recs:
         if vdi_prefixes and naming.matches(r.name, vdi_prefixes):
             vdi_hidden += 1
+            continue
+        ex_agent, ex_comp = excl.match(r, agent_key) is not None, excl.match(r, comp_key) is not None
+        if (focus == "agent" and ex_agent) or (focus == "components" and ex_comp) or (ex_agent and ex_comp):
+            exempt_hidden += 1
             continue
         a = r.attributes or {}
         live = liveness.last_live_at(db, r)
@@ -991,7 +999,7 @@ def trend_agent_currency(page: Page = Depends(), q: str = "", state: str = "out_
     summary = {"endpoints": len(recs),
                "agent_overdue": sum(1 for x in rows if x["agent_verdict"] == "overdue"),
                "components_overdue": sum(1 for x in rows if x["components_verdict"] == "overdue"),
-               "allowances": cfg, "vdi_excluded": vdi_hidden}
+               "allowances": cfg, "vdi_excluded": vdi_hidden, "exempt_excluded": exempt_hidden}
     if format == "csv":
         cols = ["name", "asset_name", "agent_version", "agent_version_status", "agent_verdict", "agent_out_of_date_since",
                 "agent_release", "agent_release_latest", "agent_releases_behind",
