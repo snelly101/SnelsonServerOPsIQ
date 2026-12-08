@@ -19,9 +19,10 @@ SETTING_KEY = "trend_currency"
 CLASSES = ("server", "workstation")
 # component_versions_behind: how many releases behind the latest a pattern / engine may be before the
 # device is shown as behind ("N-2" = 2). Releases are the distinct versions seen across the estate.
-DEFAULTS: dict[str, dict[str, int]] = {c: {"agent_days": 7, "component_hours": 48, "component_versions_behind": 2}
-                                       for c in CLASSES}
-LIMITS = {"agent_days": (0, 365), "component_hours": (0, 8760), "component_versions_behind": (0, 50)}
+DEFAULTS: dict[str, dict[str, int]] = {c: {"agent_days": 7, "component_hours": 48, "component_versions_behind": 2,
+                                           "agent_versions_behind": 2} for c in CLASSES}
+LIMITS = {"agent_days": (0, 365), "component_hours": (0, 8760), "component_versions_behind": (0, 50),
+          "agent_versions_behind": (0, 24)}
 
 
 def settings(s: Session) -> dict[str, dict[str, int]]:
@@ -123,6 +124,18 @@ def releases_behind(installed: Any, latest: Any, releases: list[str]) -> int | N
         return 0
     newer = {t for v in releases if (t := version_tuple(v)) is not None and a < t <= b} | {b}
     return len(newer)
+
+
+def monthly_releases_behind(installed: Any, latest: Any) -> int | None:
+    """Trend names agent releases by month (202610, 202612). Both in that form -> months apart (never
+    negative). Anything else -> None: the gap cannot be counted."""
+    def ym(v: Any) -> int | None:
+        s = str(v or "").strip()
+        if len(s) == 6 and s.isdigit() and 2000 <= int(s[:4]) <= 2100 and 1 <= int(s[4:]) <= 12:
+            return int(s[:4]) * 12 + int(s[4:])
+        return None
+    a, b = ym(installed), ym(latest)
+    return None if a is None or b is None else max(b - a, 0)
 
 
 def behind(installed: Any, latest: Any) -> bool | None:

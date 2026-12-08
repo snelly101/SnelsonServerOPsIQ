@@ -8,7 +8,7 @@ interface Row {
   agent_allowance_days: number; components_allowance_hours: number;
   id: number; name: string; asset_id: string | null; asset_name: string | null; endpoint_class: string | null;
   agent_version: string | null; agent_version_status: string | null; agent_out_of_date_since: string | null; agent_verdict: Verdict;
-  agent_latest_entered: string | null; agent_latest_source: "entered" | "derived" | null; agent_behind_entered: boolean | null; component_versions_known: boolean;
+  agent_latest_entered: string | null; agent_latest_source: "entered" | "derived" | "offered" | null; agent_behind_entered: boolean | null; agent_versions_allowed_behind: number; component_versions_known: boolean;
   tracked_components: { name: string; version: string | null; latest: string; updated_at: string | null; behind: boolean | null; releases_behind: number | null; source: "entered" | "derived" }[];
   component_versions_allowed_behind: number;
   components_behind_entered: number | null;
@@ -65,7 +65,7 @@ export function TrendAgentCurrency({ instanceId, endpointClass }: { instanceId: 
     { id: "agent_version", header: "Agent version", sortKey: "agent_version", width: 190, cell: (r) => (
       <span className="tabular text-xs">
         <span className={r.agent_behind_entered ? "font-medium text-warn" : undefined}>{r.agent_version ?? "—"}</span>
-        {r.agent_latest_entered && <Tooltip content={`Latest ${r.agent_latest_source === "entered" ? "as entered in System Settings" : "as run by devices Trend reports as up to date"}. ${r.agent_behind_entered === null ? "The installed version could not be compared with it." : r.agent_behind_entered ? "This device is older." : "This device is on it."}`}>
+        {r.agent_latest_entered && <Tooltip content={`Latest ${r.agent_latest_source === "entered" ? "as entered in System Settings" : r.agent_latest_source === "offered" ? "release Trend currently offers" : "as run by devices Trend reports as up to date"}. ${r.agent_releases_behind === null ? (r.agent_behind_entered ? "This device is older." : "") : r.agent_releases_behind === 0 ? "This device is on it." : `This device is ${r.agent_releases_behind} release${r.agent_releases_behind === 1 ? "" : "s"} behind - ${r.agent_behind_entered ? "beyond" : "within"} the allowance of N-${r.agent_versions_allowed_behind}.`}`}>
           <span className="text-fg-subtle"> / latest {r.agent_latest_entered}</span></Tooltip>}
       </span>) },
     { id: "component_versions", header: "Component versions", sortKey: "components_behind_entered", width: 250, cell: (r) => <ComponentVersions r={r} /> },
@@ -73,7 +73,7 @@ export function TrendAgentCurrency({ instanceId, endpointClass }: { instanceId: 
     { id: "agent_latest", header: "Latest available", sortKey: "agent_release_latest", width: 120, cell: (r) => <span className="tabular text-xs">{r.agent_release_latest ?? "—"}</span> },
     { id: "agent_behind", header: "Releases behind", sortKey: "agent_releases_behind", width: 120, align: "right", cell: (r) => r.agent_releases_behind === null || r.agent_releases_behind === undefined
       ? <Tooltip content="Trend did not report which release this endpoint is on, or it is not one of the releases currently offered."><span className="text-fg-subtle">—</span></Tooltip>
-      : <span className={r.agent_releases_behind > 0 ? "tabular font-medium text-warn" : "tabular text-fg-muted"}>{r.agent_releases_behind}</span> },
+      : <span className={r.agent_behind_entered ? "tabular font-medium text-warn" : "tabular text-fg-muted"}>{r.agent_releases_behind}</span> },
     { id: "agent_since", header: "Agent out of date since", sortKey: "agent_out_of_date_since", width: 160, cell: (r) => r.agent_out_of_date_since ? <RelativeTime value={r.agent_out_of_date_since} /> : <span className="text-fg-subtle">—</span> },
     { id: "components", header: "Components", sortKey: "components_verdict", width: 220, cell: (r) => <VerdictBadge v={r.components_verdict} allowance={hours(r.components_allowance_hours)} /> },
     { id: "components_updated", header: "Components last updated", sortKey: "components_updated_at", width: 170, cell: (r) => r.components_updated_at ? <RelativeTime value={r.components_updated_at} />

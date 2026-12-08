@@ -884,8 +884,19 @@ def trend_agent_currency(page: Page = Depends(), q: str = "", state: str = "out_
         a = r.attributes or {}
         live = liveness.last_live_at(db, r)
         cls = a.get("endpoint_class")
-        agent_latest = latest["agent"][cls if cls in currency.CLASSES else "workstation"]
+        agent_latest = dict(latest["agent"][cls if cls in currency.CLASSES else "workstation"])
+        # Trend's own list of releases on offer is the best "latest" for the agent, when the installed
+        # version is in the same monthly form; an entered version still wins
+        offered = a.get("agent_release_latest")
+        if agent_latest["source"] != "entered" and currency.monthly_releases_behind(a.get("agent_version"), offered) is not None:
+            agent_latest.update(version=offered, source="offered")
         agent_ref = agent_latest["version"]
+        agent_allowed = cfg[cls if cls in currency.CLASSES else "workstation"]["agent_versions_behind"]
+        agent_gap = currency.monthly_releases_behind(a.get("agent_version"), agent_ref)
+        if agent_gap is None and isinstance(a.get("agent_releases_behind"), int) and not agent_ref:
+            agent_gap = a["agent_releases_behind"]
+        # behind = further back than the allowance; where the gap cannot be counted, simply "older than latest"
+        agent_is_behind = (agent_gap > agent_allowed) if agent_gap is not None else currency.behind(a.get("agent_version"), agent_ref)
         installed = comp_sets.get(r.source_id)
         # compared: every component this device reports that has a latest (entered or derived), plus
         # any with an entered latest that the device does not report at all
@@ -920,12 +931,12 @@ def trend_agent_currency(page: Page = Depends(), q: str = "", state: str = "out_
             "agent_version": a.get("agent_version"), "agent_version_status": a.get("agent_version_status"),
             "agent_out_of_date_since": a.get("agent_out_of_date_since"), "agent_verdict": agent,
             "agent_latest_entered": agent_ref, "agent_latest_source": agent_latest["source"],
-            "agent_behind_entered": currency.behind(a.get("agent_version"), agent_ref),
+            "agent_behind_entered": agent_is_behind, "agent_versions_allowed_behind": agent_allowed,
             "component_versions_known": installed is not None, "tracked_components": tracked,
             "component_versions_allowed_behind": allowed,
             "components_behind_entered": sum(1 for c in tracked if c["behind"]) if installed is not None and tracked else None,
             "agent_release": a.get("agent_release"), "agent_release_latest": a.get("agent_release_latest"),
-            "agent_releases_behind": a.get("agent_releases_behind"),
+            "agent_releases_behind": agent_gap,
             "component_version": a.get("component_version"), "components_updated_at": a.get("components_updated_at"),
             "components_out_of_date_since": a.get("components_out_of_date_since"), "components_verdict": comp,
             "trend_last_connected_at": a.get("last_connected_at"),

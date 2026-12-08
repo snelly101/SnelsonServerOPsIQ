@@ -420,7 +420,8 @@ def test_trend_agent_currency_screen_data(client):
     assert by["COMP-OFFLINE"]["components_verdict"] == "offline" and by["COMP-SEEN-BY-NINJA"]["components_verdict"] == "overdue"
     assert by["COMP-SEEN-BY-NINJA"]["ninjaone_last_contact_at"] and by["AGENT-OVERDUE"]["asset_name"] == "AGENT-OVERDUE"
     assert body["summary"]["agent_overdue"] == 1 and body["summary"]["components_overdue"] == 1
-    assert body["summary"]["allowances"]["server"] == {"agent_days": 7, "component_hours": 48, "component_versions_behind": 2}
+    assert body["summary"]["allowances"]["server"] == {"agent_days": 7, "component_hours": 48, "component_versions_behind": 2,
+                                                         "agent_versions_behind": 2}
 
     # tolerances are changed in the app, separately for servers and workstations
     with session_scope() as s:
@@ -485,3 +486,20 @@ def test_trend_agent_currency_screen_data(client):
     assert over["agent_latest_source"] == "entered" and over["agent_behind_entered"] is False and over["components_behind_entered"] == 0
     smart = next(c for c in client.get("/api/security/trend-components").json()["items"] if c["name"] == "Smart Scan Agent Pattern")
     assert smart["latest_entered"] == "19.801.00" and smart["latest_derived"] == "19.845.00" and smart["latest_source"] == "entered"
+
+    # Seen live: Trend said "latest version" for an agent on 202610 while 202612 was on offer, and the screen
+    # showed that as behind with "0 releases behind". Monthly releases are now counted from the installed
+    # version against what Trend offers, with an N-x allowance like the components.
+    client.put("/api/settings/trend_reference_versions", json={"value": {}})
+    client.put("/api/settings/trend_currency", json={"value": {}})
+    with session_scope() as s:
+        for r in s.query(SourceRecord).filter(SourceRecord.kind == "endpoint"):
+            v = {"AGENT-OVERDUE": "202610", "AGENT-RECENT": "202609"}.get(r.name, "202612")
+            r.attributes = {**r.attributes, "agent_version": v, "agent_release": "n", "agent_release_latest": "202612",
+                            "agent_releases_behind": 0}
+    by = {i["name"]: i for i in client.get("/api/security/trend-agents?page_size=50&state=all").json()["items"]}
+    two, three = by["AGENT-OVERDUE"], by["AGENT-RECENT"]
+    assert (two["agent_latest_entered"], two["agent_latest_source"], two["agent_releases_behind"], two["agent_behind_entered"]) == \
+        ("202612", "offered", 2, False)   # two releases behind: inside N-2
+    assert (three["agent_releases_behind"], three["agent_behind_entered"]) == (3, True)
+    assert by["CURRENT"]["agent_releases_behind"] == 0 and by["CURRENT"]["agent_behind_entered"] is False
