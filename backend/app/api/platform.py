@@ -253,6 +253,7 @@ SETTING_KEYS = {
     "daily_review": "Daily review reminder",
     "vdi": "Name-identified devices (VDI desktops): computer-name prefixes",
     "trend_currency": "Endpoint protection: how long an agent or its components may be out of date before it is reported",
+    "trend_reference_versions": "Endpoint protection: the latest agent and component versions to compare devices against",
 }
 
 
@@ -261,6 +262,7 @@ def get_settings_all(user: User = Depends(read), db: Session = Depends(get_db)):
     rows = {s.key: s.value for s in db.execute(select(SystemSetting).where(SystemSetting.key.in_(SETTING_KEYS))).scalars()}
     from app.engines import currency
     rows["trend_currency"] = currency.settings(db)  # always complete: stored values over the defaults
+    rows["trend_reference_versions"] = currency.reference(db)
     return {k: {"description": d, "value": rows.get(k, {})} for k, d in SETTING_KEYS.items()}
 
 
@@ -296,6 +298,12 @@ def put_setting(key: str, body: SettingIn, user: User = Depends(require("setting
         from app.engines import currency
         try:
             body.value = currency.validate(body.value)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+    if key == "trend_reference_versions":
+        from app.engines import currency
+        try:
+            body.value = currency.validate_reference(body.value)
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
     cur = db.get(SystemSetting, key)

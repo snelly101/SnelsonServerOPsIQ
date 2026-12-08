@@ -87,6 +87,7 @@ class TrendConfig(BaseConfig):
     # Endpoints with outdated components get one extra request each for the component update time.
     component_detail_limit: int = 500
     component_detail_recent_days: int = 14  # ...and only for endpoints that connected this recently
+    component_inventory_limit: int = 5000  # most endpoints read per 'Component versions' collection
 
     @field_validator("region")
     @classmethod
@@ -126,6 +127,8 @@ class TrendVisionOneConnector(Connector):
                      capability_key="endpoints.inventory"),
         CategorySpec("workbench_alerts", "Workbench alerts", kinds=("workbench_alert",),
                      capability_key="workbench.alerts"),
+        CategorySpec("component_versions", "Component versions", kinds=("endpoint_components",),
+                     default_interval_minutes=360, capability_key="endpoints.component_versions"),
     )
     capability_matrix = (
         Capability("endpoints.inventory", "Endpoint inventory, agent version, last connection, agent and "
@@ -143,9 +146,11 @@ class TrendVisionOneConnector(Connector):
                    "Trend returns a serial number for Windows devices only and no MAC address. Non-Windows "
                    "endpoints can therefore only be matched to other platforms by name."),
         Capability("endpoints.component_versions", "Agent and pattern / engine component currency",
-                   CapabilityStatus.LIMITED,
-                   "Trend's own verdicts are stored (agentVersionStatus, eppAgent.componentVersion, component "
-                   "update status). Individual pattern versions are not stored."),
+                   CapabilityStatus.SUPPORTED,
+                   "Trend's own verdicts (agentVersionStatus, eppAgent.componentVersion) plus, for endpoints that "
+                   "connected recently, the version and update time of every pattern and engine - one request "
+                   "per endpoint (GET /v3.0/endpointSecurity/endpoints/{id}), collected every few hours. Trend "
+                   "publishes no 'latest' version: the reference to compare against is entered in System Settings."),
         Capability("workbench.alerts", "Workbench alerts (open, in progress, closed)", CapabilityStatus.SUPPORTED,
                    "GET /v3.0/workbench/alerts (role permission: Workbench - View, filter, and search). "
                    "Metadata only. Trend returns at most 10 alerts per page."),
@@ -429,6 +434,8 @@ class TrendVisionOneConnector(Connector):
             return await self._endpoints()
         if category == "workbench_alerts":
             return await self._alerts()
+        if category == "component_versions":
+            return await self._component_versions()
         raise CapabilityUnsupported(f"Trend Vision One connector has no category '{category}'")
 
     # ------------------------------------------------------------------ endpoints
@@ -547,6 +554,62 @@ class TrendVisionOneConnector(Connector):
                 r.attributes["agent_releases_behind"] = len(releases) - 1 - releases.index(mine)
             elif mine and (m := _RELATIVE_RELEASE.fullmatch(mine.strip().lower())):
                 r.attributes["agent_releases_behind"] = int(m.group(1) or 0)  # "n" = latest, "n-2" = two behind
+
+    async def _component_versions(self) -> CategoryResult:
+        """Version and update time of every pattern and engine, per endpoint.
+
+        The endpoint list does not carry them, so this costs one request per endpoint; it therefore runs on
+        its own slower schedule and only for endpoints that connected recently (an offline machine's
+        versions cannot change). One record per endpoint, keyed by the same agent GUID as its endpoint record."""
+        cfg: TrendConfig = self.config  # type: ignore[assignment]
+        res = CategoryResult()
+        items, _total = await self._paged("/v3.0/endpointSecurity/endpoints", "Endpoint Inventory - View",
+                                          {"top": str(cfg.page_size)})
+        cutoff = (datetime.now(UTC) - timedelta(days=cfg.component_detail_recent_days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        recent: list[tuple[str, str, str]] = []
+        for raw in items:
+            guid = _s(raw.get("agentGuid"))
+            epp = raw.get("eppAgent") if isinstance(raw.get("eppAgent"), dict) else {}
+            edr = raw.get("edrSensor") if isinstance(raw.get("edrSensor"), dict) else {}
+            seen = max((t for t in (ts(epp.get("lastConnectedDateTime")), ts(edr.get("lastConnectedDateTime"))) if t), default="")
+            if guid and seen >= cutoff:
+                recent.append((seen, guid, _s(raw.get("endpointName")) or ""))
+        recent.sort(reverse=True)
+        todo, over = recent[:cfg.component_inventory_limit], max(len(recent) - cfg.component_inventory_limit, 0)
+        sem = asyncio.Semaphore(4)
+        failed = 0
+
+        async def one(guid: str, name: str) -> None:
+            nonlocal failed
+            async with sem:
+                try:
+                    body = await self._get(f"{self._base}/v3.0/endpointSecurity/endpoints/{guid}", "Endpoint Inventory - View")
+                except IntegrationError:
+                    failed += 1
+                    return
+            epp = body.get("eppAgent") if isinstance(body.get("eppAgent"), dict) else {}
+            comps: dict[str, dict[str, Any]] = {}
+            for kind in ("patterns", "engines"):
+                for x in epp.get(kind) or []:
+                    cname = _s(x.get("name")) if isinstance(x, dict) else None
+                    if cname:
+                        comps[cname] = {"version": _s(x.get("version")), "updated_at": ts(x.get("updatedDateTime")),
+                                        "kind": kind[:-1]}
+            times = [c["updated_at"] for c in comps.values() if c["updated_at"]]
+            res.records.append(Record(
+                kind="endpoint_components", source_id=guid, name=name,
+                attributes={"components": comps, "component_count": len(comps),
+                            "newest_update_at": max(times) if times else None,
+                            "oldest_update_at": min(times) if times else None}))
+
+        await asyncio.gather(*(one(g, n) for _seen, g, n in todo))
+        res.records.sort(key=lambda r: r.source_id)
+        note = f"Component versions read for {len(res.records)} endpoint(s) that connected in the last " \
+               f"{cfg.component_detail_recent_days} days"
+        if failed or over:
+            note += f"; {failed} request(s) failed, {over} over the limit of {cfg.component_inventory_limit}"
+        res.warnings.append(note + ".")
+        return res
 
     async def _component_update_times(self, res: CategoryResult) -> None:
         """When were the components last updated? The endpoint list only says *outdated*; the date is on

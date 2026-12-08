@@ -332,3 +332,30 @@ async def test_latest_release_is_optional_when_the_permission_is_missing():
     assert len(res.records) == 1 and res.records[0].attributes["agent_release"] == "202406"
     assert res.records[0].attributes["agent_release_latest"] is None and res.records[0].attributes["agent_releases_behind"] is None
     assert any("Version Control Policies" in w for w in res.warnings)
+
+
+async def test_component_versions_are_read_per_recently_connected_endpoint():
+    from datetime import UTC, datetime, timedelta
+    now = datetime.now(UTC)
+
+    def ep(n: int, days_ago: int | None) -> dict[str, Any]:
+        e: dict[str, Any] = {"agentGuid": f"aaaaaaaa-1111-2222-3333-{n:012d}", "endpointName": f"PC-{n}", "eppAgent": {}}
+        if days_ago is not None:
+            e["eppAgent"]["lastConnectedDateTime"] = (now - timedelta(days=days_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        return e
+    detail = {"eppAgent": {"patterns": [{"id": "1", "name": "Smart Scan Agent Pattern", "version": "19.801.00", "updatedDateTime": "2026-12-01T08:00:00Z"},
+                                        {"id": "2", "name": "Behavior Monitoring Pattern", "version": "2.5", "updatedDateTime": "2026-11-10T08:00:00Z"},
+                                        {"id": "3", "version": "1.0"}],
+                           "engines": [{"id": "9", "name": "Virus Scan Engine", "version": "22.610.1004", "updatedDateTime": "2026-10-01T00:00:00Z"}]}}
+    conn, seen = make({EP: {"items": [ep(1, 0), ep(2, 3), ep(3, 40), ep(4, None)]},
+                       EP + "/aaaaaaaa-1111-2222-3333-000000000001": detail,
+                       EP + "/aaaaaaaa-1111-2222-3333-000000000002": httpx.Response(500, json={})})
+    await conn.authenticate()
+    res = await conn.collect("component_versions", None, True)
+    assert [r.source_id[-1] for r in res.records] == ["1"]  # 3 and 4 have not connected recently: not requested
+    assert not any(r.url.path.endswith("0003") or r.url.path.endswith("0004") for r in seen)
+    a = res.records[0].attributes
+    assert a["components"]["Smart Scan Agent Pattern"] == {"version": "19.801.00", "updated_at": "2026-12-01T08:00:00Z", "kind": "pattern"}
+    assert a["components"]["Virus Scan Engine"]["kind"] == "engine" and a["component_count"] == 3  # the unnamed one is left out
+    assert (a["newest_update_at"], a["oldest_update_at"]) == ("2026-12-01T08:00:00Z", "2026-10-01T00:00:00Z")
+    assert any("1 request(s) failed" in w for w in res.warnings)

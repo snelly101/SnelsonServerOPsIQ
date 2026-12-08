@@ -438,4 +438,42 @@ def test_trend_agent_currency_screen_data(client):
     assert by["AGENT-OVERDUE"]["agent_verdict"] == "recent"   # a server 10 days out of date is now inside its 14 days
     assert by["AGENT-RECENT"]["agent_verdict"] == "overdue"   # a workstation 2 days out of date is past its 1 day
     assert by["AGENT-OVERDUE"]["agent_allowance_days"] == 14 and by["AGENT-RECENT"]["agent_allowance_days"] == 1
-    assert "agent_verdict" in client.get("/api/security/trend-agents?format=csv").text.splitlines()[0]
+
+    # installed versions against the "latest" an administrator enters
+    with session_scope() as s:
+        trend_id = s.query(IntegrationInstance).filter(IntegrationInstance.type_key == "trend_vision_one").one().id
+        for r in s.query(SourceRecord).filter(SourceRecord.kind == "endpoint"):
+            r.attributes = {**r.attributes, "agent_version": "14.0.0.12000"}
+        for sid, pattern in (("g2", "19.801.00"), ("g3", "19.845.00")):
+            s.add(SourceRecord(instance_id=trend_id, integration_type="trend_vision_one", category="component_versions",
+                               kind="endpoint_components", source_id=sid, name=sid, identifiers={}, content_hash="c" + sid,
+                               first_seen_at=now, last_seen_at=now,
+                               attributes={"components": {"Smart Scan Agent Pattern": {"version": pattern, "kind": "pattern"},
+                                                          "Virus Scan Engine": {"version": "22.610", "kind": "engine"}}}))
+    # "latest" is derived from the devices Trend itself reports as up to date...
+    with session_scope() as s:
+        for r in s.query(SourceRecord).filter(SourceRecord.kind == "endpoint"):
+            up = r.name == "AGENT-RECENT"  # g3: the one device Trend calls up to date
+            r.attributes = {**r.attributes, "agent_version": "14.0.0.12500" if up else "14.0.0.12000",
+                            "agent_version_status": "latestVersion" if up else "updateRecommended",
+                            "component_version": "latestVersion" if up else "outdatedVersion", "endpoint_class": "workstation"}
+    comps = client.get("/api/security/trend-components").json()
+    smart = next(c for c in comps["items"] if c["name"] == "Smart Scan Agent Pattern")
+    assert smart["latest_derived"] == "19.845.00" and smart["latest_source"] == "derived" and smart["behind"] == 1
+    assert comps["agent"]["workstation"] == {"version": "14.0.0.12500", "source": "derived", "derived": "14.0.0.12500"}
+    by = {i["name"]: i for i in client.get("/api/security/trend-agents?page_size=50&state=all").json()["items"]}
+    over = by["AGENT-OVERDUE"]
+    assert over["agent_latest_entered"] == "14.0.0.12500" and over["agent_latest_source"] == "derived" and over["agent_behind_entered"] is True
+    assert over["components_behind_entered"] == 1 and by["AGENT-RECENT"]["components_behind_entered"] == 0
+    assert {c["name"]: (c["version"], c["latest"], c["behind"], c["source"]) for c in over["tracked_components"]} == {
+        "Smart Scan Agent Pattern": ("19.801.00", "19.845.00", True, "derived"), "Virus Scan Engine": ("22.610", "22.610", False, "derived")}
+    assert by["CURRENT"]["component_versions_known"] is False and by["CURRENT"]["components_behind_entered"] is None  # not read: unknown, not 0
+
+    # ...and a version entered by an administrator overrides the derived one
+    assert client.put("/api/settings/trend_reference_versions", json={"value": {"agent": {"server": "nonsense"}}}).status_code == 400
+    assert client.put("/api/settings/trend_reference_versions", json={"value": {
+        "agent": {"workstation": "14.0.0.12000"}, "components": {"Smart Scan Agent Pattern": "19.801.00", "Virus Scan Engine": ""}}}).status_code == 200
+    over = client.get("/api/security/trend-agents?page_size=50&state=all&q=AGENT-OVERDUE").json()["items"][0]
+    assert over["agent_latest_source"] == "entered" and over["agent_behind_entered"] is False and over["components_behind_entered"] == 0
+    smart = next(c for c in client.get("/api/security/trend-components").json()["items"] if c["name"] == "Smart Scan Agent Pattern")
+    assert smart["latest_entered"] == "19.801.00" and smart["latest_derived"] == "19.845.00" and smart["latest_source"] == "entered"

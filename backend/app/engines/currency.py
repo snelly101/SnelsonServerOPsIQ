@@ -69,3 +69,50 @@ def verdict(out_of_date: Any, since: datetime | None, last_live: datetime | None
     if last_live is not None and (now - last_live).total_seconds() > grace_days * 86400:
         return "offline"
     return "overdue"
+
+
+# ----------------------------------------------------------------------------- reference versions
+# Trend publishes no "latest version" to compare against, so the latest is entered by an
+# administrator: one agent version per device class, and a version for any pattern / engine they
+# want compared. Nothing is compared for a component without an entered reference.
+REFERENCE_KEY = "trend_reference_versions"
+
+
+def reference(s: Session) -> dict[str, Any]:
+    row = s.get(SystemSetting, REFERENCE_KEY)
+    v = row.value if row and isinstance(row.value, dict) else {}
+    agent = v.get("agent") if isinstance(v.get("agent"), dict) else {}
+    comps = v.get("components") if isinstance(v.get("components"), dict) else {}
+    return {"agent": {c: str(agent.get(c) or "").strip() for c in CLASSES},
+            "components": {str(k): str(x).strip() for k, x in comps.items() if str(x or "").strip()}}
+
+
+def validate_reference(value: dict) -> dict[str, Any]:
+    from app.engines.checks import version_tuple
+    agent = value.get("agent") if isinstance(value.get("agent"), dict) else {}
+    comps = value.get("components") if isinstance(value.get("components"), dict) else {}
+    if len(comps) > 200:
+        raise ValueError("at most 200 component reference versions")
+    out: dict[str, Any] = {"agent": {}, "components": {}}
+    for c in CLASSES:
+        v = str(agent.get(c) or "").strip()
+        if v and (len(v) > 64 or version_tuple(v) is None):
+            raise ValueError(f"{c} agent version must contain a version number, e.g. 14.0.0.13500 or 202610")
+        out["agent"][c] = v
+    for name, v in comps.items():
+        v = str(v or "").strip()
+        if not v:
+            continue  # cleared: stop comparing this component
+        if len(str(name)) > 200 or len(v) > 64 or version_tuple(v) is None:
+            raise ValueError(f"reference version for '{name}' must contain a version number")
+        out["components"][str(name)] = v
+    return out
+
+
+def behind(installed: Any, latest: Any) -> bool | None:
+    """True when ``installed`` is older than the entered ``latest``; None when either is unknown."""
+    from app.engines.checks import version_tuple
+    a, b = version_tuple(installed), version_tuple(latest)
+    if a is None or b is None or not str(latest or "").strip():
+        return None
+    return a < b

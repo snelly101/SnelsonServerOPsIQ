@@ -115,3 +115,13 @@ by a version control policy is compliant with that policy.
 Trend has not classed are listed with workstations). The allowances are set per class under *System
 Settings → Endpoint protection: update allowances* - agent in days, components in hours, defaults 7
 days and 48 hours - and apply to the screens at once and to issues at the next check evaluation.
+
+**Version numbers.** The *Component versions* category reads the version and update time of every
+pattern and engine per endpoint (`GET /v3.0/endpointSecurity/endpoints/{id}`), every six hours and
+only for endpoints that connected in the last 14 days - one request each, capped by
+`component_inventory_limit` (default 5000). Trend publishes no "latest" figure, so it is worked out: the
+highest agent version among endpoints Trend marks `latestVersion` (per device class), and the highest
+version of each component among endpoints whose components Trend marks `latestVersion`. A version
+entered under *System Settings → Endpoint protection: latest versions* overrides the worked-out one. The screens show installed
+against entered and highlight devices that are behind. This comparison is information only and does
+not change which devices raise issues.

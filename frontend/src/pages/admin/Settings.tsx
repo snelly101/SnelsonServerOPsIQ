@@ -22,9 +22,15 @@ export function Settings() {
   const [hour, setHour] = useState("14");
   const [vdiPrefixes, setVdiPrefixes] = useState("");
   const [vdiDays, setVdiDays] = useState("7");
+  const comps = useQuery<any>({ queryKey: ["/security/trend-components"], queryFn: () => api.get("/security/trend-components") });
+  const [refAgent, setRefAgent] = useState({ server: "", workstation: "" });
+  const [refComp, setRefComp] = useState<Record<string, string>>({});
   const [cur, setCur] = useState({ server_agent: "7", server_comp: "48", workstation_agent: "7", workstation_comp: "48" });
   useEffect(() => {
     if (!q.data) return;
+    const rv = q.data.trend_reference_versions?.value ?? {};
+    setRefAgent({ server: rv.agent?.server ?? "", workstation: rv.agent?.workstation ?? "" });
+    setRefComp({ ...(rv.components ?? {}) });
     const tc = q.data.trend_currency?.value ?? {};
     setCur({ server_agent: String(tc.server?.agent_days ?? 7), server_comp: String(tc.server?.component_hours ?? 48),
       workstation_agent: String(tc.workstation?.agent_days ?? 7), workstation_comp: String(tc.workstation?.component_hours ?? 48) });
@@ -122,6 +128,44 @@ export function Settings() {
                 <p className="text-xs text-fg-muted">Changes apply to the screens immediately and to issues at the next check evaluation (within a few minutes). Devices Trend has not classed as server or workstation use the workstation allowance.</p>
                 {edit && <div className="flex justify-end"><Button variant="primary" loading={act.busy} disabled={curBad(cur.server_agent, 365) || curBad(cur.workstation_agent, 365) || curBad(cur.server_comp, 8760) || curBad(cur.workstation_comp, 8760)}
                   onClick={() => put("trend_currency", { server: { agent_days: Number(cur.server_agent), component_hours: Number(cur.server_comp) }, workstation: { agent_days: Number(cur.workstation_agent), component_hours: Number(cur.workstation_comp) } }, "Update allowances saved")}>Save</Button></div>}
+              </div>
+            </Card>
+            <Card>
+              <CardHeader title="Endpoint protection: latest versions"
+                description="Trend does not publish a “latest version”, so OpsIQ works it out: the version run by the devices Trend itself reports as up to date. The Endpoint Protection screens show each device’s installed version next to it and highlight devices that are behind. Enter a version here only to override what was worked out; leave a field empty to use the worked-out value." />
+              <div className="p-3.5 space-y-3">
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <Field label="Latest agent version – servers" hint={`Worked out: ${comps.data?.agent?.server?.derived ?? "not known yet"}`}>{(i) => <Input id={i} disabled={!edit} placeholder={comps.data?.agent?.server?.derived ?? ""} value={refAgent.server} onChange={(e) => setRefAgent({ ...refAgent, server: e.target.value })} />}</Field>
+                  <Field label="Latest agent version – workstations" hint={`Worked out: ${comps.data?.agent?.workstation?.derived ?? "not known yet"}`}>{(i) => <Input id={i} disabled={!edit} placeholder={comps.data?.agent?.workstation?.derived ?? ""} value={refAgent.workstation} onChange={(e) => setRefAgent({ ...refAgent, workstation: e.target.value })} />}</Field>
+                </div>
+                <div>
+                  <div className="mb-1 text-sm font-medium">Components (patterns and engines)</div>
+                  {comps.isLoading ? <p className="text-xs text-fg-muted">Loading…</p> : !(comps.data?.items ?? []).length
+                    ? <p className="text-xs text-fg-muted">No component versions have been collected yet. They are read from Trend every few hours (“Component versions” on the Trend integration) for devices that connected in the last 14 days; run that collection once and the components will be listed here.</p>
+                    : (
+                      <div className="max-h-96 overflow-auto rounded border border-border">
+                        <table className="w-full text-sm">
+                          <thead className="sticky top-0 bg-surface"><tr className="border-b border-border text-left text-xs text-fg-muted">
+                            <th scope="col" className="px-3 py-1.5 font-medium">Component</th><th scope="col" className="px-3 py-1.5 text-right font-medium">Devices</th>
+                            <th scope="col" className="px-3 py-1.5 font-medium">Latest (from up-to-date devices)</th><th scope="col" className="px-3 py-1.5 text-right font-medium">Devices behind</th><th scope="col" className="px-3 py-1.5 font-medium">Override</th>
+                          </tr></thead>
+                          <tbody>
+                            {(comps.data.items as any[]).map((c) => (
+                              <tr key={c.name} className="border-b border-border/60 last:border-b-0">
+                                <td className="px-3 py-1">{c.name}{c.kind && <span className="ml-1.5 text-2xs text-fg-subtle">{c.kind}</span>}</td>
+                                <td className="px-3 py-1 text-right tabular">{c.devices}</td>
+                                <td className="px-3 py-1 tabular">{c.latest_derived ?? <span className="text-fg-subtle" title={c.highest_seen ? `No up-to-date device reports this component. Highest version seen on any device: ${c.highest_seen}` : undefined}>not known</span>}</td>
+                                <td className="px-3 py-1 text-right tabular">{c.behind ?? "—"}</td>
+                                <td className="px-3 py-1"><Input aria-label={`Latest version of ${c.name}`} className="h-7 w-40" disabled={!edit} placeholder={c.latest_derived ?? c.highest_seen ?? ""} value={refComp[c.name] ?? ""} onChange={(e) => setRefComp({ ...refComp, [c.name]: e.target.value })} /></td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>)}
+                  <p className="mt-1.5 text-xs text-fg-muted">“Latest” is the highest version among devices whose components Trend reports as up to date. “Devices behind” counts devices on an older version. An override is only needed if that value is wrong for your policy.</p>
+                </div>
+                {edit && <div className="flex justify-end"><Button variant="primary" loading={act.busy}
+                  onClick={() => act.run(() => api.put("/settings/trend_reference_versions", { value: { agent: refAgent, components: refComp } }), "Latest versions saved", ["/settings", "/security/trend-components"])}>Save</Button></div>}
               </div>
             </Card>
             <Card>
