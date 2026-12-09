@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from app.core import audit
 from app.core.crypto import encrypt_secrets
@@ -30,6 +30,7 @@ from app.models import (
     AssetMatchingRule,
     AssuranceResult,
     CheckDefinition,
+    CheckPolicyVersion,
     CollectionRun,
     Exclusion,
     IntegrationInstance,
@@ -185,6 +186,67 @@ def test_the_shipped_component_check_measures_from_first_seen_out_of_date():
     assert by[COMPONENT_CHECK]["spec"]["since_fields"] == ["components_out_of_date_since"]
     # the revision is what carries the corrected definition to an installation that already has the check
     assert by[COMPONENT_CHECK]["revision"] >= 4 and by[AGENT_CHECK]["revision"] >= 4
+
+
+def _component_check_as_an_older_release_left_it(history: list[tuple[str, dict]], revision: int, system_version: int | None) -> None:
+    """Put the component check, its version history and the stored revision back to how an earlier release
+    left them. ``history``: one (who, spec) per version, oldest first."""
+    with session_scope() as s:
+        c = s.execute(select(CheckDefinition).where(CheckDefinition.key == COMPONENT_CHECK)).scalar_one()
+        s.execute(text("alter table check_policy_versions disable trigger user"))  # test-only rewind of history
+        s.execute(text("delete from check_policy_versions where check_id = :c"), {"c": c.id})
+        s.execute(text("alter table check_policy_versions enable trigger user"))
+        for n, (who, spec) in enumerate(history, start=1):
+            s.add(CheckPolicyVersion(check_id=c.id, version=n, actor=who, snapshot={"spec": spec, "applicability": []}))
+        c.spec, c.applicability, c.version = history[-1][1], [], len(history)
+        for key, value in (("checks.builtin_revisions", revision), ("checks.builtin_versions", system_version)):
+            row = s.get(SystemSetting, key)
+            row.value = {**{k: v for k, v in (row.value or {}).items() if k != COMPONENT_CHECK},
+                         **({COMPONENT_CHECK: value} if value is not None else {})}
+
+
+def _component_check_after_an_upgrade() -> dict:
+    with session_scope() as s:
+        checks.seed_default_checks(s)
+    with session_scope() as s:
+        return dict(s.execute(select(CheckDefinition.spec).where(CheckDefinition.key == COMPONENT_CHECK)).scalar_one())
+
+
+def test_the_corrected_component_check_reaches_an_installation_whatever_its_history():
+    """Found by rehearsing the upgrade on a database built by the previous release: the corrected check did
+    not arrive. 'Has an administrator edited this?' was answered by comparing a version number with a
+    revision number, which only agree on an installation that started at revision 1 - so anywhere else the
+    check was taken to be edited and kept measuring from the last update of any component."""
+    from app.integrations.connectors.trend_vision_one import TrendVisionOneConnector
+    shipped = next(c for c in TrendVisionOneConnector.default_checks if c["key"] == COMPONENT_CHECK)["spec"]
+    corrected = ["components_out_of_date_since"]
+    old = {**shipped, "since_fields": ["components_updated_at", "components_out_of_date_since"]}  # revision 3
+    system, update = "system", "system (built-in definition update)"
+
+    # first installed at revision 3 and never touched since
+    _component_check_as_an_older_release_left_it([(system, old)], revision=3, system_version=None)
+    assert _component_check_after_an_upgrade() == shipped
+    # already upgraded once by the first build of this release, which recorded revision 4 but kept the old spec
+    _component_check_as_an_older_release_left_it([(system, old), (update, old)], revision=4, system_version=2)
+    assert _component_check_after_an_upgrade() == shipped
+    # an administrator added a policy to the check (a new version, but the definition is still as shipped)
+    _component_check_as_an_older_release_left_it([(system, old), ("Sam Admin", old)], revision=3, system_version=None)
+    assert _component_check_after_an_upgrade() == shipped
+
+    # an administrator changed what the check tests: their definition is kept, the time field is still corrected
+    theirs = {**old, "warning": [], "critical": ["outdatedVersion"]}
+    _component_check_as_an_older_release_left_it([(system, old), ("Sam Admin", theirs)], revision=3, system_version=None)
+    assert _component_check_after_an_upgrade() == {**theirs, "since_fields": corrected}
+    # ...and stays theirs at every later release, even after the system has updated the check in between
+    _component_check_as_an_older_release_left_it([(system, old), ("Sam Admin", theirs), (update, theirs)], revision=4, system_version=3)
+    assert _component_check_after_an_upgrade() == {**theirs, "since_fields": corrected}
+    # a time field they chose themselves is not replaced
+    own = {**old, "since_fields": ["last_scanned_at"]}
+    _component_check_as_an_older_release_left_it([(system, old), ("Sam Admin", own)], revision=3, system_version=None)
+    assert _component_check_after_an_upgrade() == own
+    # nothing more to do on the next start
+    with session_scope() as s:
+        assert checks.seed_default_checks(s) == 0
 
 
 # ----------------------------------------------------------------------------- 3: reverts that stick

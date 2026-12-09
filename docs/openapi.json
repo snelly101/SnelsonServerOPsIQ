@@ -685,6 +685,7 @@
      "settings"
     ],
     "summary": "Put Setting",
+    "description": "Save part or all of a setting. What is sent is checked and merged into what is stored: a value\nthat is not sent keeps its current value, so saving one figure never resets the others. A value of\nthe wrong kind is refused - these settings are read by every collection and every correlation run,\nand one that cannot be understood must never be stored.",
     "operationId": "put_setting_api_settings__key__put",
     "parameters": [
      {
@@ -2515,6 +2516,7 @@
      "records"
     ],
     "summary": "List Records",
+    "description": "``exempt_check`` = a check key: leave out the records exempted from that check (see ``/records/breakdown``).",
     "operationId": "list_records_api_records_get",
     "parameters": [
      {
@@ -2608,6 +2610,26 @@
         }
        ],
        "title": "Unlinked"
+      }
+     },
+     {
+      "name": "exclude_vdi",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "boolean",
+       "default": false,
+       "title": "Exclude Vdi"
+      }
+     },
+     {
+      "name": "exempt_check",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "default": "",
+       "title": "Exempt Check"
       }
      },
      {
@@ -2725,7 +2747,7 @@
      "records"
     ],
     "summary": "Record Breakdown",
-    "description": "Group current records by one attribute (e.g. compliance_state) - for summary tiles and charts.",
+    "description": "Group current records by one attribute (e.g. compliance_state) - for summary tiles and charts.\n``exclude_vdi`` leaves out name-identified (VDI) devices, as the platform's checks do.\n``exempt_check`` = a check key: leave out the records an engineer has exempted from that check, so a\ntile about a condition counts the same devices as the check that reports it.",
     "operationId": "record_breakdown_api_records_breakdown_get",
     "parameters": [
      {
@@ -2782,6 +2804,26 @@
        "type": "string",
        "default": "",
        "title": "Asset Type"
+      }
+     },
+     {
+      "name": "exclude_vdi",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "boolean",
+       "default": false,
+       "title": "Exclude Vdi"
+      }
+     },
+     {
+      "name": "exempt_check",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "default": "",
+       "title": "Exempt Check"
       }
      }
     ],
@@ -3651,6 +3693,22 @@
         }
        ],
        "title": "Has Ticket"
+      }
+     },
+     {
+      "name": "acknowledged",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "boolean"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Acknowledged"
       }
      },
      {
@@ -4563,6 +4621,209 @@
     }
    }
   },
+  "/api/security/trend-agents": {
+   "get": {
+    "tags": [
+     "security"
+    ],
+    "summary": "Trend Agent Currency",
+    "description": "One row per Trend endpoint: is the agent current, are the protection components current, and\nhas the device been online (in Trend or NinjaOne) long enough to have updated.\n\n``endpoint_class`` narrows to ``server`` or ``workstation``. ``hide_recent`` leaves out anything\nstill inside its allowance and ``hide_offline`` devices that have not been online within it.\nAllowances are per device class (System Settings). With both set, the rows are exactly what the\ntwo endpoint-protection checks report: the verdicts come from the same code the checks use\n(``engines.currency.assess_agent`` / ``assess_components``).\n\n``focus`` = ``agent`` or ``components`` makes the list about that one thing: a device is listed, and\nthe two \"hide\" options apply, according to its agent alone or its components alone.\n\n``agent_problem`` / ``components_problem`` / ``agent_eol`` narrow the list to devices with that\nproblem (any of the ones asked for): an agent, or components, out of date beyond the allowance and\nonline - what the check reports - or an agent Trend reports as end of life.",
+    "operationId": "trend_agent_currency_api_security_trend_agents_get",
+    "parameters": [
+     {
+      "name": "q",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "default": "",
+       "title": "Q"
+      }
+     },
+     {
+      "name": "state",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "default": "out_of_date",
+       "title": "State"
+      }
+     },
+     {
+      "name": "hide_recent",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "boolean",
+       "default": false,
+       "title": "Hide Recent"
+      }
+     },
+     {
+      "name": "hide_offline",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "boolean",
+       "default": false,
+       "title": "Hide Offline"
+      }
+     },
+     {
+      "name": "agent_problem",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "boolean",
+       "default": false,
+       "title": "Agent Problem"
+      }
+     },
+     {
+      "name": "components_problem",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "boolean",
+       "default": false,
+       "title": "Components Problem"
+      }
+     },
+     {
+      "name": "agent_eol",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "boolean",
+       "default": false,
+       "title": "Agent Eol"
+      }
+     },
+     {
+      "name": "focus",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "default": "",
+       "title": "Focus"
+      }
+     },
+     {
+      "name": "endpoint_class",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "default": "",
+       "title": "Endpoint Class"
+      }
+     },
+     {
+      "name": "instance_id",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string",
+         "format": "uuid"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Instance Id"
+      }
+     },
+     {
+      "name": "format",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "default": "json",
+       "title": "Format"
+      }
+     },
+     {
+      "name": "page",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "minimum": 1,
+       "default": 1,
+       "title": "Page"
+      }
+     },
+     {
+      "name": "page_size",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "maximum": 500,
+       "minimum": 1,
+       "default": 50,
+       "title": "Page Size"
+      }
+     },
+     {
+      "name": "sort",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "maxLength": 256,
+       "default": "",
+       "title": "Sort"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/security/trend-components": {
+   "get": {
+    "tags": [
+     "security"
+    ],
+    "summary": "Trend Components",
+    "description": "Every pattern / engine seen on the estate: how many devices report it, the highest version seen\n(a hint for what \"latest\" is) and the reference version entered in System Settings, if any.",
+    "operationId": "trend_components_api_security_trend_components_get",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     }
+    }
+   }
+  },
   "/api/assets": {
    "get": {
     "tags": [
@@ -4647,6 +4908,16 @@
        "type": "string",
        "default": "",
        "title": "Group"
+      }
+     },
+     {
+      "name": "same_name",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "boolean",
+       "default": false,
+       "title": "Same Name"
       }
      },
      {

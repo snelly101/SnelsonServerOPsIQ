@@ -119,6 +119,20 @@ defined centrally in `app/engines/coverage_defaults.py`, not in connectors.
 Thresholds shipped are *starting examples*; keep them conservative and do not equate
 "an update is available" with a fault.
 
+**Changing a shipped check.** A definition that is already installed is only updated when its
+`"revision"` number is raised. Name, description and remediation always follow the new revision.
+The spec and conditions follow it too unless an administrator has changed what the check tests -
+decided from the check's version history, so adding a policy or switching the check off does not
+count as an edit. An edited check keeps the administrator's definition and receives only what the
+new revision marks as needed for correctness:
+
+* `"ensure_conditions"` - applicability conditions added unless they already have one on that field;
+* `"ensure_spec"` - spec fields set where they are absent or still hold an earlier built-in value
+  (list those under `"superseded_spec"`), and left alone where the administrator set their own.
+
+Rehearse the change on a database built by the previous release before shipping it: a freshly
+seeded test database never exercises this path.
+
 ## Testing
 
 Tests live in `backend/tests/connectors/test_<type>.py` and use `httpx.MockTransport`:

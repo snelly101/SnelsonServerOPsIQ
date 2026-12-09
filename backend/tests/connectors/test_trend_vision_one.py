@@ -73,7 +73,7 @@ ALERTS = [
 ]
 
 
-def make(routes: dict[str, Any], *, region: str = "eu", key: str | None = "test-key"):
+def make(routes: dict[str, Any], *, region: str = "eu", key: str | None = "test-key", **cfg: Any):
     seen: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -90,7 +90,7 @@ def make(routes: dict[str, Any], *, region: str = "eu", key: str | None = "test-
     cls = TrendVisionOneConnector
     client = GuardedClient(set(), cloud_hosts=set(cls.cloud_hosts), transport=httpx.MockTransport(handler),
                            skip_dns_check=True, readonly_post_paths=cls.readonly_post_paths, max_retries=2)
-    conn = cls(cls.config_model(region=region), {"api_key": key} if key else {}, client, "test")
+    conn = cls(cls.config_model(region=region, **cfg), {"api_key": key} if key else {}, client, "test")
     return conn, seen
 
 
@@ -139,8 +139,17 @@ async def test_endpoints_paging_and_normalisation():
     detail = {"eppAgent": {"patterns": [{"id": "1", "name": "p", "updatedDateTime": "2026-11-20T08:00:00Z"},
                                         {"id": "2", "name": "q", "updatedDateTime": "2026-11-24T09:00:00Z"}],
                            "engines": [{"id": "9", "name": "e", "updatedDateTime": "2026-11-01T00:00:00Z"}]}}
-    conn, seen = make({EP: paged([ENDPOINTS[:2], ENDPOINTS[2:]], EP, total=5), RELEASES: RELEASE_LIST,
-                       EP + "/aaaaaaaa-1111-2222-3333-000000000002": detail})
+    routes = {EP: paged([ENDPOINTS[:2], ENDPOINTS[2:]], EP, total=5), RELEASES: RELEASE_LIST,
+              EP + "/aaaaaaaa-1111-2222-3333-000000000002": detail}
+    # The detail request is only made for an endpoint that connected recently, counted from today. The
+    # endpoints here have fixed dates, so the window is set explicitly: this test must not depend on the
+    # day it is run (it began to fail on the day its endpoint became 14 days old).
+    conn, seen = make(routes, component_detail_recent_days=0)
+    await conn.authenticate()
+    await conn.collect("endpoints", None, True)
+    assert len(seen) == 3  # not connected within the window: its components are not read
+
+    conn, seen = make(routes, component_detail_recent_days=36500)
     await conn.authenticate()
     res = await conn.collect("endpoints", None, True)
     assert res.source_reported_count == 5 and len(res.records) == 4 and len(res.rejected) == 1

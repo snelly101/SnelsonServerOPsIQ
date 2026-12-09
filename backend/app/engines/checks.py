@@ -641,9 +641,37 @@ def bump_version(s: Session, check: CheckDefinition, actor: str) -> None:
     snapshot_definition(s, check, actor)
 
 
+SYSTEM_ACTORS = ("system", "system (built-in definition update)")
+
+
+def definition_changed_by_a_person(s: Session, check: CheckDefinition) -> bool:
+    """Has an administrator changed *what the check tests* (its spec or its conditions)?
+
+    Read from the immutable version history, so the answer does not depend on which release the
+    installation started from or on what the system has done to the definition since. Adding a policy
+    or switching the check off also creates a version, but leaves the definition as shipped: that is
+    not an edit. Where the history cannot answer, the definition is taken to be the administrator's."""
+    rows = s.execute(select(CheckPolicyVersion.version, CheckPolicyVersion.actor, CheckPolicyVersion.snapshot)
+                     .where(CheckPolicyVersion.check_id == check.id).order_by(CheckPolicyVersion.version)).all()
+    if not rows:
+        return check.version != 1  # no history at all: only a definition nobody has touched is safe to replace
+    prev: tuple[int, dict] | None = None
+    for version, actor, snap in rows:
+        snap = snap if isinstance(snap, dict) else {}
+        if actor not in SYSTEM_ACTORS:
+            if prev is None or prev[0] != version - 1:
+                return True  # the version before theirs is not on record: nothing to compare with
+            if any(snap.get(k) != prev[1].get(k) for k in ("spec", "applicability")):
+                return True
+        prev = (version, snap)
+    # changed without a version being recorded (outside the application): theirs as well
+    return prev is not None and any(prev[1].get(k) != getattr(check, k) for k in ("spec", "applicability"))
+
+
 def seed_default_checks(s: Session) -> int:
-    """Insert connector-shipped and coverage check definitions that do not exist yet.
-    Existing (possibly admin-edited) definitions are never overwritten."""
+    """Insert connector-shipped and coverage check definitions that do not exist yet, and bring the
+    built-in ones up to the shipped revision. A definition an administrator has edited keeps their
+    spec and conditions; it receives only what a new release marks as needed for correctness."""
     from app.engines.coverage import COVERAGE_CHECKS
     from app.integrations.base import all_connector_classes
 
@@ -665,8 +693,7 @@ def seed_default_checks(s: Session) -> int:
             stored = revisions.get(d["key"], 1)
             if shipped > stored:
                 existing = s.execute(select(CheckDefinition).where(CheckDefinition.key == d["key"])).scalar_one()
-                # unedited = the version is still the one the system itself last produced
-                unedited = existing.version == sys_versions.get(d["key"], stored)
+                unedited = not definition_changed_by_a_person(s, existing)
                 if existing.built_in:
                     existing.name = d.get("name", existing.name)
                     existing.description = d.get("description", existing.description)
@@ -681,6 +708,14 @@ def seed_default_checks(s: Session) -> int:
                         extra = [c for c in d.get("ensure_conditions", []) if c.get("field") not in fields]
                         if extra:
                             existing.applicability = [*(existing.applicability or []), *extra]
+                        # the same for the mechanism inside the spec (never a threshold): corrected where it
+                        # is absent or still an earlier built-in value, left alone where it is their own
+                        spec = dict(existing.spec or {})
+                        for k, v in (d.get("ensure_spec") or {}).items():
+                            if k not in spec or spec[k] in (d.get("superseded_spec") or {}).get(k, []):
+                                spec[k] = v
+                        if spec != (existing.spec or {}):
+                            existing.spec = spec
                     bump_version(s, existing, "system (built-in definition update)")
                     sys_versions[d["key"]] = existing.version
                     n += 1

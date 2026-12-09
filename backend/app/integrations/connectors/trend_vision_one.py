@@ -297,7 +297,12 @@ class TrendVisionOneConnector(Connector):
             # Revision 4: the allowance runs from when OpsIQ first saw Trend report the components as
             # outdated. It used to run from the most recent update of *any* component, so a device with one
             # pattern still updating and another stuck was never reported.
-            "revision": 4,
+            # Revision 5: the same definition, issued again - revision 4 was not taken up by installations
+            # that started at a later revision or whose check carries a policy. A definition an
+            # administrator has edited keeps their spec and receives the corrected time field only.
+            "revision": 5,
+            "ensure_spec": {"since_fields": ["components_out_of_date_since"]},
+            "superseded_spec": {"since_fields": [["components_updated_at", "components_out_of_date_since"]]},
             "name": "Protection components out of date beyond their allowance",
             "description": "Trend reports the protection components (patterns / engines) as outdated and OpsIQ "
                            "has seen them that way for longer than the allowance set in System Settings (default "

@@ -656,18 +656,23 @@ def test_built_in_check_improvements_reach_existing_installs_and_respect_edits()
     """Replays this check's real history: shipped for all NinjaOne computers, later given the 90-day
     condition, later split into workstation and server checks."""
     from app.engines import checks
-    from app.models import CheckDefinition, Exclusion, SystemSetting
+    from app.models import CheckDefinition, CheckPolicyVersion, Exclusion, SystemSetting
     key, server_key = "coverage.ninjaone_endpoint_protection", "coverage.ninjaone_server_protection"
     ws = {"field": "node_class", "op": "in", "value": ["WINDOWS_WORKSTATION", "MAC"]}
 
     def rewind(applicability, version, revision):
-        """Put the database back to how an older release left it."""
+        """Put the database back to how an older release left it, version history included: shipped, then
+        the 90-day update by the system, then (version 3) the administrator's own change."""
         with session_scope() as s:
             c = s.execute(select(CheckDefinition).where(CheckDefinition.key == key)).scalar_one()
             c.applicability, c.version, c.name = applicability, version, "NinjaOne devices missing from Trend Vision One"
             s.execute(text("alter table check_policy_versions disable trigger user"))  # test-only rewind of history
             s.execute(text("delete from check_definitions where key = :k"), {"k": server_key})
+            s.execute(text("delete from check_policy_versions where check_id = :c"), {"c": c.id})
             s.execute(text("alter table check_policy_versions enable trigger user"))
+            ninety = [{"field": "last_contact_at", "op": "within_days", "value": 90}]
+            for n, who, was in ((1, "system", []), (2, "system (built-in definition update)", ninety), (3, "Sam Admin", applicability))[:version]:
+                s.add(CheckPolicyVersion(check_id=c.id, version=n, actor=who, snapshot={"spec": c.spec, "applicability": was}))
             for k, v in (("checks.builtin_revisions", revision), ("checks.builtin_versions", None)):
                 row = s.get(SystemSetting, k)
                 val = {x: y for x, y in (row.value or {}).items() if x not in (key, server_key)}
