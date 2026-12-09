@@ -1058,3 +1058,88 @@ def trend_components(user: User = Depends(read), db: Session = Depends(get_db)):
                       "latest": c["version"], "latest_source": c["source"] if c["version"] else None,
                       "behind": sum(n for v, n in e["versions"].items() if currency.behind(v, c["version"])) if c["version"] else None})
     return {"items": items, "devices_with_versions": devices, "agent": latest["agent"]}
+
+
+def _vulnerability_view(db: Session, instance_id: uuid.UUID | None, endpoint_class: str):
+    from app.engines import vulnerabilities
+    if endpoint_class not in ("", "server", "workstation"):
+        raise HTTPException(400, "endpoint_class must be 'server' or 'workstation'")
+    devices, cves = vulnerabilities.load(db, instance_id)
+    return vulnerabilities, devices, cves
+
+
+@router.get("/security/trend-vulnerabilities", tags=["security"])
+def trend_vulnerabilities(page: Page = Depends(), q: str = "", endpoint_class: str = "",
+                          min_score: int = Query(70, ge=0, le=100), hide_resolved: bool = False, hide_vdi: bool = False,
+                          instance_id: uuid.UUID | None = None, format: str = "json",
+                          user: User = Depends(read), db: Session = Depends(get_db)):
+    """The vulnerabilities Trend Vision One rates high risk, one row per CVE, for one device class.
+
+    A CVE is listed for ``endpoint_class`` (``server`` or ``workstation``) when Trend rates it high on at
+    least one device of that class. ``min_score`` narrows by Trend's risk score for the CVE (0-100, its
+    highest across all assets; 70 and above is Trend's high band) - a CVE whose score Trend did not report
+    is always kept and shown as not reported. ``hide_resolved`` leaves out devices where Trend's status
+    for the CVE is closed ("Remediated") or dismissed; ``hide_vdi`` leaves out name-identified (VDI)
+    desktops. ``summary`` counts what each of those left out, and the devices listed although their class
+    could not be established (they appear with workstations)."""
+    vulnerabilities, devices, cves = _vulnerability_view(db, instance_id, endpoint_class)
+    rows, summary = vulnerabilities.cve_rows(devices, cves, endpoint_class, min_score=min_score,
+                                             hide_resolved=hide_resolved, hide_vdi=hide_vdi, q=q)
+    rows = vulnerabilities.sort_rows(rows, page.sort, "-risk_score")
+    if format == "csv":
+        cols = ["cve_id", "risk_score", "risk_level", "cvss_score", "global_exploit_activity", "exploit_attempts", "devices",
+                "open_devices", "statuses", "oldest_first_seen_at", "first_seen_at", "published_at", "component_types",
+                "components", "affected_software", "fix_kbs", "fix_packages"]
+        return PlainTextResponse(reporting.rows_csv(rows, cols), media_type="text/csv",
+                                 headers={"Content-Disposition": 'attachment; filename="opsiq-trend-vulnerabilities.csv"'})
+    start = (page.page - 1) * page.page_size
+    return {"items": rows[start:start + page.page_size], "total": len(rows), "page": page.page,
+            "page_size": page.page_size, "summary": summary}
+
+
+@router.get("/security/trend-vulnerabilities/by-device", tags=["security"])
+def trend_vulnerable_devices(page: Page = Depends(), q: str = "", endpoint_class: str = "",
+                             min_score: int = Query(70, ge=0, le=100), hide_resolved: bool = False, hide_vdi: bool = False,
+                             instance_id: uuid.UUID | None = None, format: str = "json",
+                             user: User = Depends(read), db: Session = Depends(get_db)):
+    """The devices of one class with at least one high-risk vulnerability, one row per device: how many it
+    has, the highest score among them, how many are being actively exploited and how long the oldest has
+    been there. Same filters as ``/security/trend-vulnerabilities``. The vulnerabilities of one device are
+    read from ``/security/trend-vulnerabilities/devices?record_id=``."""
+    vulnerabilities, devices, cves = _vulnerability_view(db, instance_id, endpoint_class)
+    rows, summary = vulnerabilities.device_rows(devices, cves, endpoint_class, min_score=min_score,
+                                                hide_resolved=hide_resolved, hide_vdi=hide_vdi, q=q)
+    rows = vulnerabilities.sort_rows(rows, page.sort, "-vulnerabilities")
+    if format == "csv":
+        cols = ["device", "asset_name", "endpoint_class", "class_basis", "os_name", "vulnerabilities", "highest_risk_score",
+                "actively_exploited", "unscored", "statuses", "oldest_first_seen_at", "top_cves", "criticality",
+                "device_risk_score", "exploitable_cve_count", "last_scanned_at"]
+        return PlainTextResponse(reporting.rows_csv(rows, cols), media_type="text/csv",
+                                 headers={"Content-Disposition": 'attachment; filename="opsiq-trend-vulnerable-devices.csv"'})
+    start = (page.page - 1) * page.page_size
+    return {"items": rows[start:start + page.page_size], "total": len(rows), "page": page.page,
+            "page_size": page.page_size, "summary": summary}
+
+
+@router.get("/security/trend-vulnerabilities/devices", tags=["security"])
+def trend_vulnerability_devices(page: Page = Depends(), q: str = "", endpoint_class: str = "", cve_id: str = Query("", max_length=64),
+                                record_id: int | None = None,
+                                min_score: int = Query(70, ge=0, le=100), hide_resolved: bool = False, hide_vdi: bool = False,
+                                instance_id: uuid.UUID | None = None, format: str = "json",
+                                user: User = Depends(read), db: Session = Depends(get_db)):
+    """One row per device and CVE - which machines need which fix. Same filters as
+    ``/security/trend-vulnerabilities``; ``cve_id`` narrows to the devices one CVE affects and
+    ``record_id`` to the vulnerabilities of one device."""
+    vulnerabilities, devices, cves = _vulnerability_view(db, instance_id, endpoint_class)
+    rows, summary = vulnerabilities.pair_rows(devices, cves, endpoint_class, cve_id=cve_id, record_id=record_id, min_score=min_score,
+                                              hide_resolved=hide_resolved, hide_vdi=hide_vdi, q=q)
+    rows = vulnerabilities.sort_rows(rows, page.sort, "-risk_score" if record_id is not None else "device")
+    if format == "csv":
+        cols = ["device", "asset_name", "endpoint_class", "class_basis", "os_name", "cve_id", "risk_score", "cvss_score", "level",
+                "status", "first_seen_at", "component_type", "components", "fix_kbs", "criticality", "device_risk_score",
+                "last_scanned_at"]
+        return PlainTextResponse(reporting.rows_csv(rows, cols), media_type="text/csv",
+                                 headers={"Content-Disposition": 'attachment; filename="opsiq-trend-device-vulnerabilities.csv"'})
+    start = (page.page - 1) * page.page_size
+    return {"items": rows[start:start + page.page_size], "total": len(rows), "page": page.page,
+            "page_size": page.page_size, "summary": summary}

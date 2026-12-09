@@ -146,7 +146,53 @@ def _synth(checks: list[CheckDefinition], rnd: random.Random, now) -> dict[str, 
     return attrs
 
 
+def _trend_vulnerabilities(seed: str) -> CategoryResult:
+    """DEMO high-risk vulnerabilities in the shape the Trend connector stores them. The CVE IDs are from the
+    year 2099 so that none can be mistaken for a real one."""
+    rnd = random.Random(hashlib.sha256(f"{seed}:trend-vulnerabilities".encode()).digest())  # noqa: S311 - demo data
+    res = CategoryResult()
+    cves = [f"CVE-2099-{10000 + i}" for i in range(36)]
+    statuses = ["new"] * 6 + ["inProgress", "accepted", "mitigated", "closed", "dismissed"]
+    for n, cid in enumerate(cves):
+        windows = n % 4 != 3
+        res.records.append(Record(kind="vulnerability", source_id=cid, name=cid, attributes={
+            "demo": True, "risk_score": None if n == 35 else rnd.randint(70, 99), "risk_level": "high",
+            "cvss_score": round(rnd.uniform(6.5, 9.8), 1), "global_exploit_activity": rnd.choice(["high", "medium", "medium", "low"]),
+            "exploit_attempts": rnd.choice([0, 0, 0, 3, 40]), "affected_asset_count": rnd.randint(1, 60),
+            "first_seen_at": (utcnow() - timedelta(days=rnd.randint(2, 120))).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "published_at": (utcnow() - timedelta(days=rnd.randint(20, 400))).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "affected_software": ["demo_windows_11", "demo_browser"] if windows else ["demo_linux_package"],
+            "affected_software_count": 2 if windows else 1, "prevention_rule_count": rnd.randint(0, 3),
+            "fix_kbs": [f"KB{5090000 + n}"] if windows else [],
+            "fix_packages": [] if windows else [{"name": "demo-openssl", "distribution": "DEMO Linux 9", "version": f"3.0.{n}", "advisory": f"DEMO-SA-{n}"}]}))
+
+    def device(source_id: str, name: str, os_name: str | None, cls: str, pool: list[str], count: int) -> None:
+        picked = sorted(rnd.sample(pool, min(count, len(pool))))
+        entries = [{"cve": c, "level": "high", "status": rnd.choice(statuses), "cvss": round(rnd.uniform(6.5, 9.8), 1),
+                    "first_seen": (utcnow() - timedelta(days=rnd.randint(1, 90))).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "type": rnd.choice(["OS", "Application"]), "components": [rnd.choice(["DEMO Browser", "DEMO Runtime", "DEMO Archiver"])]}
+                   for c in picked]
+        res.records.append(Record(kind="device_vulnerabilities", source_id=source_id, name=name, attributes={
+            "demo": True, "endpoint_class": cls, "endpoint_class_basis": "os_name" if os_name else "none", "os_name": os_name,
+            "os_platform": "Windows" if os_name and "Windows" in os_name else "Linux" if os_name else None,
+            "criticality": rnd.choice(["high", "medium", "medium", "low"]), "last_scanned_at": (utcnow() - timedelta(hours=rnd.randint(1, 30))).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "device_risk_score": rnd.randint(20, 90), "exploitable_cve_count": len(entries) + rnd.randint(0, 20),
+            "vulnerability_count": len(entries), "open_vulnerability_count": sum(1 for e in entries if e["status"] not in ("closed", "dismissed")),
+            "vulnerabilities": entries}))
+
+    for i in range(N_LAPTOPS):  # the same IDs as the DEMO Trend endpoints, so most match the endpoint inventory
+        if i % 3 == 0:
+            device(_uuid("trend", i), _lt(i), "Windows 11 Enterprise", "workstation", cves[:28], rnd.randint(1, 9))
+    for i in range(0, N_VMS, 4):  # servers Trend assesses but that are not in the DEMO endpoint inventory: class from the OS
+        device(_uuid("trend-srv", i), _vm(i), "Windows Server 2022 Standard" if i % 8 else "DEMO Linux 9", "server", cves[8:], rnd.randint(1, 7))
+    device(_uuid("trend-odd", 0), "DEMO-APPLIANCE-01", None, "unknown", cves[30:], 2)  # nothing establishes its class
+    res.source_reported_count = len(res.records)
+    return res
+
+
 def _result(type_key: str, spec, checks_by_kind: dict[str, list[CheckDefinition]], seed: str) -> CategoryResult:
+    if (type_key, spec.key) == ("trend_vision_one", "vulnerabilities"):
+        return _trend_vulnerabilities(seed)
     now = utcnow()
     res = CategoryResult()
     for kind in spec.kinds:

@@ -83,9 +83,10 @@ Directory sync exposes only the tenant-level last sync time. "Privileged" means 
 **Microsoft 365** - message centre posts are not collected. Subscription "next lifecycle date"
 does not distinguish renewal from expiry.
 
-**Trend Vision One** - endpoint inventory and Workbench alerts only. Not collected:
-vulnerabilities, cloud posture, OAT detections (deliberately), policy deployment, licence
-health. The cloud provider is stored when Trend reports one, but cloud workloads are still
+**Trend Vision One** - endpoint inventory, Workbench alerts and the vulnerabilities Trend rates
+high risk (needs Cyber Risk Exposure Management; the score is per vulnerability, not per device, and
+medium and low risk ones are not collected). Not collected: cloud posture, OAT detections
+(deliberately), policy deployment, licence health. The cloud provider is stored when Trend reports one, but cloud workloads are still
 classed as servers. Trend returns a serial number for Windows devices only and no MAC address,
 so other endpoints correlate by name. The minimum agent version check ships with no threshold.
 

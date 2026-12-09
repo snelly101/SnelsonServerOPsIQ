@@ -36,7 +36,7 @@ was (or could not be) checked against.
 | Microsoft Intune | `microsoft_intune` | 4 | 12 | 14 | no |
 | NinjaOne | `ninjaone` | 6 | 8 | 9 | no |
 | Tintri Global Center | `tintri_tgc` | 4 | 8 | 10 | no |
-| Trend Vision One | `trend_vision_one` | 3 | 10 | 10 | no |
+| Trend Vision One | `trend_vision_one` | 4 | 10 | 10 | no |
 | Veeam Backup & Replication | `veeam_vbr` | 8 | 12 | 13 | no |
 | VMware vCenter | `vmware_vcenter` | 7 | 10 | 36 | no |
 | WatchGuard Cloud | `watchguard_cloud` | 1 | 11 | 2 | no |
@@ -240,7 +240,7 @@ was (or could not be) checked against.
 ## Trend Vision One (`trend_vision_one`)
 
 - **Vendor:** Trend Micro
-- **Documentation checked:** Checked against Trend's published OpenAPI document 'Vision One Public API v3.0' (supplied specification file): healthcheck/connectivity, endpointSecurity/endpoints, workbench/alerts. Documentation check only - not validated field by field against a live tenant.
+- **Documentation checked:** Checked against Trend's published OpenAPI document 'Vision One Public API v3.0' (supplied specification file): healthcheck/connectivity, endpointSecurity/endpoints, workbench/alerts, asrm/internalAssetVulnerabilities, asrm/vulnerableDevices, asrm/attackSurfaceDevices. Documentation check only - not validated field by field against a live tenant.
 - **Live validated:** no
 - **Default checks shipped:** 10
 
@@ -250,7 +250,8 @@ was (or could not be) checked against.
 |---|---|---|---|---|---|
 | `endpoints` | Endpoints | `endpoint` | yes | no | 15 |
 | `workbench_alerts` | Workbench alerts | `workbench_alert` | no | no | 15 |
-| `component_versions` | Component versions | `endpoint_components` | no | no | 360 |
+| `component_versions` | Component versions | `endpoint_components` | no | yes | 360 |
+| `vulnerabilities` | Vulnerabilities | `vulnerability`, `device_vulnerabilities` | no | no | 360 |
 
 ### Capabilities
 
@@ -262,7 +263,7 @@ was (or could not be) checked against.
 | Agent and pattern / engine component currency (`endpoints.component_versions`) | `supported` | Trend's own verdicts (agentVersionStatus, eppAgent.componentVersion) plus, for endpoints that connected recently, the version and update time of every pattern and engine - one request per endpoint (GET /v3.0/endpointSecurity/endpoints/{id}), collected every few hours. Trend publishes no 'latest' version: the reference to compare against is entered in System Settings. |
 | Workbench alerts (open, in progress, closed) (`workbench.alerts`) | `supported` | GET /v3.0/workbench/alerts (role permission: Workbench - View, filter, and search). Metadata only. Trend returns at most 10 alerts per page. |
 | Observed Attack Techniques / raw malware detection events (`oat.detections`) | `unsupported` | Deliberately not collected: high volume investigation data. Detections that matter surface as Workbench alerts. |
-| Endpoint vulnerabilities and device risk (Cyber Risk Exposure Management) (`vulnerabilities`) | `licence_required` | Read endpoints exist in the v3.0 API (/v3.0/asrm/...) but need Cyber Risk Exposure Management credits. Not implemented in this connector yet. |
+| High-risk vulnerabilities on devices (Cyber Risk Exposure Management) (`vulnerabilities`) | `limited` | The CVEs Trend rates high risk (risk score 70 to 100) and the devices each is rated high on: GET /v3.0/asrm/internalAssetVulnerabilities, /v3.0/asrm/vulnerableDevices and /v3.0/asrm/attackSurfaceDevices. Needs credits allocated to Cyber Risk Exposure Management and the role permission Dashboards & Reports - Reports (View, Configure and download). Limits: the numeric score is Trend's highest across all assets (per device only the level high / medium / low is given); medium and low risk CVEs are not collected. Field names checked against Trend's OpenAPI document; not yet validated against a live tenant. |
 | Cloud security posture findings (`cloud_posture`) | `licence_required` | Requires Cloud Posture; not implemented. |
 | Security policy deployment problems (`policy_deployment`) | `unsupported` | The endpoint list names the assigned policy but reports no deployment result. |
 | Licence / credit health (`licence_health`) | `unsupported` | Per-endpoint credit allocation is in the API; tenant licence health is not collected. |

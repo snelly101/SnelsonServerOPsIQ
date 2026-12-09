@@ -65,6 +65,7 @@ Other record parameters: `integration_type`, `instance_id`, `kind`, `category`, 
 | Issues | `/issues`, `/issues/{id}`, `/issues/{id}/actions`, `/issues/bulk`, `/issues/{id}/tickets/{ticket}`, `/tickets` |
 | Reports | `/reports`, `/reports/generate`, `/reports/{id}`, `/reports/{id}/pdf`, `/reports/{id}/csv`, `/reports/{id}/corrections`, `/report-schedules` |
 | Assets and correlation | `/assets`, `/assets/coverage`, `/assets/duplicates`, `/assets/{id}`, `/assets/{id}/merge`, `/records/{id}/link`, `/split`, `/match-exclusion`, `/correlation/decisions` (+ `confirm`, `reject`, `revert`), `/correlation/rules`, `/correlation/dry-run`, `/correlation/apply`, `/correlation/precedence`, `/inventory/changes` |
+| Security screens | `/security/trend-agents`, `/security/trend-components`, `/security/trend-vulnerabilities/by-device` (one row per device with a high-risk CVE, for a device class), `/security/trend-vulnerabilities` (one row per CVE), `/security/trend-vulnerabilities/devices` (one row per device and CVE; `record_id=` for one device, `cve_id=` for one CVE) |
 | Notifications | `/notifications/channels` (+ `/test`), `/notifications/rules`, `/notifications/deliveries` |
 | Maintenance and exclusions | `/maintenance-windows`, `/exclusions` |
 | Administration | `/users`, `/role-mappings`, `/retention`, `/settings`, `/app-health` |

@@ -6,6 +6,7 @@ import { Link } from "react-router-dom";
 import { BackupPriorityPivot } from "./BackupPriorityPivot";
 import { TintriReplicaSchedules } from "./TintriReplicaSchedules";
 import { TrendAgentCurrency } from "./TrendAgentCurrency";
+import { TrendVulnerabilities } from "./TrendVulnerabilities";
 import { VmwareHierarchy } from "./VmwareHierarchy";
 import type { QuickFilter } from "@/components/table/DataTable";
 import { sel, type AttrCol, type DomainConfig, type DomainTab } from "./shared";
@@ -380,7 +381,11 @@ export const ENDPOINT_PROTECTION: DomainConfig = {
 export const VULNERABILITIES: DomainConfig = {
   id: "vulnerabilities", title: "Vulnerabilities", types: ["trend_vision_one", "ninjaone"],
   description: "Vulnerability and missing-patch exposure. Only sources that genuinely expose this data are shown; anything a platform, licence or API cannot provide is listed as unsupported, never as clean.",
-  notice: "Trend Vision One vulnerability and cloud-posture data is not collected at present (see Capabilities & limitations). The patch view below is NinjaOne's operating-system patch status; an available update is not the same as a missing security update.",
+  notice: "The first two tabs list the servers and the workstations on which Trend Vision One reports a high-risk vulnerability (score 70 and above); open a device to see which. This needs Trend’s Cyber Risk Exposure Management; medium and low risk vulnerabilities and cloud-posture findings are not collected (see Capabilities & limitations). The patch tab is NinjaOne's operating-system patch status; an available update is not the same as a missing security update.",
+  leadTabs: [
+    { id: "server-vulnerabilities", label: "Server vulnerabilities", render: ({ instanceId }) => <TrendVulnerabilities key="sv" instanceId={instanceId} endpointClass="server" /> },
+    { id: "workstation-vulnerabilities", label: "Workstation vulnerabilities", render: ({ instanceId }) => <TrendVulnerabilities key="wv" instanceId={instanceId} endpointClass="workstation" /> },
+  ],
   tabs: [{ id: "patches", label: "OS patch status (NinjaOne)", types: "ninjaone", kinds: "device_patch_status", category: "patches", nameHeader: "Device", defaultSort: "-attr.pending_critical_count",
     columns: [{ attr: "node_class", header: "Class", type: "enum" }, { attr: "pending_critical_count", header: "Critical pending", type: "num" }, { attr: "pending_count", header: "Pending", type: "num" },
       { attr: "failed_count", header: "Failed", type: "num" }, { attr: "failed_install_count_30d", header: "Failed installs (30 d)", type: "num" }, { attr: "approved_count", header: "Approved", type: "num", hidden: true },

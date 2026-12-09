@@ -10,17 +10,22 @@ See docs/integrations/trend-vision-one.md.
 
 Record kinds
 ------------
-``endpoint``         one per endpoint from Endpoint Security (inventory)
-``workbench_alert``  Workbench alerts in the lookback window - metadata only
+``endpoint``                one per endpoint from Endpoint Security (inventory)
+``workbench_alert``         Workbench alerts in the lookback window - metadata only
+``endpoint_components``     pattern / engine versions per endpoint
+``vulnerability``           one per CVE Trend rates high risk (Cyber Risk Exposure Management)
+``device_vulnerabilities``  one per device: the CVEs Trend rates high on that device
 
 Data minimisation: no indicators, matched rules, impacted entities, process/command-line
-data, file hashes or user accounts are stored from alerts.
+data, file hashes or user accounts are stored from alerts; no IP addresses, signed-in users
+or file paths are stored from the vulnerability data.
 """
 from __future__ import annotations
 
 import asyncio
 import re
 import time
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlsplit
@@ -66,6 +71,11 @@ AGENT_OUT_OF_DATE = ("updateRecommended", "updateFailed", "osVersionNotSupported
 COMPONENTS_CURRENT = ("latestVersion", "controlledLatestVersion")
 GENERIC_NAMES = {"localhost", "localhost.localdomain", "unknown"}  # never treated as one machine
 PAGE_SIZES = (10, 50, 100, 200, 500, 1000)  # the only values the endpoint list accepts for ``top``
+# Cyber Risk Exposure Management (the /v3.0/asrm/... operations). Checked against Trend's OpenAPI document:
+VULN_PAGE_SIZES = (10, 50, 100, 200)  # ``top`` for vulnerableDevices and internalAssetVulnerabilities
+VULN_PERMISSION = "Dashboards & Reports - Reports (View, Configure and download)"
+RISK_LEVELS = ("high", "medium", "low")
+MITIGATION_STATUSES = ("new", "inProgress", "closed", "dismissed", "accepted", "mitigated")
 # Workbench: ``status`` is the current field; ``investigationStatus`` is deprecated and is only
 # consulted when ``status`` is absent. Values outside these documented sets stay *unknown*.
 _ALERT_OPEN = {"open", "in progress"}
@@ -95,6 +105,10 @@ class TrendConfig(BaseConfig):
     component_detail_recent_days: int = 14  # ...and only for endpoints that connected this recently
     component_inventory_limit: int = 5000  # most endpoints read per 'Component versions' collection
     component_time_budget_seconds: int = 180  # ...and how long one round may spend (keep below the timeout)
+    # Vulnerabilities: devices per request (each device arrives with every CVE Trend rates high on it, so
+    # a page is large), and how long one collection may spend reading (keep below the instance timeout).
+    vulnerability_page_size: int = 50
+    vulnerability_time_budget_seconds: int = 240
 
     @field_validator("region")
     @classmethod
@@ -106,6 +120,21 @@ class TrendConfig(BaseConfig):
     def _page_size(cls, v: int) -> int:
         if v not in PAGE_SIZES:
             raise ValueError(f"page_size must be one of {', '.join(map(str, PAGE_SIZES))} (values accepted by Trend)")
+        return v
+
+    @field_validator("vulnerability_page_size")
+    @classmethod
+    def _vulnerability_page_size(cls, v: int) -> int:
+        if v not in VULN_PAGE_SIZES:
+            raise ValueError(f"vulnerability_page_size must be one of {', '.join(map(str, VULN_PAGE_SIZES))} "
+                             "(values accepted by Trend)")
+        return v
+
+    @field_validator("vulnerability_time_budget_seconds")
+    @classmethod
+    def _vulnerability_time_budget(cls, v: int) -> int:
+        if not 10 <= v <= 3000:
+            raise ValueError("vulnerability_time_budget_seconds must be between 10 and 3000")
         return v
 
 
@@ -124,13 +153,42 @@ def _s(v: Any) -> str | None:
     return v.strip() or None if isinstance(v, str) else None
 
 
+def _number(v: Any) -> float | int | None:
+    """A number as the source sent it; anything else (absent, text, true/false) is *not reported*."""
+    return v if isinstance(v, int | float) and not isinstance(v, bool) else None
+
+
+def _one_of(v: Any, allowed: tuple[str, ...]) -> str | None:
+    """A documented enumerated value, in its documented spelling; an undocumented one is kept as sent
+    (it is shown, never silently mapped to something it might not mean)."""
+    s = _s(v)
+    if s is None:
+        return None
+    return next((a for a in allowed if a.lower() == s.lower()), s)
+
+
+async def _together(*coros: Any) -> None:
+    """Run independent reads side by side. If one fails the others are stopped and its error is raised
+    as it is (the collection engine classifies integration errors by their type)."""
+    tasks = [asyncio.ensure_future(c) for c in coros]
+    try:
+        done, _pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
+        for task in done:
+            task.result()
+    finally:
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
 @register
 class TrendVisionOneConnector(Connector):
     type_key = "trend_vision_one"
     display_name = "Trend Vision One"
     vendor = "Trend Micro"
     nav_group = "security"
-    description = "Endpoint security agent inventory, connectivity and currency, Workbench alerts."
+    description = "Endpoint security agent inventory, connectivity and currency, Workbench alerts, high-risk vulnerabilities."
     config_model = TrendConfig
     secret_fields = ("api_key",)
     cloud_hosts = tuple(REGION_HOSTS.values())
@@ -142,6 +200,8 @@ class TrendVisionOneConnector(Connector):
         CategorySpec("component_versions", "Component versions", kinds=("endpoint_components",),
                      default_interval_minutes=360, supports_incremental=True,
                      capability_key="endpoints.component_versions"),
+        CategorySpec("vulnerabilities", "Vulnerabilities", kinds=("vulnerability", "device_vulnerabilities"),
+                     default_interval_minutes=360, capability_key="vulnerabilities"),
     )
     capability_matrix = (
         Capability("endpoints.inventory", "Endpoint inventory, agent version, last connection, agent and "
@@ -171,10 +231,15 @@ class TrendVisionOneConnector(Connector):
                    CapabilityStatus.UNSUPPORTED,
                    "Deliberately not collected: high volume investigation data. Detections that matter surface "
                    "as Workbench alerts."),
-        Capability("vulnerabilities", "Endpoint vulnerabilities and device risk (Cyber Risk Exposure "
-                   "Management)", CapabilityStatus.LICENCE_REQUIRED,
-                   "Read endpoints exist in the v3.0 API (/v3.0/asrm/...) but need Cyber Risk Exposure "
-                   "Management credits. Not implemented in this connector yet."),
+        Capability("vulnerabilities", "High-risk vulnerabilities on devices (Cyber Risk Exposure "
+                   "Management)", CapabilityStatus.LIMITED,
+                   "The CVEs Trend rates high risk (risk score 70 to 100) and the devices each is rated high on: "
+                   "GET /v3.0/asrm/internalAssetVulnerabilities, /v3.0/asrm/vulnerableDevices and "
+                   "/v3.0/asrm/attackSurfaceDevices. Needs credits allocated to Cyber Risk Exposure Management and "
+                   "the role permission Dashboards & Reports - Reports (View, Configure and download). Limits: the "
+                   "numeric score is Trend's highest across all assets (per device only the level high / medium / "
+                   "low is given); medium and low risk CVEs are not collected. Field names checked against Trend's "
+                   "OpenAPI document; not yet validated against a live tenant."),
         Capability("cloud_posture", "Cloud security posture findings", CapabilityStatus.LICENCE_REQUIRED,
                    "Requires Cloud Posture; not implemented."),
         Capability("policy_deployment", "Security policy deployment problems", CapabilityStatus.UNSUPPORTED,
@@ -184,7 +249,8 @@ class TrendVisionOneConnector(Connector):
     )
     docs_verified = (
         "Checked against Trend's published OpenAPI document 'Vision One Public API v3.0' (supplied "
-        "specification file): healthcheck/connectivity, endpointSecurity/endpoints, workbench/alerts. "
+        "specification file): healthcheck/connectivity, endpointSecurity/endpoints, workbench/alerts, "
+        "asrm/internalAssetVulnerabilities, asrm/vulnerableDevices, asrm/attackSurfaceDevices. "
         "Documentation check only - not validated field by field against a live tenant."
     )
     live_validated = False
@@ -401,17 +467,19 @@ class TrendVisionOneConnector(Connector):
         try:
             body = await self.http.get_json(url, headers=headers, **kw)
         except PermissionDenied as e:
-            raise PermissionDenied(
-                f"Trend Vision One denied {urlsplit(url).path}. The API key's role needs '{permission}'. ({e})"
-            ) from None
+            path = urlsplit(url).path
+            # Cyber Risk Exposure Management answers 403 both for a missing role permission and for a tenant
+            # with no credits allocated to it: say both, before the detail (messages can be cut short)
+            also = " The tenant also needs credits allocated to Cyber Risk Exposure Management." if path.startswith("/v3.0/asrm/") else ""
+            raise PermissionDenied(f"Trend Vision One denied {path}. The API key's role needs '{permission}'.{also} ({e})") from None
         if not isinstance(body, dict):
             raise SchemaMismatch(f"Unexpected response shape from {urlsplit(url).path}")
         return body
 
-    async def _paged(self, path: str, permission: str, params: dict[str, str],
-                     headers: dict[str, str] | None = None) -> tuple[list[dict[str, Any]], int | None]:
-        items: list[dict[str, Any]] = []
-        total: int | None = None
+    async def _pages(self, path: str, permission: str, params: dict[str, str], headers: dict[str, str] | None = None
+                     ) -> AsyncIterator[tuple[list[dict[str, Any]], int | None, bool]]:
+        """One page at a time: (items, totalCount if reported, whether another page follows). For lists whose
+        pages are large, so each can be reduced before the next is requested."""
         body = await self._get(f"{self._base}{path}", permission, params=params, headers=headers or {})
         seen: set[str] = set()
         while True:
@@ -420,16 +488,25 @@ class TrendVisionOneConnector(Connector):
                 raise SchemaMismatch(f"{path} did not return an 'items' array")
             if any(not isinstance(i, dict) for i in page):
                 raise SchemaMismatch(f"{path} returned non-object items")
-            items.extend(page)
-            if total is None and isinstance(body.get("totalCount"), int):
-                total = body["totalCount"]
             nxt = body.get("nextLink")
+            total = body["totalCount"] if isinstance(body.get("totalCount"), int) and not isinstance(body["totalCount"], bool) else None
+            yield page, total, bool(nxt)
             if not nxt:
-                return items, total
-            if nxt in seen:
+                return
+            if not isinstance(nxt, str) or nxt in seen:
                 raise SchemaMismatch(f"{path} returned a repeating nextLink")
             seen.add(nxt)
             body = await self._get(nxt, permission, headers=headers or {})
+
+    async def _paged(self, path: str, permission: str, params: dict[str, str],
+                     headers: dict[str, str] | None = None) -> tuple[list[dict[str, Any]], int | None]:
+        items: list[dict[str, Any]] = []
+        total: int | None = None
+        async for page, reported, _more in self._pages(path, permission, params, headers):
+            items.extend(page)
+            if total is None:
+                total = reported
+        return items, total
 
     async def test_connection(self) -> ConnectionTestResult:
         try:
@@ -464,6 +541,8 @@ class TrendVisionOneConnector(Connector):
             return await self._alerts()
         if category == "component_versions":
             return await self._component_versions(cursor)
+        if category == "vulnerabilities":
+            return await self._vulnerabilities()
         raise CapabilityUnsupported(f"Trend Vision One connector has no category '{category}'")
 
     # ------------------------------------------------------------------ endpoints
@@ -809,6 +888,232 @@ class TrendVisionOneConnector(Connector):
         if shared:
             res.warnings.append(f"{shared} serial number(s) are shared by several Trend endpoints that could not be told "
                                 "apart by connection time, or that are all in use; all of those endpoints were kept.")
+
+    # ------------------------------------------------------------------ vulnerabilities
+    async def discover_capabilities(self) -> list[Capability]:
+        """Whether this API key may read the vulnerability data is only known by asking."""
+        caps = {c.key: c for c in self.capability_matrix}
+        cap = caps["vulnerabilities"]
+        try:
+            await self.authenticate()
+            await self._get(f"{self._base}/v3.0/asrm/internalAssetVulnerabilities", VULN_PERMISSION, params={"top": "10"})
+        except PermissionDenied as e:
+            caps[cap.key] = Capability(cap.key, cap.label, CapabilityStatus.LICENCE_REQUIRED, str(e))
+        except IntegrationError as e:
+            caps[cap.key] = Capability(cap.key, cap.label, CapabilityStatus.UNKNOWN, f"Could not be checked: {e}")
+        return list(caps.values())
+
+    async def _vulnerabilities(self) -> CategoryResult:
+        """The CVEs Trend rates high risk, and the devices each is rated high on.
+
+        Three lists, read side by side:
+
+        * ``internalAssetVulnerabilities`` - one row per CVE with Trend's risk score (0-100; this is the
+          only place the number is given). Filtered to risk level *high*, Trend's 70-100 band.
+        * ``vulnerableDevices`` - one row per device with its CVE records. Filtered to CVE records whose
+          risk level on that device is *high*; Trend then returns only those records. Each record carries
+          the level, mitigation status and affected component, but no number.
+        * ``attackSurfaceDevices`` - operating system per device, used to tell servers from workstations
+          when the device cannot be matched to an endpoint in the inventory. Optional: if it cannot be
+          read the collection still succeeds and says so.
+
+        One record per row of the first two lists, so the totals Trend reports can be checked against what
+        was stored. Reading stops at the time budget; what was read is kept and the collection is reported
+        as incomplete, so nothing is treated as gone on the strength of a partial read."""
+        cfg: TrendConfig = self.config  # type: ignore[assignment]
+        res = CategoryResult()
+        deadline = time.monotonic() + cfg.vulnerability_time_budget_seconds
+        cves: dict[str, dict[str, Any]] = {}
+        devices: list[dict[str, Any]] = []
+        inventory: dict[str, dict[str, Any]] = {}
+        state: dict[str, Any] = {"cve_total": None, "device_total": None, "cves_complete": False,
+                                 "devices_complete": False, "inventory_error": None, "records_without_id": 0}
+
+        async def read_cves() -> None:
+            async for page, total, more in self._pages(
+                    "/v3.0/asrm/internalAssetVulnerabilities", VULN_PERMISSION, {"top": "200"},
+                    {"TMV1-Filter": "cveRiskLevel eq 'high'"}):
+                if state["cve_total"] is None:
+                    state["cve_total"] = total
+                for raw in page:
+                    cid = (_s(raw.get("cveId")) or "").upper()
+                    if not cid:
+                        res.rejected.append(RecordIssue("vulnerability:?", "vulnerability without a CVE ID"))
+                    elif cid in cves:
+                        res.rejected.append(RecordIssue(f"vulnerability:{cid}", "CVE listed twice by the source"))
+                    else:
+                        cves[cid] = self._cve_attributes(raw)
+                if more and time.monotonic() > deadline:
+                    return
+            state["cves_complete"] = True
+
+        async def read_devices() -> None:
+            async for page, total, more in self._pages(
+                    "/v3.0/asrm/vulnerableDevices", VULN_PERMISSION,
+                    {"top": str(cfg.vulnerability_page_size), "orderBy": "deviceName asc"},
+                    {"TMV1-Filter": "cveEventRiskLevel eq 'high'"}):
+                if state["device_total"] is None:
+                    state["device_total"] = total
+                for raw in page:
+                    did = _s(raw.get("id"))
+                    name = _s(raw.get("deviceName")) or ""
+                    if not did:
+                        res.rejected.append(RecordIssue(f"device:{name or '?'}", "vulnerable device without an ID"))
+                        continue
+                    entries, fixes, bad = self._device_cve_entries(raw.get("cveRecords"))
+                    state["records_without_id"] += bad
+                    devices.append({"id": did, "name": name, "entries": entries, "fixes": fixes,
+                                    "criticality": _one_of(raw.get("criticality"), RISK_LEVELS),
+                                    "last_scanned_at": ts(raw.get("lastScannedDateTime"))})
+                if more and time.monotonic() > deadline:
+                    return
+            state["devices_complete"] = True
+
+        async def read_inventory() -> None:
+            try:
+                async for page, _total, more in self._pages("/v3.0/asrm/attackSurfaceDevices", VULN_PERMISSION, {"top": "1000"}):
+                    for raw in page:
+                        did = _s(raw.get("id"))
+                        if did:
+                            inventory[did.lower()] = {"os_name": _s(raw.get("osName")), "os_platform": _s(raw.get("osPlatform")),
+                                                      "device_risk_score": _number(raw.get("latestRiskScore")),
+                                                      "exploitable_cve_count": _number(raw.get("cveCount"))}
+                    if more and time.monotonic() > deadline:
+                        state["inventory_error"] = "it was not read to the end within the time budget"
+                        return
+            except IntegrationError as e:
+                state["inventory_error"] = str(e)
+
+        await _together(read_cves(), read_devices(), read_inventory())
+
+        # what fixes each CVE, as Trend gave it on the devices: kept once per CVE, not once per device
+        fixes: dict[str, dict[str, dict[str, Any]]] = {}
+        for d in devices:
+            for cid, f in d.pop("fixes").items():
+                slot = fixes.setdefault(cid, {"kbs": {}, "packages": {}})
+                slot["kbs"].update(f["kbs"])
+                slot["packages"].update(f["packages"])
+        for cid, attrs in cves.items():
+            f = fixes.get(cid, {"kbs": {}, "packages": {}})
+            attrs["fix_kbs"] = sorted(f["kbs"])[:12]
+            attrs["fix_packages"] = [f["packages"][k] for k in sorted(f["packages"])][:12]
+            res.records.append(Record(kind="vulnerability", source_id=cid, name=cid, attributes=attrs))
+
+        unscored: set[str] = set()
+        seen_devices: set[str] = set()
+        for d in devices:
+            if d["id"].lower() in seen_devices:
+                res.rejected.append(RecordIssue(f"device:{d['id']}", "device listed twice by the source"))
+                continue
+            seen_devices.add(d["id"].lower())
+            inv = inventory.get(d["id"].lower(), {})
+            cls, _asset_type, basis = self._classify({}, inv.get("os_name"))
+            entries = d["entries"]
+            unscored.update(e["cve"] for e in entries if e["cve"] not in cves)
+            res.records.append(Record(
+                kind="device_vulnerabilities", source_id=d["id"], name=d["name"],
+                attributes={
+                    # class by operating system only; the screens prefer the class of the matching endpoint record
+                    "endpoint_class": cls, "endpoint_class_basis": basis,
+                    "os_name": inv.get("os_name"), "os_platform": inv.get("os_platform"),
+                    "criticality": d["criticality"], "last_scanned_at": d["last_scanned_at"],
+                    "device_risk_score": inv.get("device_risk_score"),
+                    "exploitable_cve_count": inv.get("exploitable_cve_count"),
+                    "vulnerability_count": len(entries),
+                    "open_vulnerability_count": sum(1 for e in entries if e["status"] not in ("closed", "dismissed")),
+                    "vulnerabilities": entries,
+                }))
+
+        complete = state["cves_complete"] and state["devices_complete"]
+        res.pagination_complete = complete
+        if complete and state["cve_total"] is not None and state["device_total"] is not None:
+            res.source_reported_count = state["cve_total"] + state["device_total"]
+        if not complete:
+            parts = []
+            if not state["devices_complete"]:
+                parts.append(f"{len(devices)} of {state['device_total'] if state['device_total'] is not None else 'an unknown number of'} devices")
+            if not state["cves_complete"]:
+                parts.append(f"{len(cves)} of {state['cve_total'] if state['cve_total'] is not None else 'an unknown number of'} vulnerabilities")
+            res.warnings.append(
+                f"Trend's vulnerability lists were not read to the end within {cfg.vulnerability_time_budget_seconds} "
+                f"seconds: {' and '.join(parts)} were read. What was read has been stored and nothing was treated as "
+                "resolved. Raise the instance timeout and the integration setting 'vulnerability time budget', or "
+                "lower 'vulnerability page size'.")
+        if unscored:
+            res.warnings.append(
+                f"{len(unscored)} CVE(s) that Trend rates high on a device are not in its list of high-risk "
+                "vulnerabilities, so their risk score is not known. They are shown with the score 'not reported'.")
+        if state["records_without_id"]:
+            res.warnings.append(f"{state['records_without_id']} CVE record(s) on devices had no CVE ID and could not be kept.")
+        if state["inventory_error"]:
+            res.warnings.append(
+                "The operating system of each device could not be read from Trend's device list "
+                f"({state['inventory_error']}). Devices that match no endpoint in the Trend inventory are listed "
+                "with workstations, marked 'class not known'.")
+        return res
+
+    @staticmethod
+    def _cve_attributes(raw: dict[str, Any]) -> dict[str, Any]:
+        software = [n for n in (_s(x.get("name")) if isinstance(x, dict) else _s(x) for x in raw.get("affectedSoftwares") or []) if n] \
+            if isinstance(raw.get("affectedSoftwares"), list) else []
+        rules = raw.get("preventionRules") if isinstance(raw.get("preventionRules"), list) else None
+        return {
+            # Trend: "the risk score of the risk event triggered by a CVE" - shown in its console as the
+            # vulnerability impact score, the highest across all affected assets
+            "risk_score": _number(raw.get("cveRiskScore")),
+            "risk_level": _one_of(raw.get("cveRiskLevel"), RISK_LEVELS),
+            "cvss_score": _number(raw.get("cvssScore")),
+            # high = "Actively exploited" in Trend's console, medium = "High" (Trend's own note)
+            "global_exploit_activity": _one_of(raw.get("globalExploitActivityLevel"), RISK_LEVELS),
+            "exploit_attempts": _number(raw.get("exploitAttemptsCount")),
+            "affected_asset_count": _number(raw.get("affectedAssetCount")),
+            "first_seen_at": ts(raw.get("firstSeenDateTime")),
+            "published_at": ts(raw.get("publishedDateTime")),
+            "affected_software": sorted(set(software))[:20], "affected_software_count": len(set(software)),
+            "prevention_rule_count": len(rules) if rules is not None else None,
+        }
+
+    @staticmethod
+    def _device_cve_entries(records: Any) -> tuple[list[dict[str, Any]], dict[str, dict[str, dict[str, Any]]], int]:
+        """Reduce a device's CVE records to what is kept. Returns (entries, fixes per CVE, records without an ID).
+        Not kept: file paths (they can name a user's profile), prevention rule details, exploit counts
+        (held once per CVE) and the last detection time (it changes daily and would be recorded as a change
+        to every device on every collection; the device's last scan time says how current the data is)."""
+        entries: dict[str, dict[str, Any]] = {}
+        fixes: dict[str, dict[str, dict[str, Any]]] = {}
+        bad = 0
+        for raw in records if isinstance(records, list) else []:
+            cid = (_s(raw.get("id")) or "").upper() if isinstance(raw, dict) else ""
+            if not cid:
+                bad += 1
+                continue
+            details = raw.get("affectedComponentDetails") if isinstance(raw.get("affectedComponentDetails"), list) else []
+            names = [n for n in (_s(x.get("name")) if isinstance(x, dict) else None for x in details) if n]
+            if not names and isinstance(raw.get("affectedComponents"), list):
+                names = [n for n in (_s(x) for x in raw["affectedComponents"]) if n]
+            entries[cid] = {
+                "cve": cid,
+                "level": _one_of(raw.get("eventRiskLevel"), RISK_LEVELS),
+                "status": _one_of(raw.get("mitigationStatus"), MITIGATION_STATUSES),
+                "cvss": _number(raw.get("cvssScore")),
+                "first_seen": ts(raw.get("firstSeenDateTime")),
+                "type": _s(raw.get("affectedComponentType")),
+                "components": sorted(set(names))[:6],
+            }
+            opt = raw.get("mitigationOption") if isinstance(raw.get("mitigationOption"), dict) else {}
+            win = opt.get("windowsRemediations") if isinstance(opt.get("windowsRemediations"), dict) else {}
+            f = fixes.setdefault(cid, {"kbs": {}, "packages": {}})
+            for kb in win.get("minimalKbs") if isinstance(win.get("minimalKbs"), list) else []:
+                kid = _s(kb.get("kbId")) if isinstance(kb, dict) else None
+                if kid:
+                    f["kbs"]["KB" + kid.upper().removeprefix("KB")] = True
+            for pkg in opt.get("linuxRemediations") if isinstance(opt.get("linuxRemediations"), list) else []:
+                pname = _s(pkg.get("packageName")) if isinstance(pkg, dict) else None
+                if pname:
+                    dist, ver = _s(pkg.get("productDistribution")), _s(pkg.get("minimumPatchedPackageVersion"))
+                    f["packages"][f"{pname}|{dist}|{ver}"] = {"name": pname, "distribution": dist, "version": ver,
+                                                              "advisory": _s(pkg.get("securityAdvisoryId"))}
+        return [entries[k] for k in sorted(entries)], fixes, bad
 
     # ------------------------------------------------------------------ workbench
     async def _alerts(self) -> CategoryResult:

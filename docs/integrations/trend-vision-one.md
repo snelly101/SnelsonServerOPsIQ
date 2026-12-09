@@ -20,6 +20,8 @@ Read-only, Trend Vision One public API **v3.0**, Bearer API key.
 | `workstation_default_asset_type` | Asset type for Windows workstations (no form factor in the API) |
 | `latest_contact_wins_for_duplicate_serials` | Default on. When two or three Trend entries share a serial number (a re-registered agent), only the one that connected most recently is collected; the rest are listed as skipped records |
 | `latest_contact_wins_for_duplicate_names` | Default on. The same for entries that share an endpoint name |
+| `vulnerability_page_size` | Devices per request when reading vulnerabilities: 10, 50 (default), 100 or 200. Each device arrives with all of its high-risk CVE records, so pages are large |
+| `vulnerability_time_budget_seconds` | Default 240. How long one vulnerability collection may spend reading; keep it below the instance timeout. If it runs out, what was read is stored and the collection is reported as incomplete |
 | `duplicate_live_window_hours` | Default 6. An entry that connected within this many hours of the most recent one is in use as well - a second machine, not a leftover - and is collected too. So is an entry whose full name puts it in a different DNS domain |
 
 ## Role permissions for the API key
@@ -31,6 +33,7 @@ Create a dedicated custom role with view-only permissions and bind the API key t
 | connection test | `GET /v3.0/healthcheck/connectivity` | any valid key |
 | `endpoints` | `GET /v3.0/endpointSecurity/endpoints` | Endpoint Inventory - View |
 | `workbench_alerts` | `GET /v3.0/workbench/alerts` | Workbench - View, filter, and search |
+| `vulnerabilities` | `GET /v3.0/asrm/internalAssetVulnerabilities`, `/v3.0/asrm/vulnerableDevices`, `/v3.0/asrm/attackSurfaceDevices` | Dashboards & Reports - Reports: View, Configure and download (as Trend's API reference lists them). The tenant also needs credits allocated to **Cyber Risk Exposure Management** |
 
 No response/remediation permissions are needed. The connector declares no POST endpoints at all, so
 OpsIQ's HTTP guard blocks any write or response action.
@@ -50,7 +53,7 @@ OpsIQ's HTTP guard blocks any write or response action.
 | New / unresolved alerts, critical events | Supported | Workbench alerts, metadata only, 10 per page |
 | Isolation state | Supported (stored) | `isolationStatus`; shown and filterable, no check shipped |
 | Malware detections / OAT | Not supported | Deliberately not collected (high-volume investigation data) |
-| Endpoint vulnerabilities / device risk | Licence required | `/v3.0/asrm/...` exists in the API; needs Cyber Risk Exposure Management credits; not implemented yet |
+| High-risk vulnerabilities on devices | Limited | The CVEs Trend rates high risk and the devices each is rated high on - see [Vulnerabilities](#vulnerabilities). Needs Cyber Risk Exposure Management credits. Medium and low risk CVEs are not collected |
 | Cloud security findings | Licence required | Cloud Posture; not implemented |
 | Policy deployment problems | Not supported | The assigned policy name is stored; the API reports no deployment result |
 | Licence / credit health | Not supported | Not collected |
@@ -79,6 +82,8 @@ eligibility - not by this connector.
 From Workbench alerts only id, model name, severity, score, investigation status/result, timestamps,
 provider, impacted desktop/server **counts** and the console link are stored. From endpoints, IP addresses and the last logged-on user are not stored. Indicators, matched
 rules, impacted entity names, command lines, hashes and descriptions are never stored.
+From the vulnerability data, IP addresses, the last signed-in user and the file paths of affected
+software are not stored (a path can name a user's profile); the name of the affected software is.
 
 ## Known behaviours
 
@@ -88,6 +93,50 @@ rules, impacted entity names, command lines, hashes and descriptions are never s
   `serial_number` for Windows devices (Trend returns it for Windows only). Trend returns no MAC address.
 * An alert counts as open when `status` is `Open` or `In Progress`. Where only the deprecated
   `investigationStatus` is present, `New` / `In Progress` are open and the concluded verdicts are closed.
+
+## Vulnerabilities
+
+*Security → Vulnerabilities* has a **Server vulnerabilities** and a **Workstation vulnerabilities** tab.
+Each lists the devices of that class on which Trend Vision One reports a high-risk vulnerability: how
+many it has, the highest score among them, how many are being actively exploited and how long the
+oldest has been there. Open a device for its vulnerabilities - score, status, what it affects and the
+update that fixes it. *List by: Vulnerability* turns the list round (one row per vulnerability, open it
+for the devices), and *Export every device and vulnerability* gives one row per device and vulnerability.
+
+**What "70 and above" is.** Trend scores each vulnerability from 0 to 100 (its console calls this the
+vulnerability impact score) and bands the scores high (70-100), medium (31-69) and low (0-30). OpsIQ
+collects the high band only.
+
+| Read from | Gives | Asked for |
+|---|---|---|
+| `GET /v3.0/asrm/internalAssetVulnerabilities` | one row per CVE: `cveRiskScore` (the number), CVSS, exploit activity, first seen, published | `TMV1-Filter: cveRiskLevel eq 'high'` |
+| `GET /v3.0/asrm/vulnerableDevices` | one row per device with its CVE records: risk level on that device, mitigation status, affected component, the update that fixes it | `TMV1-Filter: cveEventRiskLevel eq 'high'` - Trend then returns only those records |
+| `GET /v3.0/asrm/attackSurfaceDevices` | operating system per device | - |
+
+Things to know when reading the screen:
+
+* **The number is per vulnerability, not per device.** Trend's API gives the score once per CVE - the
+  highest across all of your assets. Per device it gives only the level. A device is listed when Trend
+  rates at least one vulnerability *high on that device*; its "highest score" is the highest of those
+  vulnerabilities' scores.
+* **A missing score is shown as "not reported", never as low**, and such a vulnerability stays listed
+  whatever score filter is chosen.
+* **Server or workstation** comes from the matching endpoint in the Trend inventory (by Trend's device
+  ID, else by computer name). A device with no matching endpoint is classed by the operating system
+  Trend reports for it; one with neither is listed with workstations and marked *class not known* so
+  that it is not left off both tabs.
+* **Status** is Trend's mitigation status. *Remediated* (`closed` in the API) and *Dismissed* are hidden
+  by default; *Accepted* and *Mitigated* stay listed, because the vulnerability is still present.
+* **Exploit activity** uses the console's wording: the API's `high` is "Actively exploited" and its
+  `medium` is "High" (Trend's own note).
+* **An empty tab is only "no high-risk vulnerabilities" when the collection succeeded.** Before the
+  first collection, after a failed one, or when it is stale or incomplete, the tab says that instead.
+* Collected every six hours. If Trend's lists cannot be read to the end within the time budget, what
+  was read is stored, the collection is reported as incomplete and nothing is treated as resolved.
+* No check is shipped for this data, so it raises no issues.
+
+Not validated against a live tenant: field names and filters follow Trend's OpenAPI document. If the
+first collection fails or is incomplete, the reason is on the collection run.
 
 ## Agent and component currency
 

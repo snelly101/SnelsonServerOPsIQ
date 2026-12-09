@@ -65,6 +65,8 @@ def _clean():
         # mask what each test sets up. They are off unless a test turns them on (any_platform_rules).
         for r in s.query(AssetMatchingRule).filter(AssetMatchingRule.source_type == "*"):
             r.enabled = False
+    from app.engines import vulnerabilities
+    vulnerabilities.reset_cache()  # a process-wide read cache: never carried from one test to the next
     yield
 
 

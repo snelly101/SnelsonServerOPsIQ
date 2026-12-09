@@ -7,15 +7,18 @@ from typing import Any
 import httpx
 import pytest
 
-from app.integrations.base import (
+from app.integrations.base import (  # noqa: I001 - grouped with the block above by ruff --fix
     FIRST_SEEN,
     KEEP_FIRST_SEEN,
     AuthenticationFailed,
+    Capability,
+    CapabilityStatus,
     CapabilityUnsupported,
     DestinationNotAllowed,
     PermissionDenied,
     SchemaMismatch,
 )
+from app.integrations.connectors import trend_vision_one as trend_module
 from app.integrations.connectors.trend_vision_one import REGION_HOSTS, TrendVisionOneConnector
 from app.integrations.http import GuardedClient
 from tests.connectors.test_msgraph import assert_checks_reference_real_data
@@ -244,7 +247,7 @@ async def test_unknown_category_and_read_only():
     conn, _ = make({})
     await conn.authenticate()
     with pytest.raises(CapabilityUnsupported):
-        await conn.collect("vulnerabilities", None, True)
+        await conn.collect("cloud_posture", None, True)
     with pytest.raises(DestinationNotAllowed):
         await conn.http.post_query(f"https://{HOST}/v3.0/response/endpoints/isolate", json={})
     assert TrendVisionOneConnector.readonly_post_paths == ()
@@ -456,3 +459,201 @@ async def test_first_seen_out_of_date_is_started_kept_or_cleared_by_what_trend_s
     assert since["3"] == since["4"] == (KEEP_FIRST_SEEN, KEEP_FIRST_SEEN)  # no verdict: whatever is stored stays
     out = {r.source_id[-1]: (r.attributes["agent_out_of_date"], r.attributes["components_out_of_date"]) for r in res.records}
     assert out == {"1": (True, True), "2": (False, False), "3": (None, None), "4": (None, None)}
+
+
+# ----------------------------------------------------------------------------- vulnerabilities
+# Shapes follow Trend's v3.0 OpenAPI document: asrm/internalAssetVulnerabilities, asrm/vulnerableDevices,
+# asrm/attackSurfaceDevices. All values are invented.
+CVES = "/v3.0/asrm/internalAssetVulnerabilities"
+VDEV = "/v3.0/asrm/vulnerableDevices"
+ASD = "/v3.0/asrm/attackSurfaceDevices"
+
+
+def cve_row(cve: str, score: int | None = 80, **over: Any) -> dict[str, Any]:
+    row: dict[str, Any] = {
+        "cveId": cve, "cveRiskLevel": "high", "cvssScore": 7.8, "affectedSoftwares": [{"name": "windows_server_2022"}],
+        "affectedAssetCount": 3, "exploitAttemptsCount": 0, "globalExploitActivityLevel": "medium",
+        "firstSeenDateTime": "2026-11-02T06:08:33Z", "publishedDateTime": "2026-10-14T00:00:00Z",
+        "preventionRules": [{"id": "34777", "product": "ivp", "name": "rule"}]}
+    if score is not None:
+        row["cveRiskScore"] = score
+    row.update(over)
+    return row
+
+
+def cve_on_device(cve: str, **over: Any) -> dict[str, Any]:
+    rec: dict[str, Any] = {
+        "id": cve, "globalExploitActivityLevel": "medium", "eventRiskLevel": "high", "mitigationStatus": "new",
+        "mitigationOption": {"windowsRemediations": {"minimalKbs": [
+            {"kbId": "5010342", "osOrApplicationVersions": ["Windows Server 2022"], "releaseDate": "2026-10-14"}]}},
+        "cvssScore": 7.8, "affectedComponents": ["windows_server_2022"],
+        "affectedComponentDetails": [{"name": "Example App", "filePath": "C:\\Users\\secret.user\\AppData\\app\\"}],
+        "protectionRules": [{"id": "34777", "product": "TP", "name": "rule"}], "exploitAttemptCount": 2,
+        "publishedDateTime": "2026-10-14T00:00:00Z", "firstSeenDateTime": "2026-11-03T08:30:00Z",
+        "lastDetectedDateTime": "2026-12-08T14:22:00Z", "affectedComponentType": "Application"}
+    rec.update(over)
+    return rec
+
+
+def vulnerable_device(n: int, name: str, records: list[dict[str, Any]], **over: Any) -> dict[str, Any]:
+    dev: dict[str, Any] = {"id": f"bbbbbbbb-1111-2222-3333-{n:012d}", "deviceName": name, "criticality": "medium",
+                           "ip": ["192.0.2.77"], "lastScannedDateTime": "2026-12-08T06:08:33Z", "cveRecords": records}
+    dev.update(over)
+    return dev
+
+
+def discovered_device(n: int, name: str, os_name: str, **over: Any) -> dict[str, Any]:
+    dev: dict[str, Any] = {"id": f"BBBBBBBB-1111-2222-3333-{n:012d}", "deviceName": name, "latestRiskScore": 61,
+                           "criticality": "medium", "osName": os_name, "osPlatform": "Windows", "ip": ["192.0.2.77"],
+                           "lastUser": "example\\secret.user", "cveCount": 14, "installedAgents": [], "discoveredBy": [],
+                           "firstSeenDateTime": "2026-01-01T00:00:00Z", "lastDetectDateTime": "2026-12-08T00:00:00Z"}
+    dev.update(over)
+    return dev
+
+
+async def test_high_risk_vulnerabilities_are_read_from_trend_and_joined_per_device():
+    linux_fix = {"linuxRemediations": [{"packageName": "openssl", "productDistribution": "Ubuntu 22.04",
+                                        "securityAdvisoryId": "USN-0000-1", "securityAdvisoryLink": "https://example.test/usn",
+                                        "minimumPatchedPackageVersion": "3.0.2-0ubuntu1.99", "releaseDate": "2026-10-20"}]}
+    routes = {
+        CVES: paged([[cve_row("CVE-2026-0001", 92, globalExploitActivityLevel="high", exploitAttemptsCount=12),
+                      cve_row("cve-2026-0002", 71)],
+                     [cve_row("CVE-2026-0003", None), {"cveRiskScore": 99}]], CVES, total=4),
+        VDEV: paged([[vulnerable_device(1, "TEST-SRV-01", [cve_on_device("CVE-2026-0002", mitigationStatus="inProgress"),
+                                                           cve_on_device("CVE-2026-0001", affectedComponentType="OS")]),
+                      vulnerable_device(2, "test-lt-02", [cve_on_device("CVE-2026-0001", mitigationStatus="closed")])],
+                     [vulnerable_device(3, "test-linux-03", [cve_on_device("CVE-2026-0009", mitigationOption=linux_fix, affectedComponentDetails=[]),
+                                                             {"eventRiskLevel": "high"}], criticality="high"),
+                      {"deviceName": "no-id", "cveRecords": []}]], VDEV, total=4),
+        ASD: {"items": [discovered_device(1, "TEST-SRV-01", "Windows Server 2022 Standard (64 bit) build 20348"),
+                        discovered_device(2, "test-lt-02", "Windows 11 Enterprise (64 bit) build 26100"),
+                        discovered_device(3, "test-linux-03", "Ubuntu 22.04", osPlatform="Linux")], "totalCount": 3},
+    }
+    conn, seen = make(routes)
+    await conn.authenticate()
+    res = await conn.collect("vulnerabilities", None, True)
+
+    # read-only, and only what Trend rates high is asked for: the filter is sent again with every page
+    assert {q.method for q in seen} == {"GET"}
+    by_path = {path: [q for q in seen if q.url.path == path] for path in (CVES, VDEV, ASD)}
+    assert [q.headers.get("TMV1-Filter") for q in by_path[CVES]] == ["cveRiskLevel eq 'high'"] * 2
+    assert [q.headers.get("TMV1-Filter") for q in by_path[VDEV]] == ["cveEventRiskLevel eq 'high'"] * 2
+    assert by_path[CVES][0].url.params["top"] == "200"
+    assert by_path[VDEV][0].url.params["top"] == "50" and by_path[VDEV][0].url.params["orderBy"] == "deviceName asc"
+    assert by_path[ASD][0].url.params["top"] == "1000" and "TMV1-Filter" not in by_path[ASD][0].headers
+
+    # one record per row Trend returned, so its totals can be checked against what was stored
+    assert res.pagination_complete and res.source_reported_count == 8
+    assert len(res.records) + len(res.rejected) == 8 and sorted(i.ref for i in res.rejected) == ["device:no-id", "vulnerability:?"]
+    cves = {r.source_id: r for r in res.records if r.kind == "vulnerability"}
+    devs = {r.name: r for r in res.records if r.kind == "device_vulnerabilities"}
+    assert sorted(cves) == ["CVE-2026-0001", "CVE-2026-0002", "CVE-2026-0003"] and sorted(devs) == ["TEST-SRV-01", "test-linux-03", "test-lt-02"]
+
+    one = cves["CVE-2026-0001"].attributes
+    assert (one["risk_score"], one["risk_level"], one["cvss_score"]) == (92, "high", 7.8)
+    assert (one["global_exploit_activity"], one["exploit_attempts"], one["affected_asset_count"]) == ("high", 12, 3)
+    assert (one["first_seen_at"], one["published_at"]) == ("2026-11-02T06:08:33Z", "2026-10-14T00:00:00Z")
+    assert one["affected_software"] == ["windows_server_2022"] and one["prevention_rule_count"] == 1
+    assert one["fix_kbs"] == ["KB5010342"] and one["fix_packages"] == []  # the fix is held once per CVE
+    assert cves["CVE-2026-0003"].attributes["risk_score"] is None  # no number from Trend: not reported, never 0
+
+    srv = devs["TEST-SRV-01"]
+    assert srv.asset_type is None and srv.identifiers == {}  # never becomes an asset of its own
+    assert srv.attributes["endpoint_class"] == "server" and srv.attributes["endpoint_class_basis"] == "os_name"
+    assert devs["test-lt-02"].attributes["endpoint_class"] == "workstation" and devs["test-linux-03"].attributes["endpoint_class"] == "server"
+    assert (srv.attributes["device_risk_score"], srv.attributes["exploitable_cve_count"], srv.attributes["criticality"]) == (61, 14, "medium")
+    assert srv.attributes["last_scanned_at"] == "2026-12-08T06:08:33Z"
+    assert [e["cve"] for e in srv.attributes["vulnerabilities"]] == ["CVE-2026-0001", "CVE-2026-0002"]
+    first = srv.attributes["vulnerabilities"][0]
+    assert first == {"cve": "CVE-2026-0001", "level": "high", "status": "new", "cvss": 7.8, "first_seen": "2026-11-03T08:30:00Z",
+                     "type": "OS", "components": ["Example App"]}
+    assert srv.attributes["vulnerability_count"] == 2 and srv.attributes["open_vulnerability_count"] == 2
+    assert devs["test-lt-02"].attributes["open_vulnerability_count"] == 0  # 'closed' is Trend's "Remediated"
+    lin = devs["test-linux-03"].attributes
+    assert [e["cve"] for e in lin["vulnerabilities"]] == ["CVE-2026-0009"] and lin["vulnerabilities"][0]["components"] == ["windows_server_2022"]
+    # data minimisation: no IP address, signed-in user or file path is kept
+    assert not any(s in repr(res.records) for s in ("192.0.2.77", "secret.user", "AppData"))
+
+    # a CVE rated high on a device but absent from Trend's high-risk list has no score: said, not hidden
+    assert any("1 CVE(s)" in w and "not reported" in w for w in res.warnings)
+    assert any("1 CVE record(s) on devices had no CVE ID" in w for w in res.warnings)
+
+
+async def test_vulnerability_reading_stops_at_the_time_budget_and_reports_itself_incomplete(monkeypatch):
+    routes = {CVES: paged([[cve_row("CVE-2026-0001")]], CVES, total=1),
+              VDEV: paged([[vulnerable_device(1, "A-01", [cve_on_device("CVE-2026-0001")])],
+                           [vulnerable_device(2, "B-02", [cve_on_device("CVE-2026-0001")])],
+                           [vulnerable_device(3, "C-03", [cve_on_device("CVE-2026-0001")])]], VDEV, total=3),
+              ASD: {"items": []}}
+    conn, seen = make(routes)
+    await conn.authenticate()
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(trend_module.time, "monotonic", lambda: clock["now"])
+
+    def slow(request: httpx.Request) -> dict[str, Any]:  # the second page of devices arrives after the budget has run out
+        if request.url.params.get("skipToken") == "1":
+            clock["now"] += 10_000
+        return paged(routes_pages, VDEV, total=3)(request)
+    routes_pages = [[vulnerable_device(1, "A-01", [cve_on_device("CVE-2026-0001")])],
+                    [vulnerable_device(2, "B-02", [cve_on_device("CVE-2026-0001")])],
+                    [vulnerable_device(3, "C-03", [cve_on_device("CVE-2026-0001")])]]
+    routes[VDEV] = slow
+    res = await conn.collect("vulnerabilities", None, True)
+    assert sorted(r.name for r in res.records if r.kind == "device_vulnerabilities") == ["A-01", "B-02"]  # what was read is kept
+    assert len([q for q in seen if q.url.path == VDEV]) == 2  # ...and the third page was not requested
+    # incomplete: the engine then marks nothing as gone, and assurance shows the collection as partial
+    assert res.pagination_complete is False and res.source_reported_count is None
+    assert any("were not read to the end" in w and "2 of 3 devices" in w for w in res.warnings)
+
+
+async def test_vulnerabilities_denied_says_what_the_api_key_needs():
+    denied = httpx.Response(403, json={"error": {"code": "AccessDenied", "message": "Access denied."}})
+    conn, _ = make({CVES: paged([[cve_row("CVE-2026-0001")]], CVES, total=1), VDEV: denied, ASD: {"items": []}})
+    await conn.authenticate()
+    with pytest.raises(PermissionDenied) as e:
+        await conn.collect("vulnerabilities", None, True)
+    assert "Dashboards & Reports - Reports (View, Configure and download)" in str(e.value)
+    assert "Cyber Risk Exposure Management" in str(e.value) and "test-key" not in str(e.value)
+    # what is needed comes before the raw detail, so it survives a message being cut short
+    assert str(e.value).index("Cyber Risk Exposure Management") < str(e.value).index("403")
+
+    # the device list is only used to tell servers from workstations: without it the collection still succeeds
+    conn, _ = make({CVES: paged([[cve_row("CVE-2026-0001")]], CVES, total=1), ASD: denied,
+                    VDEV: paged([[vulnerable_device(1, "A-01", [cve_on_device("CVE-2026-0001")])]], VDEV, total=1)})
+    await conn.authenticate()
+    res = await conn.collect("vulnerabilities", None, True)
+    dev = next(r for r in res.records if r.kind == "device_vulnerabilities")
+    assert dev.attributes["endpoint_class"] == "unknown" and dev.attributes["os_name"] is None  # not guessed
+    assert res.pagination_complete and res.source_reported_count == 2
+    assert any("operating system of each device could not be read" in w for w in res.warnings)
+
+    # a malformed list is a failure, never an empty (clean-looking) result
+    conn, _ = make({CVES: {"data": []}, VDEV: {"items": []}, ASD: {"items": []}})
+    await conn.authenticate()
+    with pytest.raises(SchemaMismatch):
+        await conn.collect("vulnerabilities", None, True)
+
+
+async def test_whether_vulnerabilities_can_be_read_is_discovered_per_api_key():
+    conn, seen = make({CVES: {"items": [], "totalCount": 0}})
+    caps = {c.key: c for c in await conn.discover_capabilities()}
+    assert caps["vulnerabilities"].status == CapabilityStatus.LIMITED and seen[-1].url.params["top"] == "10"
+    assert isinstance(caps["endpoints.inventory"], Capability) and len(caps) == len(TrendVisionOneConnector.capability_matrix)
+
+    conn, _ = make({CVES: httpx.Response(403, json={"error": {"code": "AccessDenied"}})})
+    cap = {c.key: c for c in await conn.discover_capabilities()}["vulnerabilities"]
+    assert cap.status == CapabilityStatus.LICENCE_REQUIRED
+    assert "Dashboards & Reports" in cap.note and "Cyber Risk Exposure Management" in cap.note
+
+    conn, _ = make({CVES: httpx.Response(500, json={"error": {"code": "InternalServerError"}})})
+    assert {c.key: c for c in await conn.discover_capabilities()}["vulnerabilities"].status == CapabilityStatus.UNKNOWN
+
+
+def test_vulnerability_settings_only_accept_what_trend_accepts():
+    cls = TrendVisionOneConnector.config_model
+    assert cls().vulnerability_page_size == 50 and cls(vulnerability_page_size=200).vulnerability_page_size == 200
+    for bad in ({"vulnerability_page_size": 500}, {"vulnerability_time_budget_seconds": 0}):
+        with pytest.raises(ValueError):
+            cls(**bad)
+    spec = next(c for c in TrendVisionOneConnector.categories if c.key == "vulnerabilities")
+    assert spec.kinds == ("vulnerability", "device_vulnerabilities") and not spec.is_inventory
