@@ -3,7 +3,9 @@ its fix. Synthetic data only.
 
 Sections follow the review's findings:
   1  one reading without a verdict restarted the out-of-date allowance
-  2  the component allowance ran from the last update of *any* component
+  2  the component allowance ran from the last update of *any* component (that rule has since been replaced:
+     component currency is now decided on the spyware / grayware pattern alone - tests/test_spyware_components.py;
+     what remains here is that a corrected built-in check must reach every installation)
   3  a reverted automatic link was made again by the next rule run
   4  an exemption was lost when its asset was linked or merged
   6  name-only rules joined a server to a workstation, and machines called "localhost"
@@ -162,32 +164,7 @@ def _row(client, name: str, focus: str = "agent") -> dict:
     return client.get(f"/api/security/trend-agents?page_size=5&state=all&focus={focus}&q={name}").json()["items"][0]
 
 
-# ----------------------------------------------------------------------------- 2: component allowance
-def test_component_allowance_runs_from_when_the_components_were_first_seen_out_of_date(client, instance):
-    """Decision: components may be out of date for the allowance (48 hours), counted from when they were
-    first seen out of date. It used to be counted from the most recent update of *any* component, so a
-    device with one pattern still updating and another stuck for a month was never reported."""
-    tid = _trend()
-    outdated = {"component_version": "outdatedVersion", "components_out_of_date": True, "agent_out_of_date": False,
-                "agent_version_status": "latestVersion"}
-    _endpoint(tid, 1, "STUCK-ENGINE", **outdated, components_out_of_date_since=_ago(days=30), components_updated_at=_ago(hours=2))
-    _endpoint(tid, 2, "JUST-NOW", **outdated, components_out_of_date_since=_ago(hours=1), components_updated_at=_ago(days=30))
-    got = _check(tid, COMPONENT_CHECK)
-    assert got["findings"] == ["STUCK-ENGINE"] and got["healthy"] == ["JUST-NOW"]
-    login(client, "engineer")
-    assert _tab(client, "components") == ["STUCK-ENGINE"]
-    assert _row(client, "STUCK-ENGINE", "components")["components_verdict"] == "overdue"
-    assert _row(client, "JUST-NOW", "components")["components_verdict"] == "recent"
-
-
-def test_the_shipped_component_check_measures_from_first_seen_out_of_date():
-    from app.integrations.connectors.trend_vision_one import TrendVisionOneConnector
-    by = {c["key"]: c for c in TrendVisionOneConnector.default_checks}
-    assert by[COMPONENT_CHECK]["spec"]["since_fields"] == ["components_out_of_date_since"]
-    # the revision is what carries the corrected definition to an installation that already has the check
-    assert by[COMPONENT_CHECK]["revision"] >= 4 and by[AGENT_CHECK]["revision"] >= 4
-
-
+# ----------------------------------------------------------------------------- 2: a corrected check must reach every installation
 def _component_check_as_an_older_release_left_it(history: list[tuple[str, dict]], revision: int, system_version: int | None) -> None:
     """Put the component check, its version history and the stored revision back to how an earlier release
     left them. ``history``: one (who, spec) per version, oldest first."""
@@ -213,36 +190,43 @@ def _component_check_after_an_upgrade() -> dict:
 
 
 def test_the_corrected_component_check_reaches_an_installation_whatever_its_history():
-    """Found by rehearsing the upgrade on a database built by the previous release: the corrected check did
+    """Found by rehearsing an upgrade on a database built by the previous release: the corrected check did
     not arrive. 'Has an administrator edited this?' was answered by comparing a version number with a
     revision number, which only agree on an installation that started at revision 1 - so anywhere else the
-    check was taken to be edited and kept measuring from the last update of any component."""
+    check was taken to be edited and kept its old definition."""
     from app.integrations.connectors.trend_vision_one import TrendVisionOneConnector
     shipped = next(c for c in TrendVisionOneConnector.default_checks if c["key"] == COMPONENT_CHECK)["spec"]
-    corrected = ["components_out_of_date_since"]
-    old = {**shipped, "since_fields": ["components_updated_at", "components_out_of_date_since"]}  # revision 3
+    # the definition the previous release shipped (revision 5)
+    old = {"field": "component_version", "healthy": ["latestVersion", "controlledLatestVersion"], "warning": ["outdatedVersion"],
+           "critical": [], "missing": "not_applicable", "currency": "components", "since_fields": ["components_out_of_date_since"],
+           "title": "Protection components on {name} are out of date"}
+    assert shipped != old
     system, update = "system", "system (built-in definition update)"
 
-    # first installed at revision 3 and never touched since
-    _component_check_as_an_older_release_left_it([(system, old)], revision=3, system_version=None)
+    # first installed at a later revision and never touched since
+    _component_check_as_an_older_release_left_it([(system, old)], revision=5, system_version=None)
     assert _component_check_after_an_upgrade() == shipped
-    # already upgraded once by the first build of this release, which recorded revision 4 but kept the old spec
-    _component_check_as_an_older_release_left_it([(system, old), (update, old)], revision=4, system_version=2)
+    # a release that recorded a new revision but kept the old spec (the first build of revision 4 did this)
+    _component_check_as_an_older_release_left_it([(system, old), (update, old)], revision=5, system_version=2)
     assert _component_check_after_an_upgrade() == shipped
     # an administrator added a policy to the check (a new version, but the definition is still as shipped)
-    _component_check_as_an_older_release_left_it([(system, old), ("Sam Admin", old)], revision=3, system_version=None)
+    _component_check_as_an_older_release_left_it([(system, old), ("Sam Admin", old)], revision=5, system_version=None)
     assert _component_check_after_an_upgrade() == shipped
 
-    # an administrator changed what the check tests: their definition is kept, the time field is still corrected
+    # an administrator changed the definition: it is kept, and only what the new revision marks as needed for
+    # correctness is applied - here the title, which would otherwise still say "protection components"
     theirs = {**old, "warning": [], "critical": ["outdatedVersion"]}
-    _component_check_as_an_older_release_left_it([(system, old), ("Sam Admin", theirs)], revision=3, system_version=None)
-    assert _component_check_after_an_upgrade() == {**theirs, "since_fields": corrected}
+    corrected = {**theirs, "title": shipped["title"]}
+    _component_check_as_an_older_release_left_it([(system, old), ("Sam Admin", theirs)], revision=5, system_version=None)
+    assert _component_check_after_an_upgrade() == corrected
     # ...and stays theirs at every later release, even after the system has updated the check in between
-    _component_check_as_an_older_release_left_it([(system, old), ("Sam Admin", theirs), (update, theirs)], revision=4, system_version=3)
-    assert _component_check_after_an_upgrade() == {**theirs, "since_fields": corrected}
-    # a time field they chose themselves is not replaced
-    own = {**old, "since_fields": ["last_scanned_at"]}
-    _component_check_as_an_older_release_left_it([(system, old), ("Sam Admin", own)], revision=3, system_version=None)
+    _component_check_as_an_older_release_left_it([(system, old), ("Sam Admin", theirs), (update, theirs)], revision=5, system_version=3)
+    assert _component_check_after_an_upgrade() == corrected
+    # (the rule itself is in the engine and follows "currency": an edited definition is judged by it all the same)
+    assert corrected["currency"] == "components"
+    # a title they chose themselves is not replaced
+    own = {**old, "title": "Pattern files stale on {name}"}
+    _component_check_as_an_older_release_left_it([(system, old), ("Sam Admin", own)], revision=5, system_version=None)
     assert _component_check_after_an_upgrade() == own
     # nothing more to do on the next start
     with session_scope() as s:
@@ -616,43 +600,6 @@ def test_an_entered_latest_agent_version_takes_part_in_the_check(client, instanc
     # the allowance still applies to the entered version: three behind is fine at N-3
     assert client.put("/api/settings/trend_currency", json={"value": {"server": {"agent_versions_behind": 3}}}).status_code == 200
     assert _check(tid, AGENT_CHECK)["findings"] == [] and _tab(client, "agent") == []
-
-
-def test_an_entered_latest_component_version_takes_part_in_the_check(client, instance):
-    tid = _trend()
-    seen = {"Virus Pattern": {"version": "19.500.00"}, "Scan Engine": {"version": "23.0"}}
-    old = {"Virus Pattern": {"version": "19.100.00"}, "Scan Engine": {"version": "23.0"}}
-    recently = {"component_version": "outdatedVersion", "components_out_of_date": True, "components_out_of_date_since": _ago(hours=1)}
-    _endpoint(tid, 1, "ON-LATEST", comps=seen, component_version="latestVersion", components_out_of_date=False)
-    _endpoint(tid, 2, "FAR-BEHIND", comps=old, **recently)
-    _endpoint(tid, 3, "JUST-OUTDATED", comps=seen, **recently)
-    _endpoint(tid, 4, "FAR-BEHIND-BUT-CURRENT-PER-TREND", comps=old, component_version="latestVersion", components_out_of_date=False)
-    for n, v in enumerate(("19.200.00", "19.300.00", "19.400.00"), start=10):  # the releases in between, seen on other devices
-        _endpoint(tid, n, f"OTHER-{n}", comps={"Virus Pattern": {"version": v}}, component_version="latestVersion", components_out_of_date=False)
-    login(client, "administrator")
-    assert _check(tid, COMPONENT_CHECK)["findings"] == [] and _tab(client, "components") == []  # all inside the 48 hours
-    assert client.put("/api/settings/trend_reference_versions", json={"value": {"components": {"Virus Pattern": "19.500.00"}}}).status_code == 200
-    got = _check(tid, COMPONENT_CHECK)
-    assert got["findings"] == ["FAR-BEHIND"]  # four releases behind the entered latest: no time allowance
-    assert _tab(client, "components") == got["findings"]
-    row = _row(client, "FAR-BEHIND", "components")
-    assert (row["components_verdict"], row["components_beyond_versions"], row["components_problem"]) == ("overdue", True, True)
-    assert _row(client, "JUST-OUTDATED", "components")["components_verdict"] == "recent"
-    assert _row(client, "FAR-BEHIND-BUT-CURRENT-PER-TREND", "components")["components_verdict"] == "current"
-
-
-def test_a_component_with_no_version_is_not_counted_as_within_the_allowance(client, instance):
-    tid = _trend()
-    _endpoint(tid, 1, "GOOD", comps={"Virus Pattern": {"version": "19.500.00"}, "Scan Engine": {"version": "23.0"}},
-              component_version="latestVersion", components_out_of_date=False, agent_out_of_date=False)
-    _endpoint(tid, 2, "ENGINE-NOT-REPORTED", comps={"Virus Pattern": {"version": "19.500.00"}, "Scan Engine": {"version": None}},
-              component_version=None, components_out_of_date=None, agent_out_of_date=False)
-    login(client, "engineer")
-    row = _row(client, "ENGINE-NOT-REPORTED", "components")
-    assert {c["name"]: c["behind"] for c in row["tracked_components"]} == {"Virus Pattern": False, "Scan Engine": None}
-    # the screen printed "All 2 within N-2" from components_behind_entered == 0; the unknown one is now counted
-    assert (row["components_behind_entered"], row["components_unknown"]) == (0, 1)
-    assert _row(client, "GOOD", "components")["components_unknown"] == 0
 
 
 def test_a_tile_counts_the_devices_its_check_reports_not_the_ones_exempted_from_it(client, instance):

@@ -116,7 +116,7 @@ export function Settings() {
             </Card>
             <Card>
               <CardHeader title="Endpoint protection: update allowances"
-                description="How long a Trend agent or its protection components may be out of date before it is reported, set separately for servers and workstations. A device is only reported if it has also been online (in Trend or NinjaOne) recently enough to have updated. Used by the Endpoint Protection screens and by the two agent / component checks." />
+                description="How long a Trend agent, or the spyware / grayware pattern, may be out of date before it is reported, set separately for servers and workstations. A device is only reported if it has also been online (in Trend or NinjaOne) recently enough to have updated. Used by the Endpoint Protection screens and by the agent check and the spyware / grayware check." />
               <div className="p-3.5 space-y-3">
                 <div className="grid gap-3 sm:grid-cols-2">
                   {(["server", "workstation"] as const).map((c) => (
@@ -124,15 +124,15 @@ export function Settings() {
                       <div className="text-sm font-medium">{c === "server" ? "Servers" : "Workstations"}</div>
                       <Field label="Agent out of date for more than (days)" hint="0 reports it as soon as it is seen out of date." error={curBad(cur[`${c}_agent`], 365) ? "Whole number, 0 to 365" : undefined}>{(i) =>
                         <Input id={i} type="number" min={0} max={365} className="w-28" disabled={!edit} value={cur[`${c}_agent`]} onChange={(e) => setCur({ ...cur, [`${c}_agent`]: e.target.value })} />}</Field>
-                      <Field label="Components out of date for more than (hours)" hint="48 = two days. Counted from when OpsIQ first saw Trend report the components as outdated." error={curBad(cur[`${c}_comp`], 8760) ? "Whole number, 0 to 8760" : undefined}>{(i) =>
+                      <Field label="Spyware / grayware pattern behind for more than (hours)" hint="48 = two days. Counted from when OpsIQ first read the device as not being on the newest version." error={curBad(cur[`${c}_comp`], 8760) ? "Whole number, 0 to 8760" : undefined}>{(i) =>
                         <Input id={i} type="number" min={0} max={8760} className="w-28" disabled={!edit} value={cur[`${c}_comp`]} onChange={(e) => setCur({ ...cur, [`${c}_comp`]: e.target.value })} />}</Field>
                       <Field label="Agent: counts as online if seen within (days)" hint="A device not seen by Trend or NinjaOne within this many days is treated as offline for the agent: it could not have updated, so it is not reported. Used by “Hide devices not online” on the agent tabs." error={curBad(cur[`${c}_online`], 365) || Number(cur[`${c}_online`]) < 1 ? "Whole number, 1 to 365" : undefined}>{(i) =>
                         <Input id={i} type="number" min={1} max={365} className="w-28" disabled={!edit} value={cur[`${c}_online`]} onChange={(e) => setCur({ ...cur, [`${c}_online`]: e.target.value })} />}</Field>
-                      <Field label="Components: counts as online if seen within (days)" hint="The same, for the components. Used by “Hide devices not online” on the component tabs." error={curBad(cur[`${c}_conline`], 365) || Number(cur[`${c}_conline`]) < 1 ? "Whole number, 1 to 365" : undefined}>{(i) =>
+                      <Field label="Spyware / grayware: counts as online if seen within (days)" hint="The same, for the spyware / grayware pattern. Used by “Hide devices not online” on the component tabs." error={curBad(cur[`${c}_conline`], 365) || Number(cur[`${c}_conline`]) < 1 ? "Whole number, 1 to 365" : undefined}>{(i) =>
                         <Input id={i} type="number" min={1} max={365} className="w-28" disabled={!edit} value={cur[`${c}_conline`]} onChange={(e) => setCur({ ...cur, [`${c}_conline`]: e.target.value })} />}</Field>
                       <Field label="Agent releases behind allowed (N-x)" hint="Trend releases the agent monthly (202610, 202611, …). 2 = an agent may be up to two releases behind the latest before the device is highlighted. An agent Trend reports as out of date that is further behind than this is reported straight away, without the time allowance." error={curBad(cur[`${c}_aver`], 24) ? "Whole number, 0 to 24" : undefined}>{(i) =>
                         <Input id={i} type="number" min={0} max={24} className="w-28" disabled={!edit} value={cur[`${c}_aver`]} onChange={(e) => setCur({ ...cur, [`${c}_aver`]: e.target.value })} />}</Field>
-                      <Field label="Component versions behind allowed (N-x)" hint="2 = a component may be up to two releases behind the latest (N-2) before the device is shown as behind. 0 = must be on the latest. Where a latest version has been entered below, a device further behind it than this is reported without the time allowance." error={curBad(cur[`${c}_ver`], 50) ? "Whole number, 0 to 50" : undefined}>{(i) =>
+                      <Field label="Spyware / grayware versions behind allowed (N-x)" hint="2 = the pattern may be up to two versions behind the latest (N-2). A device further behind than this is out of date, and is reported once it has been so for longer than the hours above. 0 = must be on the latest." error={curBad(cur[`${c}_ver`], 50) ? "Whole number, 0 to 50" : undefined}>{(i) =>
                         <Input id={i} type="number" min={0} max={50} className="w-28" disabled={!edit} value={cur[`${c}_ver`]} onChange={(e) => setCur({ ...cur, [`${c}_ver`]: e.target.value })} />}</Field>
                     </div>
                   ))}
@@ -144,37 +144,43 @@ export function Settings() {
             </Card>
             <Card>
               <CardHeader title="Endpoint protection: latest versions"
-                description="Trend does not publish a “latest version”, so OpsIQ works it out: the version run by the devices Trend itself reports as up to date. The Endpoint Protection screens show each device’s installed version next to it and highlight devices that are behind. Enter a version here only to override what was worked out; leave a field empty to use the worked-out value. A worked-out version is shown for information; an entered version also takes part in the agent / component checks: a device Trend reports as out of date - or gives no status for - that is further behind the entered version than allowed is reported without the time allowance. A device Trend reports as up to date is never reported." />
+                description="Trend does not publish a “latest version”, so OpsIQ works it out. For the agent it is the version run by the devices Trend itself reports as up to date. For the spyware / grayware pattern it is the newest version seen on any device. The Endpoint Protection screens show each device’s installed version next to it. Enter a version here only to override what was worked out - for example to hold the latest at a version you have approved." />
               <div className="p-3.5 space-y-3">
                 <div className="grid gap-3 sm:grid-cols-2">
                   <Field label="Latest agent version – servers" hint={`Worked out: ${comps.data?.agent?.server?.derived ?? "not known yet"}`}>{(i) => <Input id={i} disabled={!edit} placeholder={comps.data?.agent?.server?.derived ?? ""} value={refAgent.server} onChange={(e) => setRefAgent({ ...refAgent, server: e.target.value })} />}</Field>
                   <Field label="Latest agent version – workstations" hint={`Worked out: ${comps.data?.agent?.workstation?.derived ?? "not known yet"}`}>{(i) => <Input id={i} disabled={!edit} placeholder={comps.data?.agent?.workstation?.derived ?? ""} value={refAgent.workstation} onChange={(e) => setRefAgent({ ...refAgent, workstation: e.target.value })} />}</Field>
                 </div>
                 <div>
-                  <div className="mb-1 text-sm font-medium">Components (patterns and engines)</div>
+                  <div className="mb-1 text-sm font-medium">Monitored components</div>
+                  <p className="mb-1.5 text-xs text-fg-muted">
+                    {(comps.data?.monitored ?? []).length
+                      ? <>Only the patterns and engines whose name contains <span className="font-medium text-fg">{(comps.data.monitored as string[]).join(", ")}</span> are collected and monitored; no other component is stored or can raise an issue.</>
+                      : <>Every pattern and engine is collected and monitored.</>}
+                    {" "}This is the “monitored components” setting on the Trend integration (Administration → Integrations).
+                  </p>
                   {comps.isLoading ? <p className="text-xs text-fg-muted">Loading…</p> : !(comps.data?.items ?? []).length
-                    ? <p className="text-xs text-fg-muted">No component versions have been collected yet. They are read from Trend every few hours (“Component versions” on the Trend integration) for devices that connected in the last 14 days; run that collection once and the components will be listed here.</p>
+                    ? <p className="text-xs text-fg-muted">No monitored component has been collected yet. Versions are read from Trend every few hours (“Component versions” on the Trend integration) for devices that connected in the last 14 days. If that collection has run and this is still empty, the “monitored components” setting matches nothing Trend calls its components - the collection run says so.</p>
                     : (
                       <div className="max-h-96 overflow-auto rounded border border-border">
                         <table className="w-full text-sm">
                           <thead className="sticky top-0 bg-surface"><tr className="border-b border-border text-left text-xs text-fg-muted">
                             <th scope="col" className="px-3 py-1.5 font-medium">Component</th><th scope="col" className="px-3 py-1.5 text-right font-medium">Devices</th>
-                            <th scope="col" className="px-3 py-1.5 font-medium">Latest (from up-to-date devices)</th><th scope="col" className="px-3 py-1.5 text-right font-medium">Devices not on latest</th><th scope="col" className="px-3 py-1.5 font-medium">Override</th>
+                            <th scope="col" className="px-3 py-1.5 font-medium">Latest (newest seen)</th><th scope="col" className="px-3 py-1.5 text-right font-medium">Devices not on latest</th><th scope="col" className="px-3 py-1.5 font-medium">Override</th>
                           </tr></thead>
                           <tbody>
                             {(comps.data.items as any[]).map((c) => (
                               <tr key={c.name} className="border-b border-border/60 last:border-b-0">
                                 <td className="px-3 py-1">{c.name}{c.kind && <span className="ml-1.5 text-2xs text-fg-subtle">{c.kind}</span>}</td>
                                 <td className="px-3 py-1 text-right tabular">{c.devices}</td>
-                                <td className="px-3 py-1 tabular">{c.latest_derived ?? <span className="text-fg-subtle" title={c.highest_seen ? `No up-to-date device reports this component. Highest version seen on any device: ${c.highest_seen}` : undefined}>not known</span>}</td>
+                                <td className="px-3 py-1 tabular">{c.latest_seen ?? <span className="text-fg-subtle" title="No device has reported a version for this component.">not known</span>}</td>
                                 <td className="px-3 py-1 text-right tabular">{c.behind ?? "—"}</td>
-                                <td className="px-3 py-1"><Input aria-label={`Latest version of ${c.name}`} className="h-7 w-40" disabled={!edit} placeholder={c.latest_derived ?? c.highest_seen ?? ""} value={refComp[c.name] ?? ""} onChange={(e) => setRefComp({ ...refComp, [c.name]: e.target.value })} /></td>
+                                <td className="px-3 py-1"><Input aria-label={`Latest version of ${c.name}`} className="h-7 w-40" disabled={!edit} placeholder={c.latest_seen ?? ""} value={refComp[c.name] ?? ""} onChange={(e) => setRefComp({ ...refComp, [c.name]: e.target.value })} /></td>
                               </tr>
                             ))}
                           </tbody>
                         </table>
                       </div>)}
-                  <p className="mt-1.5 text-xs text-fg-muted">“Latest” is the highest version among devices whose components Trend reports as up to date. “Devices not on latest” counts devices on any older version, before the N-x allowance above is applied. An override is only needed if that value is wrong for your policy.</p>
+                  <p className="mt-1.5 text-xs text-fg-muted">“Devices not on latest” counts devices on any older version, before the N-x allowance above is applied. An override takes part in the check exactly as the worked-out version does.</p>
                 </div>
                 {edit && <div className="flex justify-end"><Button variant="primary" loading={act.busy}
                   onClick={() => act.run(() => api.put("/settings/trend_reference_versions", { value: { agent: refAgent, components: refComp } }), "Latest versions saved", ["/settings", "/security/trend-components"])}>Save</Button></div>}

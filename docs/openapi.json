@@ -4627,7 +4627,7 @@
      "security"
     ],
     "summary": "Trend Agent Currency",
-    "description": "One row per Trend endpoint: is the agent current, are the protection components current, and\nhas the device been online (in Trend or NinjaOne) long enough to have updated.\n\n``endpoint_class`` narrows to ``server`` or ``workstation``. ``hide_recent`` leaves out anything\nstill inside its allowance and ``hide_offline`` devices that have not been online within it.\nAllowances are per device class (System Settings). With both set, the rows are exactly what the\ntwo endpoint-protection checks report: the verdicts come from the same code the checks use\n(``engines.currency.assess_agent`` / ``assess_components``).\n\n``focus`` = ``agent`` or ``components`` makes the list about that one thing: a device is listed, and\nthe two \"hide\" options apply, according to its agent alone or its components alone.\n\n``agent_problem`` / ``components_problem`` / ``agent_eol`` narrow the list to devices with that\nproblem (any of the ones asked for): an agent, or components, out of date beyond the allowance and\nonline - what the check reports - or an agent Trend reports as end of life.",
+    "description": "One row per Trend endpoint: is the agent current, is its spyware / grayware pattern current (the\nmonitored components - Trend's overall component status decides nothing here), and has the device\nbeen online (in Trend or NinjaOne) long enough to have updated.\n\n``state``: ``out_of_date`` (default), ``all``, or ``unknown`` - the devices the check can say nothing\nabout (versions not read, not reported, or read too long ago), which are never counted as up to date.\n\n``endpoint_class`` narrows to ``server`` or ``workstation``. ``hide_recent`` leaves out anything\nstill inside its allowance and ``hide_offline`` devices that have not been online within it.\nAllowances are per device class (System Settings). With both set, the rows are exactly what the\ntwo endpoint-protection checks report: the verdicts come from the same code the checks use\n(``engines.currency.assess_agent`` / ``assess_components``).\n\n``focus`` = ``agent`` or ``components`` makes the list about that one thing: a device is listed, and\nthe two \"hide\" options apply, according to its agent alone or its components alone.\n\n``agent_problem`` / ``components_problem`` / ``agent_eol`` narrow the list to devices with that\nproblem (any of the ones asked for): an agent, or components, out of date beyond the allowance and\nonline - what the check reports - or an agent Trend reports as end of life.",
     "operationId": "trend_agent_currency_api_security_trend_agents_get",
     "parameters": [
      {
@@ -4810,7 +4810,7 @@
      "security"
     ],
     "summary": "Trend Components",
-    "description": "Every pattern / engine seen on the estate: how many devices report it, the highest version seen\n(a hint for what \"latest\" is) and the reference version entered in System Settings, if any.",
+    "description": "The monitored patterns / engines seen on the estate (spyware / grayware unless the Trend integration\nnames others): how many devices report each, the newest version seen - which is what \"latest\" is unless\none is entered in System Settings - and how many devices are not on it. ``monitored`` are the words that\nselect them; components that match none are neither stored nor listed.",
     "operationId": "trend_components_api_security_trend_components_get",
     "responses": {
      "200": {

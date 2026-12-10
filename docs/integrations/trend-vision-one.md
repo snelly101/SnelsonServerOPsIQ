@@ -20,6 +20,7 @@ Read-only, Trend Vision One public API **v3.0**, Bearer API key.
 | `workstation_default_asset_type` | Asset type for Windows workstations (no form factor in the API) |
 | `latest_contact_wins_for_duplicate_serials` | Default on. When two or three Trend entries share a serial number (a re-registered agent), only the one that connected most recently is collected; the rest are listed as skipped records |
 | `latest_contact_wins_for_duplicate_names` | Default on. The same for entries that share an endpoint name |
+| `monitored_components` | Words that select the patterns and engines to collect and monitor - those whose name contains one of them. Default `spyware`, `grayware`, `greyware`. Nothing else is stored. An empty list means every component |
 | `vulnerability_page_size` | Devices per request when reading vulnerabilities: 10, 50 (default), 100 or 200. Each device arrives with all of its high-risk CVE records, so pages are large |
 | `vulnerability_time_budget_seconds` | Default 240. How long one vulnerability collection may spend reading; keep it below the instance timeout. If it runs out, what was read is stored and the collection is reported as incomplete |
 | `duplicate_live_window_hours` | Default 6. An entry that connected within this many hours of the most recent one is in use as well - a second machine, not a leftover - and is collected too. So is an entry whose full name puts it in a different DNS domain |
@@ -46,7 +47,7 @@ OpsIQ's HTTP guard blocks any write or response action.
 | Protection agent connection | Supported | `eppAgent.status` (`unknown`/`on`/`off`). Trend defines this as the agent's **connectivity**, not whether protection is enabled |
 | EDR sensor enabled | Supported | `edrSensor.status` (`enabled`/`enabling`/`disabling`/`disabled`/`unknown`) |
 | Agent versions, outdated agents | Supported | `agentVersion` plus Trend's verdict `agentVersionStatus`; a minimum-version check is shipped without a threshold |
-| Component currency | Limited | Trend's verdict `eppAgent.componentVersion` and the update status; individual pattern versions are not stored |
+| Spyware / grayware pattern currency | Supported | The version of the monitored components per device, against the newest seen or an entered version. Other patterns and engines are not stored. Trend's overall verdict `eppAgent.componentVersion` is kept for information only |
 | Workstation / server distinction | Supported | Endpoint `type` (`desktop`/`server`), else inferred from OS name (`endpoint_class_basis`) |
 | Cloud workloads | Limited | `eppAgent.virtualMachineDetails.cloudProvider` is stored when present; still classed as servers |
 | Hardware identifiers | Limited | `serialNumber` is returned for Windows devices only; there is no MAC address. Other endpoints match by name |
@@ -67,7 +68,7 @@ OpsIQ's HTTP guard blocks any write or response action.
 | Endpoint sensor disconnected | `edrSensor.connectivity` | warning |
 | XDR endpoint sensor (EDR) not enabled | `edrSensor.status` | warning for disabled / enabling / disabling |
 | Security agent update failed, end of life or unsupported | `agentVersionStatus` | critical for end of life; warning for update failed / OS not supported; "update recommended" is healthy |
-| Protection components out of date on a connected endpoint | `eppAgent.componentVersion` = `outdatedVersion` while the agent is connected | warning |
+| Spyware / grayware pattern out of date beyond its allowance | the monitored components' versions, read per device (*Component versions*) | warning; unknown where the version is not known |
 | Open Workbench alert | `status` (falls back to the deprecated `investigationStatus`) | critical for critical/high, warning otherwise |
 
 Any value Trend reports as `unknown` / `unknownVersions`, or a value outside the documented list,
@@ -141,56 +142,74 @@ first collection fails or is incomplete, the reason is on the collection run.
 ## Agent and component currency
 
 *Endpoint Protection → Agent & components* answers two questions per device: is the agent up to
-date, and are the protection components up to date?
+date, and is its **spyware / grayware pattern** up to date? The two are decided differently.
 
-| | Out of date when Trend reports | Allowance before it is raised | Date used |
+| | Out of date when | Allowance before it is raised | Counted from |
 |---|---|---|---|
-| Agent | update recommended, update failed, OS version not supported, end of life | 7 days | when OpsIQ first collected it out of date (Trend provides no date) |
-| Components | `outdatedVersion` | 48 hours | when OpsIQ first collected them out of date. Trend's component update time (the most recent update of *any* component) is shown on the screen for information only |
-
-The clock starts at the first collection that finds the device out of date and is cleared only when
-Trend says it is up to date. A collection in which Trend gives no verdict (no status, or
-`unknownVersions`) leaves the clock as it is: nothing is known, so nothing changes.
+| Agent | Trend reports update recommended, update failed, OS version not supported or end of life | 7 days | when OpsIQ first collected it out of date (Trend provides no date) |
+| Spyware / grayware pattern | its version is more than 2 versions behind the latest | 48 hours | when OpsIQ first read the device as not being on the newest version |
 
 A device is only reported if it has been **online in that same period** - last connection in Trend
 or last check-in in NinjaOne, whichever is later. A machine that has been switched off could not
-have updated; it is shown as "out of date - device offline" and raises nothing. The two tick boxes
-on the screen hide what is inside its allowance and what has not been online; with both ticked the
-list is exactly what the two checks raise as issues.
+have updated; it is shown as "device offline" and raises nothing. The two tick boxes on the screen
+hide what is inside its allowance and what has not been online; with both ticked the list is exactly
+what the two checks raise as issues.
+
+### The agent
+
+Trend's own verdict governs: a device Trend calls up to date is never reported. The clock starts at
+the first collection that finds the agent out of date and is cleared only when Trend says it is up
+to date. A collection in which Trend gives no verdict (no status, or `unknownVersions`) leaves the
+clock as it is: nothing is known, so nothing changes.
 
 **Latest available release.** `GET /v3.0/endpointSecurity/versionControlPolicies/agentUpdatePolicies`
 lists the agent releases Trend currently offers (named by month, e.g. `202408`); each endpoint
 reports the release it is on (`agentUpdatePolicy`). The screen shows both and how many releases
 behind the device is. This needs one more role permission on the API key - *Endpoint Security
 Configuration > Version Control Policies > View*; without it the columns stay empty and the
-collection still succeeds. The count is information only and raises no issue: an endpoint held back
-by a version control policy is compliant with that policy.
+collection still succeeds.
+
+A latest agent version entered under *System Settings → Endpoint protection: latest versions* takes
+part in the check: a device Trend calls out of date that is further behind it than allowed is
+reported at once, and one for which Trend gives no verdict is reported on the entered version alone.
+
+### Spyware / grayware (the monitored components)
+
+Only the monitored components are collected and judged. They are the patterns and engines whose
+name contains one of the words in the integration setting **`monitored_components`** - `spyware`,
+`grayware` and `greyware` by default. No other pattern or engine is stored, shown or able to raise
+an issue, and Trend's own overall "components outdated" status (`eppAgent.componentVersion`), which
+any component can set, decides nothing: it is kept on the endpoint record and can be shown as a
+column, for information. An empty `monitored_components` list means every component.
+
+* **Collection.** The *Component versions* category reads each endpoint's detail
+  (`GET /v3.0/endpointSecurity/endpoints/{id}`) and keeps the monitored components' version and update
+  time. One request per endpoint, so it works in rounds every six hours, for endpoints that connected
+  in the last 14 days, as many as fit in the time budget, the ones read longest ago first. A device
+  found behind is read again in every round. (The endpoint collection no longer makes an extra
+  request for each device Trend flags as outdated.)
+* **Latest.** Trend publishes no "latest" version. It is the newest version of the component seen on
+  any device, unless a version is entered under *System Settings → Endpoint protection: latest
+  versions*, which then takes its place.
+* **Out of date.** The device's version is more versions behind the latest than the class allows
+  (*versions behind allowed (N-x)*, default 2), counted in the distinct versions seen on the estate.
+* **Reported** once that has lasted longer than the time allowance (default 48 hours), counted from
+  when OpsIQ first read the device as not being on the newest version, and only if the device has
+  been online. A reading taken before that time was recorded counts from the reading itself.
+* **Not known is never up to date.** A device whose versions have not been read, whose pattern has no
+  version, or whose reading is more than three days old is *unknown* - on the tab under *Show → Not
+  known*, and unknown in the check. A device that reports no spyware / grayware component at all is
+  *not applicable*. If the setting matches no component on any device, every device is unknown and
+  the collection run says so.
 
 **Servers and workstations.** The screen has one tab for servers and one for workstations (devices
 Trend has not classed are listed with workstations). The allowances are set per class under *System
-Settings → Endpoint protection: update allowances* - agent in days, components in hours, defaults 7
-days and 48 hours - and apply to the screens at once and to issues at the next check evaluation.
+Settings → Endpoint protection: update allowances* and apply to the screens at once and to issues at
+the next check evaluation.
 
-**Version numbers.** The *Component versions* category reads the version and update time of every
-pattern and engine per endpoint (`GET /v3.0/endpointSecurity/endpoints/{id}`), every six hours and
-only for endpoints that connected in the last 14 days - one request each, capped by
-`component_inventory_limit` (default 5000). Trend publishes no "latest" figure, so it is worked out: the
-highest agent version among endpoints Trend marks `latestVersion` (per device class), and the highest
-version of each component among endpoints whose components Trend marks `latestVersion`. The worked-out
-figure is shown for information only and never changes which devices raise issues.
-
-**Entered latest versions.** A version entered under *System Settings → Endpoint protection: latest
-versions* takes part in the checks, on the screens and in the issues alike:
-
-* Trend's verdict still governs: a device Trend calls up to date is never reported.
-* A device Trend calls out of date that is further behind the entered version than the allowed number
-  of versions is reported at once, without waiting for the time allowance.
-* A device for which Trend gives no verdict but which is further behind the entered version than
-  allowed is reported as a warning, marked as judged by the entered version.
-* A component whose installed version is not known is counted as unknown, never as within the allowance.
-
-**Tabs.** Agents and components each have their own tab, for servers and for workstations (four tabs).
-A device is listed on an agent tab by its agent alone and on a component tab by its components alone.
+**Tabs.** The agent and the spyware / grayware pattern each have their own tab, for servers and for
+workstations (four tabs). A device is listed on an agent tab by its agent alone and on a component tab
+by its spyware / grayware pattern alone.
 
 **Online window.** *Counts as online if seen within (days)* - per device class, default 7 - is how
 recently a device must have been seen by Trend or NinjaOne to be reported. It is separate from the

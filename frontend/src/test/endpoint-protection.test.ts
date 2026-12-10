@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { collectionEmptyState, type AssuranceItem } from "@/pages/domain/shared";
-import { componentSummary, currencyEmptyState } from "@/pages/domain/TrendAgentCurrency";
+import { componentSummary, componentVerdictText, currencyEmptyState } from "@/pages/domain/TrendAgentCurrency";
 
 const item = (status: string, exceptions: AssuranceItem["exceptions"] = []): AssuranceItem =>
   ({ instance_id: "i1", category: "endpoints", type_key: "trend_vision_one", status, exceptions });
@@ -53,5 +53,36 @@ describe("record lists: what an empty list means", () => {
       .toMatchObject({ variant: "unsupported", body: "licence needed", collected: false });
     expect(collectionEmptyState([item("failed")], true)).toMatchObject({ variant: "collection-failed", collected: false });
     expect(collectionEmptyState([item("verified")], true)).toEqual({ variant: "no-records", collected: true });
+  });
+});
+
+describe("Endpoint Protection: the spyware / grayware verdict", () => {
+  it("says what was decided and why, in the words of the rule", () => {
+    const overdue = componentVerdictText("overdue", "48 hours", 2, "Spyware/Grayware Pattern 2.590.00 (latest 2.605.00): more than 2 versions behind");
+    expect(overdue.label).toBe("Out of date");
+    expect(overdue.tip).toContain("More than 2 versions behind the latest for more than 48 hours");
+    expect(overdue.tip).toContain("Raised as an issue.");
+    expect(overdue.tip).toContain("Spyware/Grayware Pattern 2.590.00 (latest 2.605.00)");
+    expect(componentVerdictText("recent", "48 hours", 2).label).toBe("Behind – within allowance");
+    expect(componentVerdictText("recent", "48 hours", 2).tip).toContain("Not raised as an issue yet.");
+    expect(componentVerdictText("offline", "48 hours", 2).tip).toContain("not raised as an issue");
+    expect(componentVerdictText("current", "48 hours", 1).tip).toBe("On the latest version, or within 1 version of it.");
+  });
+
+  it("never words a device it knows nothing about as up to date", () => {
+    const unknown = componentVerdictText("unknown", "48 hours", 2, "its component versions have not been read yet");
+    expect(unknown.label).toBe("Not known");
+    expect(unknown.tip).toBe("It is not assumed to be up to date. Its component versions have not been read yet.");
+    expect(componentVerdictText("none", "48 hours", 2).label).toBe("Not applicable");
+    // a verdict this screen does not know is treated as not known, not as fine
+    expect(componentVerdictText("something-new" as never, "48 hours", 2).label).toBe("Not known");
+  });
+
+  it("names the component versions in the empty state of the component tabs", () => {
+    const stale = currencyEmptyState([item("verified"), { ...item("stale"), category: "component_versions" }], false, "components");
+    expect(stale.title).toContain("cannot be relied on");
+    expect(String(stale.body)).toContain("endpoints or their component versions");
+    expect(String(currencyEmptyState([item("verified")], false, "components").body)).toContain("Not known");
+    expect(String(currencyEmptyState([item("verified")]).body)).not.toContain("Not known");
   });
 });

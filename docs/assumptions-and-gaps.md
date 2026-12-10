@@ -85,7 +85,9 @@ does not distinguish renewal from expiry.
 
 **Trend Vision One** - endpoint inventory, Workbench alerts and the vulnerabilities Trend rates
 high risk (needs Cyber Risk Exposure Management; the score is per vulnerability, not per device, and
-medium and low risk ones are not collected). Not collected: cloud posture, OAT detections
+medium and low risk ones are not collected). Of the protection components only the spyware /
+grayware pattern is collected and monitored (an integration setting); its currency is judged on its
+own version, not on Trend's overall component status. Not collected: cloud posture, OAT detections
 (deliberately), policy deployment, licence health. The cloud provider is stored when Trend reports one, but cloud workloads are still
 classed as servers. Trend returns a serial number for Windows devices only and no MAC address,
 so other endpoints correlate by name. The minimum agent version check ships with no threshold.

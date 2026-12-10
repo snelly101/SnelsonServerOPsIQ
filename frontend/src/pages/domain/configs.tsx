@@ -323,7 +323,7 @@ const TREND_ENDPOINTS: DomainTab = {
   columns: [{ attr: "endpoint_class", header: "Class", type: "enum" }, { attr: "os_name", header: "OS", width: 180 }, { attr: "os_version", header: "OS version", hidden: true },
     { attr: "agent_version", header: "Agent version" }, { attr: "agent_version_status", header: "Agent version status", type: "enum" },
     { attr: "epp_status", header: "Protection agent connection", type: "enum" }, { attr: "edr_status", header: "EDR sensor", type: "enum" },
-    { attr: "edr_connectivity", header: "Sensor connectivity", type: "enum" }, { attr: "component_version", header: "Components", type: "enum" },
+    { attr: "edr_connectivity", header: "Sensor connectivity", type: "enum" }, { attr: "component_version", header: "Components overall (Trend)", type: "enum" },
     { attr: "component_update_status", header: "Component updates", type: "enum", hidden: true }, { attr: "isolation_status", header: "Isolated", type: "enum", hidden: true },
     { attr: "security_policy", header: "Security policy", hidden: true }, { attr: "last_scanned_at", header: "Last scan", type: "rel", hidden: true },
     { attr: "os_platform", header: "Platform", type: "enum", hidden: true }, { attr: "cloud_provider", header: "Cloud provider", type: "enum", hidden: true },
@@ -356,7 +356,7 @@ export const TREND: DomainConfig = {
 };
 export const ENDPOINT_PROTECTION: DomainConfig = {
   id: "endpoint-protection", title: "Endpoint Protection", types: ["trend_vision_one"],
-  description: "Protection state of endpoints: agent connectivity, protection features, agent and component currency, and devices that are expected to have protection but do not.",
+  description: "Protection state of endpoints: agent connectivity, protection features, agent currency, spyware / grayware pattern currency, and devices that are expected to have protection but do not.",
   notice: <>Not every device is required to run the agent. Eligibility is expressed with coverage-check applicability and “no endpoint protection required” exclusions; devices missing protection are listed on <Link className="underline" to="/security/coverage">Security Coverage</Link>.</>,
   tilesExcludeVdi: true,
   leadTabs: [
@@ -370,7 +370,7 @@ export const ENDPOINT_PROTECTION: DomainConfig = {
     { id: "eppoff", label: "Protection agent not connected", filters: { "f.epp_status": "off" } },
     { id: "edroff", label: "EDR sensor not enabled", filters: { "f.edr_status": "disabled|enabling|disabling" } },
     { id: "agent", label: "Agent update failed / end of life", filters: { "f.agent_version_status": "updateFailed|agentEndOfLife|osVersionNotSupported" } },
-    { id: "comp", label: "Components out of date", filters: { "f.component_version": "outdatedVersion" } },
+    { id: "comp", label: "Any component outdated (Trend’s overall status)", filters: { "f.component_version": "outdatedVersion" } },
     { id: "iso", label: "Isolated", filters: { "f.isolation_status": "on" } }, ] }],
   tiles: [{ label: "Stopped reporting", tab: "endpoints", field: "edr_connectivity", values: ["disconnected"], tone: "warn", exemptCheck: "trend_vision_one.endpoint.sensor_connectivity", info: EXEMPT_INFO },
     { label: "EDR sensor disabled", tab: "endpoints", field: "edr_status", values: ["disabled"], tone: "warn", exemptCheck: "trend_vision_one.endpoint.edr_sensor_status", info: EXEMPT_INFO },

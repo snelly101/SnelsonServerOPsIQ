@@ -10,14 +10,15 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass
-from datetime import datetime
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import SourceRecord, SystemSetting
+from app.integrations.connectors.trend_vision_one import DEFAULT_MONITORED_COMPONENTS, component_is_monitored
+from app.models import IntegrationInstance, SourceRecord, SystemSetting
 
 SETTING_KEY = "trend_currency"
 CLASSES = ("server", "workstation")
@@ -217,59 +218,120 @@ def behind(installed: Any, latest: Any) -> bool | None:
 # The endpoint-protection checks and the Endpoint Protection screen must agree on which devices are out
 # of date, so both ask the two functions below and neither works it out for itself.
 #
+# The agent:
 #   * Trend's own verdict governs. "Up to date" is never a finding, whatever the versions look like.
 #   * "Out of date" gets the time allowance, unless the device is further behind the latest version than
 #     the class allows - that is evidence it has been out of date for a long time.
-#   * The latest version is the one an administrator entered, when there is one. Without one it is the
-#     newest release Trend offers (agent); components are then judged on Trend's verdict and time alone.
+#   * The latest version is the one an administrator entered, when there is one; without one it is the
+#     newest release Trend offers.
 #   * No verdict from Trend ("unknownVersions"): reported only on the strength of an *entered* version
 #     the device is further behind than allowed. A status Trend did not send at all is not assessed.
+#
+# The protection components - decided on the monitored components alone (spyware / grayware unless the
+# Trend integration names others). Trend's overall "components outdated" status, which any pattern or
+# engine can set, plays no part:
+#   * Out of date = a monitored component is more versions behind the latest than the class allows.
+#     The latest is the version an administrator entered, else the newest seen on any device.
+#   * It is reported once it has been behind for longer than the time allowance, counted from when
+#     OpsIQ first read the device as not being on the newest version - and only if the device has been
+#     online in that time.
+#   * Versions come from readings taken per device every few hours. No reading, a reading with no
+#     version, or one too old to speak for the device now, is *unknown* - never up to date.
 OUT_OF_DATE = ("recent", "offline", "overdue")
+READING_MAX_AGE_HOURS = 72  # an older reading of a device's component versions no longer speaks for it
 
 
 @dataclass(frozen=True)
 class Assessment:
-    verdict: str  # current | recent | offline | overdue | unknown
-    beyond_versions: bool = False  # further behind the latest version than allowed: no time allowance
-    by_reference: bool = False  # Trend gave no verdict; out of date on the entered latest version alone
+    verdict: str  # current | recent | offline | overdue | unknown | none (components: nothing monitored on the device)
+    beyond_versions: bool = False  # further behind the latest version than allowed
+    by_reference: bool = False  # agent: Trend gave no verdict; out of date on the entered latest version alone
     detail: str = ""
+    # components only: each monitored component compared with the latest, and the clock the allowance runs from
+    tracked: list[dict[str, Any]] = field(default_factory=list)
+    since: datetime | None = None
+    read_at: datetime | None = None
+
+
+@dataclass(frozen=True)
+class Reading:
+    """What was last read from one device: its monitored components, when, and since when it has not been
+    on the newest version seen (None = it was on the newest, or the reading predates that record)."""
+    components: dict[str, dict[str, Any]]
+    read_at: datetime | None
+    behind_since: datetime | None
 
 
 def _class(attrs: dict) -> str:
     return attrs.get("endpoint_class") if attrs.get("endpoint_class") in CLASSES else "workstation"
 
 
-def component_context(s: Session, instance_id: uuid.UUID | None = None) -> dict[str, Any]:
-    """The patterns / engines each endpoint reports, and every version of each seen on the estate.
+def monitored_words(config: Any) -> list[str]:
+    """The Trend integration's 'monitored components' setting as stored on an instance. An instance saved
+    before the setting existed gets the default; an empty list means every component."""
+    v = config.get("monitored_components") if isinstance(config, dict) else None
+    if not isinstance(v, list):
+        return list(DEFAULT_MONITORED_COMPONENTS)
+    return sorted({w.strip().lower() for w in v if isinstance(w, str) and w.strip()})
 
-    ``sets``: Trend agent GUID -> {component name: {version, updated_at, kind}}.
-    ``releases``: component name -> the distinct versions seen (how "N releases behind" is counted)."""
-    stmt = select(SourceRecord.source_id, SourceRecord.attributes).where(
+
+def component_context(s: Session, instance_id: uuid.UUID | None = None) -> dict[str, Any]:
+    """The monitored patterns / engines each endpoint reports, and every version of each seen on the estate.
+
+    ``readings``: Trend agent GUID -> Reading (monitored components only, whatever else an older release stored).
+    ``sets``: Trend agent GUID -> {component name: {version, updated_at, kind}} (the same components).
+    ``releases``: component name -> the distinct versions seen (how "N versions behind" is counted).
+    ``words``: the words that select the monitored components, per instance."""
+    from app.engines.checks import parse_ts
+    inst = select(IntegrationInstance.id, IntegrationInstance.config).where(IntegrationInstance.type_key == "trend_vision_one")
+    words = {iid: monitored_words(cfg) for iid, cfg in s.execute(inst.where(IntegrationInstance.id == instance_id)
+                                                                 if instance_id is not None else inst)}
+    stmt = select(SourceRecord.source_id, SourceRecord.instance_id, SourceRecord.attributes, SourceRecord.last_seen_at).where(
         SourceRecord.kind == "endpoint_components", SourceRecord.missing_since.is_(None))
     stmt = stmt.where(SourceRecord.instance_id == instance_id) if instance_id is not None \
         else stmt.where(SourceRecord.integration_type == "trend_vision_one")
-    sets = {sid: c if isinstance(c := (attrs or {}).get("components"), dict) else {} for sid, attrs in s.execute(stmt)}
+    readings: dict[str, Reading] = {}
     releases: dict[str, set[str]] = {}
-    for comps in sets.values():
+    for sid, iid, attrs, seen_at in s.execute(stmt):
+        attrs = attrs if isinstance(attrs, dict) else {}
+        stored = attrs.get("components") if isinstance(attrs.get("components"), dict) else {}
+        mine = words.get(iid, list(DEFAULT_MONITORED_COMPONENTS))
+        comps = {n: c for n, c in stored.items() if isinstance(c, dict) and component_is_monitored(n, mine)}
+        readings[sid] = Reading(comps, seen_at, parse_ts(attrs.get("behind_since")))
         for name, c in comps.items():
-            if isinstance(c, dict) and c.get("version"):
+            if isinstance(c.get("version"), str) and c["version"]:
                 releases.setdefault(name, set()).add(c["version"])
-    return {"sets": sets, "releases": {n: sorted(v) for n, v in releases.items()}}
+    return {"readings": readings, "sets": {sid: r.components for sid, r in readings.items()},
+            "releases": {n: sorted(v) for n, v in releases.items()}, "words": words}
 
 
-def components_against_reference(installed: dict | None, entered: dict[str, str], releases: dict[str, list[str]],
-                                 allowed: int) -> tuple[int, int]:
-    """(beyond, unknown) among the components with an entered latest version: how many this device has
-    further behind than allowed, and how many could not be compared (not reported, or no version)."""
-    beyond = unknown = 0
-    for name, latest in entered.items():
-        mine = ((installed or {}).get(name) or {}).get("version")
-        gap = releases_behind(mine, latest, releases.get(name, []))
-        if gap is None:
-            unknown += 1
-        elif gap > allowed:
-            beyond += 1
-    return beyond, unknown
+def latest_component_versions(ref: dict[str, Any], releases: dict[str, list[str]]) -> dict[str, dict[str, Any]]:
+    """What "latest" is for each monitored component: the version an administrator entered, else the newest
+    seen on any device. ``seen`` is always the newest seen, whatever was entered."""
+    from app.engines.checks import version_tuple
+    out: dict[str, dict[str, Any]] = {}
+    for name, versions in releases.items():
+        known = [v for v in versions if version_tuple(v) is not None]
+        seen = max(known, key=lambda v: version_tuple(v) or ()) if known else None
+        entered = ref["components"].get(name)
+        out[name] = {"version": entered or seen, "source": "entered" if entered else "seen" if seen else None, "seen": seen}
+    return out
+
+
+def compare_components(installed: dict[str, dict[str, Any]], ref: dict[str, Any], releases: dict[str, list[str]],
+                       allowed: int) -> list[dict[str, Any]]:
+    """Each monitored component a device reports, against the latest. ``behind`` = more versions behind than
+    allowed; None where it cannot be told (the device reported no version for it)."""
+    latest = latest_component_versions(ref, releases)
+    out = []
+    for name in sorted(installed):
+        c, top = installed[name], latest.get(name, {"version": None, "source": None})
+        mine = c.get("version") if isinstance(c.get("version"), str) else None
+        gap = releases_behind(mine, top["version"], releases.get(name, [])) if mine else None
+        out.append({"name": name, "version": mine, "latest": top["version"], "source": top["source"],
+                    "updated_at": c.get("updated_at"), "kind": c.get("kind"), "releases_behind": gap,
+                    "behind": None if gap is None else gap > allowed})
+    return out
 
 
 def _assess(out_of_date: bool | None, reported: bool, entered: bool, beyond: bool, since: datetime | None,
@@ -304,13 +366,60 @@ def assess_agent(attrs: dict, cfg: dict[str, dict[str, int]], ref: dict[str, Any
                    online_days(cfg, cls, "agent"), now, "agent version")
 
 
-def assess_components(attrs: dict, cfg: dict[str, dict[str, int]], ref: dict[str, Any], installed: dict | None,
-                      releases: dict[str, list[str]], out_of_date: bool | None, since: datetime | None,
-                      live: Callable[[], datetime | None], now: datetime, reported: bool = True) -> Assessment:
-    """As ``assess_agent``. ``installed``: the components this device reports, or None when not read."""
+def assess_components(attrs: dict, cfg: dict[str, dict[str, int]], ref: dict[str, Any], reading: Reading | None,
+                      releases: dict[str, list[str]], live: Callable[[], datetime | None], now: datetime) -> Assessment:
+    """Is this device's spyware / grayware pattern (its monitored components) out of date?
+
+    ``reading``: what was last read from the device, or None when nothing has been. ``releases``: the
+    versions of each monitored component seen on the estate. ``live``: called only when needed - when the
+    device was last in contact."""
     cls = _class(attrs)
-    entered = ref["components"]
-    beyond = bool(entered) and components_against_reference(
-        installed, entered, releases, cfg.get(cls, DEFAULTS[cls])["component_versions_behind"])[0] > 0
-    return _assess(out_of_date, reported, bool(entered), beyond, since, live, allowance_days(cfg, cls, "components"),
-                   online_days(cfg, cls, "components"), now, "component version")
+    allowed = cfg.get(cls, DEFAULTS[cls])["component_versions_behind"]
+    online = online_days(cfg, cls, "components")
+
+    def away() -> bool:  # not online recently enough to have updated, or to have been read
+        last = live()
+        return last is not None and (now - last).total_seconds() > online * 86400
+
+    if reading is None:
+        return Assessment("offline" if away() else "unknown", detail="its component versions have not been read yet")
+    tracked = compare_components(reading.components, ref, releases, allowed)
+    common = {"tracked": tracked, "read_at": reading.read_at}
+    if not tracked:
+        if not releases:  # nothing monitored anywhere: the setting does not match what Trend calls its components
+            return Assessment("unknown", detail="no monitored component has been found on any device - check the "
+                                                "Trend integration's 'monitored components' setting", **common)
+        return Assessment("none", detail="this device reports no monitored component", **common)
+    if reading.read_at is None or now - reading.read_at > timedelta(hours=READING_MAX_AGE_HOURS):
+        age = "at an unknown time" if reading.read_at is None else f"{(now - reading.read_at).days} days ago"
+        return Assessment("offline" if away() else "unknown", detail=f"its component versions were last read {age}", **common)
+    beyond = [c for c in tracked if c["behind"]]
+    if beyond:
+        # counted from when it was first read as not on the newest version; a reading taken before that was
+        # recorded counts from the reading itself
+        since = reading.behind_since or reading.read_at
+        names = ", ".join(f"{c['name']} {c['version']} (latest {c['latest']})" for c in beyond)
+        return Assessment(verdict(True, since, live(), allowance_days(cfg, cls, "components"), now, online_within_days=online),
+                          beyond_versions=True, detail=f"{names}: more than {allowed} version{'' if allowed == 1 else 's'} behind",
+                          since=since, **common)
+    if any(c["behind"] is None for c in tracked):  # a version that was not reported cannot be called up to date
+        missing = ", ".join(c["name"] for c in tracked if c["behind"] is None)
+        return Assessment("unknown", detail=f"no version was reported for {missing}", **common)
+    return Assessment("current", since=reading.behind_since, **common)
+
+
+# what each component verdict is to a check: (state, reason)
+def component_check_state(asm: Assessment) -> tuple[str, str]:
+    return {
+        "current": ("healthy", "on the latest version, or within the allowed number of versions of it"),
+        "recent": ("healthy", "behind the latest version, within the time allowance"),
+        "offline": ("not_applicable", "the device has not been online to update"),
+        "overdue": ("warning", asm.detail),
+        "none": ("not_applicable", asm.detail),
+    }.get(asm.verdict, ("unknown", asm.detail or "the component versions are not known"))
+
+
+def component_value(asm: Assessment) -> str | None:
+    """The versions the verdict rests on, for the evidence of a check result."""
+    return "; ".join(f"{c['name']} {c['version'] or 'not reported'}" + (f" (latest {c['latest']})" if c["behind"] else "")
+                     for c in asm.tracked) or None

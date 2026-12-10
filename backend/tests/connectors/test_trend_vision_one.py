@@ -139,25 +139,16 @@ async def test_invalid_key_and_permission_errors():
 
 
 async def test_endpoints_paging_and_normalisation():
-    detail = {"eppAgent": {"patterns": [{"id": "1", "name": "p", "updatedDateTime": "2026-11-20T08:00:00Z"},
-                                        {"id": "2", "name": "q", "updatedDateTime": "2026-11-24T09:00:00Z"}],
-                           "engines": [{"id": "9", "name": "e", "updatedDateTime": "2026-11-01T00:00:00Z"}]}}
-    routes = {EP: paged([ENDPOINTS[:2], ENDPOINTS[2:]], EP, total=5), RELEASES: RELEASE_LIST,
-              EP + "/aaaaaaaa-1111-2222-3333-000000000002": detail}
-    # The detail request is only made for an endpoint that connected recently, counted from today. The
-    # endpoints here have fixed dates, so the window is set explicitly: this test must not depend on the
-    # day it is run (it began to fail on the day its endpoint became 14 days old).
-    conn, seen = make(routes, component_detail_recent_days=0)
-    await conn.authenticate()
-    await conn.collect("endpoints", None, True)
-    assert len(seen) == 3  # not connected within the window: its components are not read
-
-    conn, seen = make(routes, component_detail_recent_days=36500)
+    detail = {"eppAgent": {"patterns": [{"id": "1", "name": "p", "updatedDateTime": "2026-11-20T08:00:00Z"}]}}
+    conn, seen = make({EP: paged([ENDPOINTS[:2], ENDPOINTS[2:]], EP, total=5), RELEASES: RELEASE_LIST,
+                       EP + "/aaaaaaaa-1111-2222-3333-000000000002": detail})
     await conn.authenticate()
     res = await conn.collect("endpoints", None, True)
     assert res.source_reported_count == 5 and len(res.records) == 4 and len(res.rejected) == 1
-    # two list pages, plus one detail request - only for the endpoint whose components are outdated
-    assert len(seen) == 4 and seen[0].url.params["top"] == "200"  # ...and one for the agent releases on offer
+    # two list pages and the agent releases on offer. The endpoint Trend marks as having outdated components
+    # used to cost one more request each run, to read the update time of every component: that is no longer
+    # read here - only the monitored components are of interest, and they are read by 'Component versions'.
+    assert [q.url.path for q in seen] == [EP, EP, RELEASES] and seen[0].url.params["top"] == "200"
     by = {r.name: r for r in res.records}
 
     lt = by["TEST-LT-001"]
@@ -180,9 +171,10 @@ async def test_endpoints_paging_and_normalisation():
     assert srv.attributes["agent_version"] == "20.0.1" and srv.attributes["cloud_provider"] == "Azure"
     assert srv.attributes["agent_version_status"] == "agentEndOfLife"
     assert srv.attributes["agent_out_of_date"] is True and srv.attributes["agent_out_of_date_since"] == "@first_seen"
-    assert srv.attributes["components_out_of_date"] is True and srv.attributes["components_updated_at"] == "2026-11-24T09:00:00Z"
+    # Trend's overall component status is still stored, for information; it decides nothing any more
+    assert srv.attributes["components_out_of_date"] is True and "components_updated_at" not in srv.attributes
     assert lt.attributes["agent_out_of_date"] is False and lt.attributes["agent_out_of_date_since"] is None
-    assert lt.attributes["components_out_of_date"] is False and lt.attributes["components_updated_at"] is None
+    assert lt.attributes["components_out_of_date"] is False
 
     lin = by["test-linux-03"]  # no type: class inferred from the OS name
     assert lin.attributes["endpoint_class"] == "server" and lin.attributes["endpoint_class_basis"] == "os_name"
@@ -358,35 +350,52 @@ async def test_latest_release_is_optional_when_the_permission_is_missing():
     assert any("Version Control Policies" in w for w in res.warnings)
 
 
-async def test_component_versions_are_read_per_recently_connected_endpoint():
-    from datetime import UTC, datetime, timedelta
-    now = datetime.now(UTC)
+def _components(spyware: str | None, updated: str = "2026-12-01T08:00:00Z", **more: str) -> dict[str, Any]:
+    """An endpoint's detail as Trend returns it: the spyware / grayware pattern among everything else."""
+    patterns = [{"id": "1", "name": "Smart Scan Agent Pattern", "version": "19.801.00", "updatedDateTime": "2026-12-01T08:00:00Z"},
+                {"id": "2", "name": "Behavior Monitoring Pattern", "version": "2.5", "updatedDateTime": "2026-11-10T08:00:00Z"},
+                {"id": "3", "version": "1.0"}]
+    if spyware is not None:
+        patterns.append({"id": "4", "name": "Spyware/Grayware Pattern", "version": spyware, "updatedDateTime": updated})
+    patterns += [{"id": f"x{n}", "name": name.replace("_", " "), "version": v, "updatedDateTime": updated} for n, (name, v) in enumerate(more.items())]
+    return {"eppAgent": {"patterns": patterns,
+                         "engines": [{"id": "9", "name": "Virus Scan Engine", "version": "22.610.1004", "updatedDateTime": "2026-10-01T00:00:00Z"}]}}
 
-    def ep(n: int, days_ago: int | None) -> dict[str, Any]:
-        e: dict[str, Any] = {"agentGuid": f"aaaaaaaa-1111-2222-3333-{n:012d}", "endpointName": f"PC-{n}", "eppAgent": {}}
-        if days_ago is not None:
-            e["eppAgent"]["lastConnectedDateTime"] = (now - timedelta(days=days_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
-        return e
-    detail = {"eppAgent": {"patterns": [{"id": "1", "name": "Smart Scan Agent Pattern", "version": "19.801.00", "updatedDateTime": "2026-12-01T08:00:00Z"},
-                                        {"id": "2", "name": "Behavior Monitoring Pattern", "version": "2.5", "updatedDateTime": "2026-11-10T08:00:00Z"},
-                                        {"id": "3", "version": "1.0"}],
-                           "engines": [{"id": "9", "name": "Virus Scan Engine", "version": "22.610.1004", "updatedDateTime": "2026-10-01T00:00:00Z"}]}}
-    conn, seen = make({EP: {"items": [ep(1, 0), ep(2, 3), ep(3, 40), ep(4, None)]},
-                       EP + "/aaaaaaaa-1111-2222-3333-000000000001": detail,
-                       EP + "/aaaaaaaa-1111-2222-3333-000000000002": httpx.Response(500, json={})})
+
+def _recent_endpoint(n: int, days_ago: int | None = 0) -> dict[str, Any]:
+    from datetime import UTC, datetime, timedelta
+    e: dict[str, Any] = {"agentGuid": f"aaaaaaaa-1111-2222-3333-{n:012d}", "endpointName": f"PC-{n}", "eppAgent": {}}
+    if days_ago is not None:
+        e["eppAgent"]["lastConnectedDateTime"] = (datetime.now(UTC) - timedelta(days=days_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return e
+
+
+def _guid(n: int) -> str:
+    return f"aaaaaaaa-1111-2222-3333-{n:012d}"
+
+
+async def test_only_the_monitored_components_are_read_into_opsiq_per_recently_connected_endpoint():
+    """Only spyware / grayware is collected and monitored: every other pattern and engine Trend returns for
+    an endpoint is left out of what is stored."""
+    conn, seen = make({EP: {"items": [_recent_endpoint(1), _recent_endpoint(2, 3), _recent_endpoint(3, 40), _recent_endpoint(4, None)]},
+                       EP + "/" + _guid(1): _components("2.593.00", Spyware_Active_monitoring_Pattern="1.2"),
+                       EP + "/" + _guid(2): httpx.Response(500, json={})})
     await conn.authenticate()
     res = await conn.collect("component_versions", None, True)
     assert [r.source_id[-1] for r in res.records] == ["1"]  # 3 and 4 have not connected recently: not requested
     assert not any(r.url.path.endswith("0003") or r.url.path.endswith("0004") for r in seen)
     a = res.records[0].attributes
-    assert a["components"]["Smart Scan Agent Pattern"] == {"version": "19.801.00", "updated_at": "2026-12-01T08:00:00Z", "kind": "pattern"}
-    assert a["components"]["Virus Scan Engine"]["kind"] == "engine" and a["component_count"] == 3  # the unnamed one is left out
-    assert (a["newest_update_at"], a["oldest_update_at"]) == ("2026-12-01T08:00:00Z", "2026-10-01T00:00:00Z")
-    assert any("1 request(s) failed" in w for w in res.warnings)
+    assert a["components"] == {
+        "Spyware/Grayware Pattern": {"version": "2.593.00", "updated_at": "2026-12-01T08:00:00Z", "kind": "pattern"},
+        "Spyware Active monitoring Pattern": {"version": "1.2", "updated_at": "2026-12-01T08:00:00Z", "kind": "pattern"}}
+    assert a["component_count"] == 2 and "Virus Scan Engine" not in repr(res.records) and "Smart Scan" not in repr(res.records)
+    assert (a["newest_update_at"], a["oldest_update_at"]) == ("2026-12-01T08:00:00Z", "2026-12-01T08:00:00Z")
+    assert any("1 request(s) failed" in w and "grayware, greyware, spyware" in w for w in res.warnings)
     # rounds: never a "full" collection, and it remembers what it has read so the next round continues
-    assert res.is_full is False and list(res.cursor["read_at"]) == ["aaaaaaaa-1111-2222-3333-000000000001"]
-    conn, seen = make({EP: {"items": [ep(1, 0), ep(2, 3)]}, EP + "/aaaaaaaa-1111-2222-3333-000000000001": detail,
-                       EP + "/aaaaaaaa-1111-2222-3333-000000000002": detail})
+    assert res.is_full is False and list(res.cursor["read_at"]) == [_guid(1)]
+    assert res.cursor["latest"] == {"Spyware/Grayware Pattern": "2.593.00", "Spyware Active monitoring Pattern": "1.2"}
+    conn, seen = make({EP: {"items": [_recent_endpoint(1), _recent_endpoint(2, 3)]}, EP + "/" + _guid(1): _components("2.593.00"),
+                       EP + "/" + _guid(2): _components("2.593.00")})
     await conn.authenticate()
     await conn.collect("component_versions", res.cursor, False)
     order = [r.url.path[-1] for r in seen if r.url.path != EP]
@@ -398,6 +407,64 @@ async def test_component_versions_are_read_per_recently_connected_endpoint():
     await slow.authenticate()
     res = await slow.collect("component_versions", None, True)
     assert res.records == [] and res.is_full is False and any("2 left for the next round" in w for w in res.warnings)
+
+    # which components are monitored is an integration setting: other words, or none at all for every component
+    other = cls(cls.config_model(monitored_components=["Smart Scan"]), {"api_key": "test-key"}, conn.http, "test")
+    await other.authenticate()
+    res = await other.collect("component_versions", None, True)
+    assert all(list(r.attributes["components"]) == ["Smart Scan Agent Pattern"] for r in res.records) and len(res.records) == 2
+    every = cls(cls.config_model(monitored_components=[]), {"api_key": "test-key"}, conn.http, "test")
+    await every.authenticate()
+    res = await every.collect("component_versions", None, True)
+    assert sorted(res.records[0].attributes["components"]) == ["Behavior Monitoring Pattern", "Smart Scan Agent Pattern",
+                                                               "Spyware/Grayware Pattern", "Virus Scan Engine"]
+    assert not any("monitored components" in w for w in res.warnings)
+
+
+async def test_a_device_not_on_the_newest_spyware_pattern_is_timed_from_when_that_was_first_seen():
+    """The allowance (48 hours by default) is counted from when OpsIQ first read a device as not being on the
+    newest version seen on the estate. The collector marks that; the time itself is filled in when stored."""
+    routes = {EP: {"items": [_recent_endpoint(n) for n in (1, 2, 3, 4)]},
+              EP + "/" + _guid(1): _components("2.601.00"), EP + "/" + _guid(2): _components("2.593.00"),
+              EP + "/" + _guid(3): _components(None), EP + "/" + _guid(4): _components("")}
+    conn, _seen = make(routes)
+    await conn.authenticate()
+    res = await conn.collect("component_versions", None, True)
+    since = {r.source_id[-1]: r.attributes["behind_since"] for r in res.records}
+    assert since["1"] is None  # on the newest version seen: nothing to time
+    assert since["2"] == FIRST_SEEN  # behind it: the stored time is carried forward, or the clock starts now
+    assert since["3"] is None  # no spyware / grayware component on the device at all: nothing to be behind
+    assert since["4"] == KEEP_FIRST_SEEN  # the component is there but no version was reported: nothing is known
+    assert res.cursor["behind"] == [_guid(2)] and res.cursor["latest"] == {"Spyware/Grayware Pattern": "2.601.00"}
+    assert {r.source_id[-1]: r.attributes["component_count"] for r in res.records} == {"1": 1, "2": 1, "3": 0, "4": 1}
+
+    # next round: a device found behind is read again before the others, so its state is never long out of date
+    conn, seen = make(routes)
+    await conn.authenticate()
+    again = await conn.collect("component_versions", res.cursor, False)
+    assert [r.url.path[-1] for r in seen if r.url.path != EP][0] == "2"
+    # the newest version is remembered between rounds: a round that happens to read only older devices still knows
+    conn, _seen = make({EP: {"items": [_recent_endpoint(2)]}, EP + "/" + _guid(2): _components("2.600.00")})
+    await conn.authenticate()
+    later = await conn.collect("component_versions", again.cursor, False)
+    assert later.records[0].attributes["behind_since"] == FIRST_SEEN and later.cursor["latest"]["Spyware/Grayware Pattern"] == "2.601.00"
+    # ...and once it is on the newest, the clock is cleared and it is no longer read first
+    conn, _seen = make({EP: {"items": [_recent_endpoint(2)]}, EP + "/" + _guid(2): _components("2.601.00")})
+    await conn.authenticate()
+    fixed = await conn.collect("component_versions", later.cursor, False)
+    assert fixed.records[0].attributes["behind_since"] is None and fixed.cursor["behind"] == []
+
+    # a setting that matches nothing Trend calls its components is said out loud, not left to look clean
+    cls = TrendVisionOneConnector
+    wrong = cls(cls.config_model(monitored_components=["no such pattern"]), {"api_key": "test-key"}, conn.http, "test")
+    await wrong.authenticate()
+    res = await wrong.collect("component_versions", None, True)
+    assert res.records[0].attributes["components"] == {} and any("'no such pattern'" in w and "monitored components" in w for w in res.warnings)
+    for bad in (["x" * 65], ["w"] * 21 + [str(n) for n in range(21)]):
+        with pytest.raises(ValueError):
+            cls.config_model(monitored_components=bad)
+    # a setting saved by an earlier release still loads
+    assert cls.config_model(component_detail_limit=250).monitored_components == ["grayware", "greyware", "spyware"]
 
 
 async def test_endpoints_that_are_both_in_use_are_both_collected_whatever_they_share():

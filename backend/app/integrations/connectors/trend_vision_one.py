@@ -71,6 +71,9 @@ AGENT_OUT_OF_DATE = ("updateRecommended", "updateFailed", "osVersionNotSupported
 COMPONENTS_CURRENT = ("latestVersion", "controlledLatestVersion")
 GENERIC_NAMES = {"localhost", "localhost.localdomain", "unknown"}  # never treated as one machine
 PAGE_SIZES = (10, 50, 100, 200, 500, 1000)  # the only values the endpoint list accepts for ``top``
+# The protection components that are collected and monitored unless the integration says otherwise.
+# Both spellings, because Trend writes "Spyware/Grayware".
+DEFAULT_MONITORED_COMPONENTS = ("grayware", "greyware", "spyware")
 # Cyber Risk Exposure Management (the /v3.0/asrm/... operations). Checked against Trend's OpenAPI document:
 VULN_PAGE_SIZES = (10, 50, 100, 200)  # ``top`` for vulnerableDevices and internalAssetVulnerabilities
 VULN_PERMISSION = "Dashboards & Reports - Reports (View, Configure and download)"
@@ -100,9 +103,13 @@ class TrendConfig(BaseConfig):
     # recent one is a second live machine, not a leftover, and is collected as well (0 = no such test).
     # A rebuilt machine's old entry therefore stays for this long after its last contact, then drops out.
     duplicate_live_window_hours: int = 6
-    # Endpoints with outdated components get one extra request each for the component update time.
+    # Which patterns / engines are collected and monitored: those whose name contains one of these words
+    # (any letter case). Nothing else is stored. An empty list means every component.
+    monitored_components: list[str] = list(DEFAULT_MONITORED_COMPONENTS)
+    # No longer used (the per-endpoint read it limited has been removed); still accepted so that an
+    # integration saved with it keeps loading.
     component_detail_limit: int = 500
-    component_detail_recent_days: int = 14  # ...and only for endpoints that connected this recently
+    component_detail_recent_days: int = 14  # component versions are read only for endpoints that connected this recently
     component_inventory_limit: int = 5000  # most endpoints read per 'Component versions' collection
     component_time_budget_seconds: int = 180  # ...and how long one round may spend (keep below the timeout)
     # Vulnerabilities: devices per request (each device arrives with every CVE Trend rates high on it, so
@@ -121,6 +128,14 @@ class TrendConfig(BaseConfig):
         if v not in PAGE_SIZES:
             raise ValueError(f"page_size must be one of {', '.join(map(str, PAGE_SIZES))} (values accepted by Trend)")
         return v
+
+    @field_validator("monitored_components")
+    @classmethod
+    def _monitored_components(cls, v: list[str]) -> list[str]:
+        out = sorted({w.strip().lower() for w in v if isinstance(w, str) and w.strip()})
+        if len(out) > 20 or any(len(w) > 64 for w in out):
+            raise ValueError("monitored_components: at most 20 words of at most 64 characters")
+        return out
 
     @field_validator("vulnerability_page_size")
     @classmethod
@@ -151,6 +166,19 @@ def _real_version(v: str | None) -> str | None:
 def _s(v: Any) -> str | None:
     v = _val(v)
     return v.strip() or None if isinstance(v, str) else None
+
+
+def component_is_monitored(name: Any, words: Any) -> bool:
+    """Is this pattern / engine one of those the integration collects and monitors? ``words``: the
+    integration setting - no words means every component."""
+    wanted = [w for w in words if isinstance(w, str) and w] if isinstance(words, list | tuple) else []
+    return isinstance(name, str) and bool(name) and (not wanted or any(w.lower() in name.lower() for w in wanted))
+
+
+def _version_key(v: Any) -> tuple[int, ...] | None:
+    """"19.801.00" -> (19, 801, 0), for telling an older version from a newer one. None = no version."""
+    nums = re.findall(r"\d+", v) if isinstance(v, str) else []
+    return tuple(int(n) for n in nums) if nums else None
 
 
 def _number(v: Any) -> float | int | None:
@@ -218,12 +246,14 @@ class TrendVisionOneConnector(Connector):
                    CapabilityStatus.LIMITED,
                    "Trend returns a serial number for Windows devices only and no MAC address. Non-Windows "
                    "endpoints can therefore only be matched to other platforms by name."),
-        Capability("endpoints.component_versions", "Agent and pattern / engine component currency",
+        Capability("endpoints.component_versions", "Agent currency and spyware / grayware pattern currency",
                    CapabilityStatus.SUPPORTED,
-                   "Trend's own verdicts (agentVersionStatus, eppAgent.componentVersion) plus, for endpoints that "
-                   "connected recently, the version and update time of every pattern and engine - one request "
-                   "per endpoint (GET /v3.0/endpointSecurity/endpoints/{id}), collected every few hours. Trend "
-                   "publishes no 'latest' version: the reference to compare against is entered in System Settings."),
+                   "Agent: Trend's own verdict (agentVersionStatus). Components: for endpoints that connected "
+                   "recently, the version and update time of the monitored patterns and engines - those whose "
+                   "name contains a word from the integration setting 'monitored components' (spyware / grayware "
+                   "by default); other components are not stored. One request per endpoint (GET "
+                   "/v3.0/endpointSecurity/endpoints/{id}), collected in rounds every few hours. Trend publishes "
+                   "no 'latest' version: it is the newest seen on any device, or the one entered in System Settings."),
         Capability("workbench.alerts", "Workbench alerts (open, in progress, closed)", CapabilityStatus.SUPPORTED,
                    "GET /v3.0/workbench/alerts (role permission: Workbench - View, filter, and search). "
                    "Metadata only. Trend returns at most 10 alerts per page."),
@@ -360,33 +390,37 @@ class TrendVisionOneConnector(Connector):
         {
             "key": "trend_vision_one.endpoint.component_version",
             # Revision 2: 48 hour allowance, and "online" now means seen by Trend or NinjaOne in that time.
-            # Revision 4: the allowance runs from when OpsIQ first saw Trend report the components as
-            # outdated. It used to run from the most recent update of *any* component, so a device with one
-            # pattern still updating and another stuck was never reported.
-            # Revision 5: the same definition, issued again - revision 4 was not taken up by installations
-            # that started at a later revision or whose check carries a policy. A definition an
-            # administrator has edited keeps their spec and receives the corrected time field only.
-            "revision": 5,
-            "ensure_spec": {"since_fields": ["components_out_of_date_since"]},
-            "superseded_spec": {"since_fields": [["components_updated_at", "components_out_of_date_since"]]},
-            "name": "Protection components out of date beyond their allowance",
-            "description": "Trend reports the protection components (patterns / engines) as outdated and OpsIQ "
-                           "has seen them that way for longer than the allowance set in System Settings (default "
-                           "48 hours; servers and workstations separately). Only devices that have been online "
-                           "in that period - in Trend or NinjaOne - are assessed: a machine that is switched "
-                           "off cannot update. Where a latest version has been entered for a component in System "
-                           "Settings, a device further behind it than allowed is reported without the time "
-                           "allowance.",
+            # Revision 4/5: the allowance runs from when the device was first seen out of date.
+            # Revision 6: decided on the monitored components alone (spyware / grayware unless the
+            # integration says otherwise) - their version against the newest on the estate. Trend's overall
+            # "components outdated" status, which any component can set, no longer raises this.
+            "revision": 6,
+            "ensure_spec": {"title": "Spyware/grayware pattern on {name} is out of date"},
+            "superseded_spec": {"title": ["Protection components on {name} are out of date"]},
+            "name": "Spyware/grayware pattern out of date beyond its allowance",
+            "description": "The device's spyware/grayware pattern (the components named in the Trend integration's "
+                           "'monitored components' setting) is further behind the latest version than allowed, and "
+                           "has been for longer than the allowance set in System Settings (default: more than 2 "
+                           "versions behind for more than 48 hours; servers and workstations separately). The "
+                           "latest version is the one entered in System Settings, or else the newest seen on any "
+                           "device. Versions are read from each device every few hours, and only for devices that "
+                           "have been online - in Trend or NinjaOne - a machine that is switched off cannot update. "
+                           "A device whose versions have not been read is reported as unknown, never as up to date. "
+                           "Trend's own overall 'components outdated' status and every other pattern or engine are "
+                           "not part of this check.",
             "group_label": "Endpoint protection", "category": "endpoints", "record_kind": "endpoint",
             "capability_key": "endpoints.component_versions", "evaluator": "state",
-            "spec": {"field": "component_version", "healthy": ["latestVersion", "controlledLatestVersion"],
-                     "warning": ["outdatedVersion"], "critical": [], "missing": "not_applicable",
-                     "currency": "components", "since_fields": ["components_out_of_date_since"],
-                     "title": "Protection components on {name} are out of date"},
+            # The verdict comes from engines.currency.assess_components, not from the field below: the state
+            # lists are empty on purpose. The field only ties the check to the endpoint record.
+            "spec": {"field": "component_version", "healthy": [], "warning": [], "critical": [],
+                     "missing": "not_applicable", "currency": "components",
+                     "title": "Spyware/grayware pattern on {name} is out of date"},
             "warning": None, "critical": None,
             "applicability": [],
             "freshness_minutes": 60,
-            "remediation": "Check the component update policy and the endpoint's route to the update source.",
+            "remediation": "Check that the endpoint can reach its update source and that pattern updates are being "
+                           "deployed to it, then confirm the Spyware/Grayware pattern version on the endpoint in Trend "
+                           "Vision One.",
         },
         {
             "key": "trend_vision_one.endpoint.sensor_connectivity",
@@ -625,8 +659,6 @@ class TrendVisionOneConnector(Connector):
                     else False if comp in COMPONENTS_CURRENT else None,
                     "components_out_of_date_since": FIRST_SEEN if comp == "outdatedVersion"
                     else None if comp in COMPONENTS_CURRENT else KEEP_FIRST_SEEN,
-                    # shown on the screen only (the most recent update of *any* component); filled below
-                    "components_updated_at": None,
                     "component_update_status": _s(epp.get("componentUpdateStatus")),
                     "last_scanned_at": ts(epp.get("lastScannedDateTime")),
                     "cloud_provider": _s(vm.get("cloudProvider")),
@@ -637,7 +669,6 @@ class TrendVisionOneConnector(Connector):
             self._drop_stale_serial_twins(res, cfg.duplicate_live_window_hours)
         if cfg.latest_contact_wins_for_duplicate_names:
             self._drop_stale_name_twins(res, cfg.duplicate_live_window_hours)
-        await self._component_update_times(res)
         await self._agent_releases(res)
         return res
 
@@ -668,13 +699,18 @@ class TrendVisionOneConnector(Connector):
                 r.attributes["agent_releases_behind"] = int(m.group(1) or 0)  # "n" = latest, "n-2" = two behind
 
     async def _component_versions(self, cursor: dict[str, Any] | None = None) -> CategoryResult:
-        """Version and update time of every pattern and engine, per endpoint.
+        """Version and update time of the monitored patterns / engines (spyware / grayware unless the
+        integration says otherwise), per endpoint. Components that are not monitored are not stored.
 
-        The endpoint list does not carry them, so this costs one request per endpoint; it therefore runs on
+        The endpoint list does not carry versions, so this costs one request per endpoint; it therefore runs on
         its own slower schedule and only for endpoints that connected recently (an offline machine's
-        versions cannot change). One record per endpoint, keyed by the same agent GUID as its endpoint record."""
+        versions cannot change). One record per endpoint, keyed by the same agent GUID as its endpoint record.
+
+        Each record also says since when the endpoint has not been on the newest version seen on the estate
+        (``behind_since``) - the clock the "out of date for longer than the allowance" check counts from."""
         cfg: TrendConfig = self.config  # type: ignore[assignment]
         res = CategoryResult()
+        words = cfg.monitored_components
         items, _total = await self._paged("/v3.0/endpointSecurity/endpoints", "Endpoint Inventory - View",
                                           {"top": str(cfg.page_size)})
         cutoff = (datetime.now(UTC) - timedelta(days=cfg.component_detail_recent_days)).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -691,13 +727,30 @@ class TrendVisionOneConnector(Connector):
         # works in rounds: each run reads as many endpoints as fit in its time budget, starting with the
         # ones read longest ago, and remembers when each was read. Rounds are never "full" collections,
         # so endpoints not reached this time keep the versions read last time.
-        read_at: dict[str, str] = dict((cursor or {}).get("read_at") or {})
-        recent.sort(key=lambda x: (read_at.get(x[1], ""), "~" if not x[0] else x[0]))
-        todo = recent[:cfg.component_inventory_limit]
+        state = cursor if isinstance(cursor, dict) else {}
+        read_at: dict[str, str] = dict(state.get("read_at") or {})
+        # the newest version of each monitored component seen so far, and the endpoints found behind it
+        latest: dict[str, str] = {n: v for n, v in (state.get("latest") or {}).items()
+                                  if component_is_monitored(n, words) and _version_key(v) is not None}
+        behind: set[str] = {g for g in state.get("behind") or [] if isinstance(g, str)}
+
+        def oldest_reading_first(x: tuple[str, str, str]) -> tuple[str, str]:
+            return read_at.get(x[1], ""), "~" if not x[0] else x[0]
+        # An endpoint found behind at its last reading is the one whose state matters most and is most likely
+        # to have changed, so those are re-read every round: two of them for every one of the others, so
+        # that neither group waits on the other.
+        first = sorted((x for x in recent if x[1] in behind), key=oldest_reading_first)
+        rest = sorted((x for x in recent if x[1] not in behind), key=oldest_reading_first)
+        todo: list[tuple[str, str, str]] = []
+        while first or rest:
+            todo += first[:2] + rest[:1]
+            first, rest = first[2:], rest[1:]
+        todo = todo[:cfg.component_inventory_limit]
         res.is_full = False
         deadline = time.monotonic() + cfg.component_time_budget_seconds
         sem = asyncio.Semaphore(3)
         failed = not_reached = 0
+        read: dict[str, tuple[str, dict[str, dict[str, Any]]]] = {}
 
         async def one(guid: str, name: str) -> None:
             nonlocal failed, not_reached
@@ -716,22 +769,40 @@ class TrendVisionOneConnector(Connector):
             for kind in ("patterns", "engines"):
                 for x in epp.get(kind) or []:
                     cname = _s(x.get("name")) if isinstance(x, dict) else None
-                    if cname:
+                    if cname and component_is_monitored(cname, words):
                         comps[cname] = {"version": _s(x.get("version")), "updated_at": ts(x.get("updatedDateTime")),
                                         "kind": kind[:-1]}
+            read[guid] = (name, comps)
+
+        await asyncio.gather(*(one(g, n) for _seen, g, n in todo))
+        for _name, comps in read.values():
+            for cname, c in comps.items():
+                key = _version_key(c["version"])
+                if key is not None and (cname not in latest or key > (_version_key(latest[cname]) or ())):
+                    latest[cname] = c["version"]
+        for guid in sorted(read):
+            name, comps = read[guid]
+            versions = {n: _version_key(c["version"]) for n, c in comps.items()}
+            known = {n: k for n, k in versions.items() if k is not None}
+            is_behind = any(k < (_version_key(latest[n]) or ()) for n, k in known.items())
+            behind.discard(guid)
+            if is_behind:
+                behind.add(guid)
             times = [c["updated_at"] for c in comps.values() if c["updated_at"]]
             res.records.append(Record(
                 kind="endpoint_components", source_id=guid, name=name,
                 attributes={"components": comps, "component_count": len(comps),
                             "newest_update_at": max(times) if times else None,
-                            "oldest_update_at": min(times) if times else None}))
-
-        await asyncio.gather(*(one(g, n) for _seen, g, n in todo))
-        res.records.sort(key=lambda r: r.source_id)
+                            "oldest_update_at": min(times) if times else None,
+                            # behind the newest version seen: when OpsIQ first saw it so. On the newest: cleared.
+                            # A monitored component with no version: nothing is known, so the stored time stays.
+                            "behind_since": FIRST_SEEN if is_behind else KEEP_FIRST_SEEN if comps and len(known) < len(comps) else None}))
         current = {g for _s2, g, _n in recent}
-        res.cursor = {"read_at": {g: t for g, t in read_at.items() if g in current}}
+        res.cursor = {"read_at": {g: t for g, t in read_at.items() if g in current}, "latest": latest,
+                      "behind": sorted(behind & current)}
         never = sum(1 for g in current if g not in read_at)
-        note = (f"Component versions read for {len(res.records)} of {len(recent)} endpoint(s) that connected in the last "
+        what = f"Versions of the monitored components ({', '.join(words)})" if words else "Component versions"
+        note = (f"{what} read for {len(res.records)} of {len(recent)} endpoint(s) that connected in the last "
                 f"{cfg.component_detail_recent_days} days")
         if not_reached:
             note += f"; {not_reached} left for the next round (time budget {cfg.component_time_budget_seconds}s)"
@@ -740,47 +811,12 @@ class TrendVisionOneConnector(Connector):
         if failed:
             note += f"; {failed} request(s) failed"
         res.warnings.append(note + ".")
-        return res
-
-    async def _component_update_times(self, res: CategoryResult) -> None:
-        """When were the components last updated? The endpoint list only says *outdated*; the date is on
-        each endpoint's detail page, so it is fetched only for endpoints whose components are outdated."""
-        cfg: TrendConfig = self.config  # type: ignore[assignment]
-        # Only endpoints that have connected recently can be reported at all (a device that is offline
-        # could not have updated), so only those are worth a request - most recently connected first.
-        recent_cutoff = (datetime.now(UTC) - timedelta(days=cfg.component_detail_recent_days)).strftime("%Y-%m-%dT%H:%M:%SZ")
-        outdated = sorted((r for r in res.records if r.attributes.get("components_out_of_date") is True
-                           and (r.attributes.get("last_connected_at") or "") >= recent_cutoff),
-                          key=lambda r: r.attributes.get("last_connected_at") or "", reverse=True)
-        todo, skipped = outdated[:cfg.component_detail_limit], len(outdated) - cfg.component_detail_limit
-        sem = asyncio.Semaphore(4)
-        failed = 0
-
-        async def one(r: Record) -> None:
-            nonlocal failed
-            async with sem:
-                try:
-                    body = await self._get(f"{self._base}/v3.0/endpointSecurity/endpoints/{r.source_id}",
-                                           "Endpoint Inventory - View")
-                except IntegrationError:
-                    failed += 1
-                    return
-            epp = body.get("eppAgent") if isinstance(body.get("eppAgent"), dict) else {}
-            times = [ts(epp.get("dsaComponentUpdatedDateTime"))]
-            for key in ("patterns", "engines"):
-                times += [ts(x.get("updatedDateTime")) for x in epp.get(key) or [] if isinstance(x, dict)]
-            # "last updated" as Trend's console shows it: the most recent update of any component. For
-            # display only - one pattern updating says nothing about the others, so the allowance is
-            # measured from components_out_of_date_since instead.
-            known = [t for t in times if t]
-            r.attributes["components_updated_at"] = max(known) if known else None
-
-        await asyncio.gather(*(one(r) for r in todo))
-        if failed or skipped > 0:
+        if words and read and not any(comps for _name, comps in read.values()):
             res.warnings.append(
-                f"Component update time not read for {failed + max(skipped, 0)} recently connected endpoint(s) "
-                f"({failed} failed, {max(skipped, 0)} over the limit of {cfg.component_detail_limit}); "
-                "the 'last updated' time is not shown for those. Checks are not affected.")
+                f"None of the {len(read)} endpoint(s) read reports a component whose name contains "
+                f"{' or '.join(repr(w) for w in words)}. Check the integration setting 'monitored components' "
+                "against the component names Trend uses.")
+        return res
 
     @staticmethod
     def _drop_stale_name_twins(res: CategoryResult, live_window_hours: float = 0) -> None:

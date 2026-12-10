@@ -190,9 +190,36 @@ def _trend_vulnerabilities(seed: str) -> CategoryResult:
     return res
 
 
+def _trend_components(seed: str) -> CategoryResult:
+    """DEMO spyware / grayware pattern versions for the DEMO Trend endpoints, in the shape the connector stores
+    them: most on the newest version, some a version or two behind, a few far behind, one with no version."""
+    rnd = random.Random(hashlib.sha256(f"{seed}:trend-components".encode()).digest())  # noqa: S311 - demo data
+    res = CategoryResult(is_full=False)
+    versions = ["2.590.00", "2.598.00", "2.601.00", "2.603.00", "2.604.00", "2.605.00"]
+
+    def at(**kw: float) -> str:
+        return (utcnow() - timedelta(**kw)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    for i in range(N_LAPTOPS):
+        if i % 13 == 4 or i % 19 == 6:  # no Trend endpoint / not read yet
+            continue
+        roll = rnd.random()
+        version = None if i == 21 else versions[-1] if roll < 0.7 else versions[-2] if roll < 0.8 else versions[-3] if roll < 0.87 \
+            else rnd.choice(versions[:3])
+        behind = version is not None and version != versions[-1]
+        comps = {"DEMO Spyware/Grayware Pattern": {"version": version, "updated_at": at(hours=rnd.randint(2, 400) if behind else rnd.randint(1, 20)),
+                                                   "kind": "pattern"}}
+        res.records.append(Record(kind="endpoint_components", source_id=_uuid("trend", i), name=_lt(i), attributes={
+            "demo": True, "components": comps, "component_count": 1, "newest_update_at": comps["DEMO Spyware/Grayware Pattern"]["updated_at"],
+            "oldest_update_at": comps["DEMO Spyware/Grayware Pattern"]["updated_at"],
+            "behind_since": at(hours=rnd.choice([6, 30, 90, 200])) if behind else None}))
+    return res
+
+
 def _result(type_key: str, spec, checks_by_kind: dict[str, list[CheckDefinition]], seed: str) -> CategoryResult:
     if (type_key, spec.key) == ("trend_vision_one", "vulnerabilities"):
         return _trend_vulnerabilities(seed)
+    if (type_key, spec.key) == ("trend_vision_one", "component_versions"):
+        return _trend_components(seed)
     now = utcnow()
     res = CategoryResult()
     for kind in spec.kinds:

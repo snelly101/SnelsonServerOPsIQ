@@ -403,6 +403,16 @@ def test_trend_agent_currency_screen_data(client):
         ep(4, "COMP-OFFLINE", agent_out_of_date=False, components_out_of_date=True, components_out_of_date_since=iso(9), last_connected_at=iso(9))
         seen = ep(5, "COMP-SEEN-BY-NINJA", agent_out_of_date=False, components_out_of_date=True, components_out_of_date_since=iso(9),
                   last_connected_at=iso(9))
+        # Component currency is decided on the spyware / grayware pattern alone. 4 and 5 are three versions
+        # behind the newest seen (2.603, 2.604, 2.605) and have been read as behind for nine days.
+        for sid, version, behind_since in (("g1", "2.604.00", iso(9)), ("g2", "2.603.00", iso(9)), ("g3", "2.605.00", None),
+                                           ("g4", "2.590.00", iso(9)), ("g5", "2.590.00", iso(9))):
+            s.add(SourceRecord(instance_id=trend.id, integration_type="trend_vision_one", category="component_versions",
+                               kind="endpoint_components", source_id=sid, name=sid, identifiers={}, content_hash="c" + sid,
+                               first_seen_at=now, last_seen_at=now,
+                               attributes={"behind_since": behind_since, "components": {
+                                   "Spyware/Grayware Pattern": {"version": version, "kind": "pattern"},
+                                   "Virus Scan Engine": {"version": "22.610", "kind": "engine"}}}))
         s.add(SourceRecord(instance_id=ninja.id, integration_type="ninjaone", category="devices", kind="device", source_id="n5",
                            name="comp-seen-by-ninja", identifiers={}, content_hash="n5", first_seen_at=now, last_seen_at=now,
                            asset_id=seen.id, asset_type="windows_laptop", attributes={"last_contact_at": iso(0)}))
@@ -468,16 +478,10 @@ def test_trend_agent_currency_screen_data(client):
 
     # installed versions against the "latest" an administrator enters
     with session_scope() as s:
-        trend_id = s.query(IntegrationInstance).filter(IntegrationInstance.type_key == "trend_vision_one").one().id
         for r in s.query(SourceRecord).filter(SourceRecord.kind == "endpoint"):
             r.attributes = {**r.attributes, "agent_version": "14.0.0.12000"}
-        for sid, pattern in (("g2", "19.801.00"), ("g3", "19.845.00")):
-            s.add(SourceRecord(instance_id=trend_id, integration_type="trend_vision_one", category="component_versions",
-                               kind="endpoint_components", source_id=sid, name=sid, identifiers={}, content_hash="c" + sid,
-                               first_seen_at=now, last_seen_at=now,
-                               attributes={"components": {"Smart Scan Agent Pattern": {"version": pattern, "kind": "pattern"},
-                                                          "Virus Scan Engine": {"version": "22.610", "kind": "engine"}}}))
-    # "latest" is derived from the devices Trend itself reports as up to date...
+    # the agent's "latest" is derived from the devices Trend itself reports as up to date; a component's is the
+    # newest version seen on any device, whatever Trend says about that device overall...
     with session_scope() as s:
         for r in s.query(SourceRecord).filter(SourceRecord.kind == "endpoint"):
             up = r.name == "AGENT-RECENT"  # g3: the one device Trend calls up to date
@@ -486,39 +490,40 @@ def test_trend_agent_currency_screen_data(client):
                             "component_version": "latestVersion" if up else "outdatedVersion", "components_out_of_date": not up,
                             "endpoint_class": "workstation"}
     comps = client.get("/api/security/trend-components").json()
-    smart = next(c for c in comps["items"] if c["name"] == "Smart Scan Agent Pattern")
-    assert smart["latest_derived"] == "19.845.00" and smart["latest_source"] == "derived" and smart["behind"] == 1
+    assert [c["name"] for c in comps["items"]] == ["Spyware/Grayware Pattern"]  # only what is monitored is listed
+    spy = comps["items"][0]
+    assert (spy["latest_seen"], spy["latest_source"], spy["devices"], spy["behind"]) == ("2.605.00", "seen", 5, 4)
     assert comps["agent"]["workstation"] == {"version": "14.0.0.12500", "source": "derived", "derived": "14.0.0.12500"}
     by = {i["name"]: i for i in client.get("/api/security/trend-agents?page_size=50&state=all").json()["items"]}
     over = by["AGENT-OVERDUE"]
     assert over["agent_latest_entered"] == "14.0.0.12500" and over["agent_latest_source"] == "derived" and over["agent_behind_entered"] is True
-    # one release behind the latest: inside the default N-2 allowance, so not counted as behind...
-    assert over["components_behind_entered"] == 0 and over["component_versions_allowed_behind"] == 2
+    # two versions behind the newest: inside the default N-2 allowance, so not counted as behind...
+    assert over["components_behind"] == 0 and over["component_versions_allowed_behind"] == 2
     assert {c["name"]: (c["version"], c["latest"], c["releases_behind"], c["behind"]) for c in over["tracked_components"]} == {
-        "Smart Scan Agent Pattern": ("19.801.00", "19.845.00", 1, False), "Virus Scan Engine": ("22.610", "22.610", 0, False)}
+        "Spyware/Grayware Pattern": ("2.603.00", "2.605.00", 2, False)}
     # ...until the allowance is tightened to "must be on the latest"
     assert client.put("/api/settings/trend_currency", json={"value": {
         "server": {"agent_days": 14, "component_hours": 24, "component_versions_behind": 0},
         "workstation": {"agent_days": 1, "component_hours": 48, "component_versions_behind": 0}}}).status_code == 200
     by = {i["name"]: i for i in client.get("/api/security/trend-agents?page_size=50&state=all").json()["items"]}
     over = by["AGENT-OVERDUE"]
-    assert over["components_behind_entered"] == 1 and by["AGENT-RECENT"]["components_behind_entered"] == 0
-    assert by["CURRENT"]["component_versions_known"] is False and by["CURRENT"]["components_behind_entered"] is None  # not read: unknown, not 0
+    assert over["components_behind"] == 1 and by["AGENT-RECENT"]["components_behind"] == 0
+    assert by["CURRENT"]["component_versions_known"] is True and by["CURRENT"]["components_behind"] == 1
 
-    # ...and a version entered by an administrator overrides the derived one
+    # ...and a version entered by an administrator overrides the worked-out one
     assert client.put("/api/settings/trend_reference_versions", json={"value": {"agent": {"server": "nonsense"}}}).status_code == 400
     assert client.put("/api/settings/trend_reference_versions", json={"value": {
-        "agent": {"workstation": "14.0.0.12000"}, "components": {"Smart Scan Agent Pattern": "19.801.00", "Virus Scan Engine": ""}}}).status_code == 200
+        "agent": {"workstation": "14.0.0.12000"}, "components": {"Spyware/Grayware Pattern": "2.603.00", "Virus Scan Engine": ""}}}).status_code == 200
     over = client.get("/api/security/trend-agents?page_size=50&state=all&q=AGENT-OVERDUE").json()["items"][0]
-    assert over["agent_latest_source"] == "entered" and over["agent_behind_entered"] is False and over["components_behind_entered"] == 0
-    smart = next(c for c in client.get("/api/security/trend-components").json()["items"] if c["name"] == "Smart Scan Agent Pattern")
-    assert smart["latest_entered"] == "19.801.00" and smart["latest_derived"] == "19.845.00" and smart["latest_source"] == "entered"
+    assert over["agent_latest_source"] == "entered" and over["agent_behind_entered"] is False and over["components_behind"] == 0
+    spy = client.get("/api/security/trend-components").json()["items"][0]
+    assert spy["latest_entered"] == "2.603.00" and spy["latest_seen"] == "2.605.00" and spy["latest_source"] == "entered"
 
     # Seen live: Trend said "latest version" for an agent on 202610 while 202612 was on offer, and the screen
     # showed that as behind with "0 releases behind". Monthly releases are now counted from the installed
     # version against what Trend offers, with an N-x allowance like the components.
     assert client.put("/api/settings/trend_reference_versions", json={"value": {
-        "agent": {"workstation": ""}, "components": {"Smart Scan Agent Pattern": ""}}}).status_code == 200  # "" clears an entry
+        "agent": {"workstation": ""}, "components": {"Spyware/Grayware Pattern": ""}}}).status_code == 200  # "" clears an entry
     assert client.get("/api/settings").json()["trend_reference_versions"]["value"] == {"agent": {"server": "", "workstation": ""}, "components": {}}
     assert client.put("/api/settings/trend_currency", json={"value": default_allowances}).status_code == 200
     with session_scope() as s:
@@ -588,8 +593,8 @@ def test_trend_agent_currency_screen_data(client):
     row = client.get("/api/security/trend-agents?page_size=50&state=all&focus=agent&q=COMP-OFFLINE").json()["items"][0]
     assert row["agent_behind_entered"] is None and row["agent_verdict"] == "unknown"
 
-    # Seen live: "Up to date" from Trend next to "15 of 33 beyond N-2". Trend's verdict governs: a device Trend
-    # calls up to date is not listed as out of date; the version differences are kept as information only.
+    # Trend's own verdict governs the agent. For the components it now decides nothing: a device Trend calls up
+    # to date whose spyware pattern is behind the newest is listed, on the strength of that pattern alone.
     client.put("/api/settings/trend_currency", json={"value": {"server": {"component_versions_behind": 0},
                                                               "workstation": {"component_versions_behind": 0}}})
     client.put("/api/settings/vdi", json={"value": {"name_prefixes": [], "purge_superseded_after_days": 7}})
@@ -600,8 +605,8 @@ def test_trend_agent_currency_screen_data(client):
                             "agent_version": "202612" if newest else "202609", "agent_out_of_date": False,
                             "agent_version_status": "latestVersion", "agent_release_latest": "202612"}
     row = client.get("/api/security/trend-agents?page_size=50&state=all&q=AGENT-OVERDUE").json()["items"][0]
-    assert row["components_verdict"] == "current" and row["components_behind_entered"] == 0 and row["components_differ"] == 1
-    assert row["components_problem"] is False and not any(c["behind"] for c in row["tracked_components"])
+    assert row["components_verdict"] == "overdue" and row["components_behind"] == 1 and row["components_problem"] is True
+    assert row["component_version"] == "latestVersion" and [c["behind"] for c in row["tracked_components"]] == [True]
     assert row["agent_releases_behind"] == 3 and row["agent_behind_entered"] is False and row["agent_problem"] is False
-    assert "AGENT-OVERDUE" not in {i["name"] for i in client.get("/api/security/trend-agents?page_size=50&focus=components").json()["items"]}
+    assert "AGENT-OVERDUE" in {i["name"] for i in client.get("/api/security/trend-agents?page_size=50&focus=components").json()["items"]}
     assert "AGENT-OVERDUE" not in {i["name"] for i in client.get("/api/security/trend-agents?page_size=50&focus=agent").json()["items"]}

@@ -802,12 +802,12 @@ def _verdict_flag(v: Any) -> bool | None:
 
 
 def _trend_latest(db: Session) -> dict[str, Any]:
-    """What "latest" is for the agent and for each pattern / engine.
+    """What "latest" is for the agent and for each monitored pattern / engine.
 
-    Trend publishes no such figure, but it does say which endpoints *are* up to date. The version those
-    endpoints run is therefore the latest: the highest agent version among endpoints Trend marks
-    ``latestVersion`` (per device class), and the highest version of each component among endpoints whose
-    components Trend marks ``latestVersion``. A version entered in System Settings overrides the derived one."""
+    Trend publishes no such figure. For the agent it does say which endpoints *are* up to date, so the
+    latest is the highest agent version among endpoints Trend marks ``latestVersion`` (per device class).
+    For a monitored component it is the newest version seen on any device. A version entered in System
+    Settings overrides either."""
     from app.engines import currency
     from app.engines.checks import version_tuple
 
@@ -816,26 +816,19 @@ def _trend_latest(db: Session) -> dict[str, Any]:
 
     ref = currency.reference(db)
     ctx = currency.component_context(db)
-    sets = ctx["sets"]
     agent: dict[str, str | None] = dict.fromkeys(currency.CLASSES)
-    comps: dict[str, str] = {}
-    for sid, a in db.execute(select(SourceRecord.source_id, SourceRecord.attributes).where(
+    for a in db.execute(select(SourceRecord.attributes).where(
             SourceRecord.integration_type == "trend_vision_one", SourceRecord.kind == "endpoint",
-            SourceRecord.missing_since.is_(None))):
+            SourceRecord.missing_since.is_(None))).scalars():
         a = a or {}
         cls = a.get("endpoint_class") if a.get("endpoint_class") in currency.CLASSES else "workstation"
         if a.get("agent_version_status") == "latestVersion" and a.get("agent_version") and newer(a["agent_version"], agent[cls]):
             agent[cls] = a["agent_version"]
-        if a.get("component_version") == "latestVersion":
-            for name, c in sets.get(sid, {}).items():
-                if c.get("version") and newer(c["version"], comps.get(name)):
-                    comps[name] = c["version"]
     out_agent = {c: {"version": ref["agent"][c] or agent[c], "source": "entered" if ref["agent"][c] else "derived" if agent[c] else None,
                      "derived": agent[c]} for c in currency.CLASSES}
-    out_comps = {n: {"version": ref["components"].get(n) or comps.get(n), "source": "entered" if n in ref["components"] else "derived",
-                     "derived": comps.get(n)} for n in sorted(set(comps) | set(ref["components"]))}
-    return {"agent": out_agent, "components": out_comps, "sets": sets, "releases": ctx["releases"], "reference": ref}
-
+    return {"agent": out_agent, "components": currency.latest_component_versions(ref, ctx["releases"]), "sets": ctx["sets"],
+            "readings": ctx["readings"], "releases": ctx["releases"], "reference": ref,
+            "words": sorted({w for words in ctx["words"].values() for w in words})}
 
 
 @router.get("/security/trend-agents", tags=["security"])
@@ -844,8 +837,12 @@ def trend_agent_currency(page: Page = Depends(), q: str = "", state: str = "out_
                          agent_eol: bool = False, focus: str = "", endpoint_class: str = "",
                          instance_id: uuid.UUID | None = None,
                          format: str = "json", user: User = Depends(read), db: Session = Depends(get_db)):
-    """One row per Trend endpoint: is the agent current, are the protection components current, and
-    has the device been online (in Trend or NinjaOne) long enough to have updated.
+    """One row per Trend endpoint: is the agent current, is its spyware / grayware pattern current (the
+    monitored components - Trend's overall component status decides nothing here), and has the device
+    been online (in Trend or NinjaOne) long enough to have updated.
+
+    ``state``: ``out_of_date`` (default), ``all``, or ``unknown`` - the devices the check can say nothing
+    about (versions not read, not reported, or read too long ago), which are never counted as up to date.
 
     ``endpoint_class`` narrows to ``server`` or ``workstation``. ``hide_recent`` leaves out anything
     still inside its allowance and ``hide_offline`` devices that have not been online within it.
@@ -886,7 +883,6 @@ def trend_agent_currency(page: Page = Depends(), q: str = "", state: str = "out_
                    SourceRecord.missing_since.is_(None)).group_by(SourceRecord.asset_id)) if t}
 
     latest = _trend_latest(db)
-    comp_sets = latest["sets"]
     # the same devices the checks leave out: name-identified (VDI) desktops, when Trend is one of the
     # platforms they are exempt from (System Settings)
     from app.engines import naming
@@ -924,46 +920,29 @@ def trend_agent_currency(page: Page = Depends(), q: str = "", state: str = "out_
         # older release by a version control policy), a version gap is shown but is not a finding.
         if a.get("agent_out_of_date") is False:
             agent_is_behind = False
-        installed = comp_sets.get(r.source_id)
-        # compared: every component this device reports that has a latest (entered or derived), plus
-        # any with an entered latest that the device does not report at all
         allowed = cfg[cls if cls in currency.CLASSES else "workstation"]["component_versions_behind"]
-        tracked = []
-        for n, c in latest["components"].items():
-            if not c["version"] or not (c["source"] == "entered" or n in (installed or {})):
-                continue
-            mine = (installed or {}).get(n, {}).get("version")
-            gap = currency.releases_behind(mine, c["version"], latest["releases"].get(n, []))
-            tracked.append({"name": n, "version": mine, "latest": c["version"], "source": c["source"],
-                            "updated_at": (installed or {}).get(n, {}).get("updated_at"), "releases_behind": gap,
-                            # behind = further back than the allowance (N-2 by default), not merely "not the newest"
-                            "behind": None if gap is None else gap > allowed})
         agent_days, comp_days = currency.allowance_days(cfg, cls, "agent"), currency.allowance_days(cfg, cls, "components")
         # The verdicts are worked out by the same functions the two checks use, so this list and the
-        # issues cannot disagree. The allowance runs from when OpsIQ first saw Trend's "out of date".
+        # issues cannot disagree.
         agent_asm = currency.assess_agent(
             a, cfg, latest["reference"], _verdict_flag(a.get("agent_out_of_date")), parse_ts(a.get("agent_out_of_date_since")),
             lambda live=live: live, now, reported=a.get("agent_version_status") is not None or a.get("agent_out_of_date") is not None)
-        comp_asm = currency.assess_components(
-            a, cfg, latest["reference"], installed, latest["releases"], _verdict_flag(a.get("components_out_of_date")),
-            parse_ts(a.get("components_out_of_date_since")), lambda live=live: live, now,
-            reported=a.get("component_version") is not None or a.get("components_out_of_date") is not None)
+        # the monitored components (spyware / grayware) alone decide this, as they do for the check
+        reading = latest["readings"].get(r.source_id)
+        comp_asm = currency.assess_components(a, cfg, latest["reference"], reading, latest["releases"], lambda live=live: live, now)
         agent, comp = agent_asm.verdict, comp_asm.verdict
-        comps_behind = sum(1 for c in tracked if c["behind"]) if installed is not None and tracked else None
+        tracked = comp_asm.tracked
+        comps_behind = sum(1 for c in tracked if c["behind"]) if tracked else None
         # a component whose version this device did not report cannot be called "within the allowance"
-        comps_unknown = sum(1 for c in tracked if c["behind"] is None) if installed is not None and tracked else None
-        # The same for components: OpsIQ's count of "releases behind" is worked out from the versions seen
-        # on the estate and is weaker evidence than Trend's verdict. If Trend says the components are up to
-        # date, differences are reported as information (components_differ), never as "beyond the allowance".
-        comps_differ = None
-        if a.get("components_out_of_date") is False and comps_behind:
-            comps_differ, comps_behind = comps_behind, 0
-            tracked = [{**c, "behind": False if c["behind"] else c["behind"], "differs": bool(c["behind"])} for c in tracked]
+        comps_unknown = sum(1 for c in tracked if c["behind"] is None) if tracked else None
+        updated = [c["updated_at"] for c in tracked if c["updated_at"]]
         if focus in ("agent", "components"):
             v = agent if focus == "agent" else comp
-            # out of date as the check sees it: by Trend's verdict, or - where Trend gives none - by being
-            # further behind an entered latest version than allowed
+            # out of date as the check sees it
             if state == "out_of_date" and v not in currency.OUT_OF_DATE:
+                continue
+            # "not known" is its own list: devices the check can say nothing about, which are never up to date
+            if state == "unknown" and v != "unknown":
                 continue
             if (hide_recent and v == "recent") or (hide_offline and v == "offline"):
                 continue
@@ -995,32 +974,36 @@ def trend_agent_currency(page: Page = Depends(), q: str = "", state: str = "out_
             "agent_out_of_date_since": a.get("agent_out_of_date_since"), "agent_verdict": agent,
             "agent_latest_entered": agent_ref, "agent_latest_source": agent_latest["source"],
             "agent_behind_entered": agent_is_behind, "agent_versions_allowed_behind": agent_allowed,
-            "component_versions_known": installed is not None, "tracked_components": tracked,
+            "component_versions_known": reading is not None, "tracked_components": tracked,
             "component_versions_allowed_behind": allowed,
-            "components_behind_entered": comps_behind, "components_unknown": comps_unknown, "components_differ": comps_differ,
+            "components_behind": comps_behind, "components_unknown": comps_unknown, "components_detail": comp_asm.detail,
+            "components_read_at": reading.read_at.strftime("%Y-%m-%dT%H:%M:%SZ") if reading is not None and reading.read_at else None,
+            "components_behind_since": comp_asm.since.strftime("%Y-%m-%dT%H:%M:%SZ") if comp_asm.since and comp in currency.OUT_OF_DATE else None,
             "agent_beyond_versions": agent_asm.beyond_versions, "agent_by_entered_version": agent_asm.by_reference,
-            "components_beyond_versions": comp_asm.beyond_versions, "components_by_entered_version": comp_asm.by_reference,
             "agent_release": a.get("agent_release"), "agent_release_latest": a.get("agent_release_latest"),
             "agent_releases_behind": agent_gap,
-            "component_version": a.get("component_version"), "components_updated_at": a.get("components_updated_at"),
-            "components_out_of_date_since": a.get("components_out_of_date_since"), "components_verdict": comp,
+            # Trend's own overall component status: shown for information, it decides nothing here
+            "component_version": a.get("component_version"), "components_updated_at": max(updated) if updated else None,
+            "components_verdict": comp,
             "trend_last_connected_at": a.get("last_connected_at"),
             "ninjaone_last_contact_at": ninja.get(r.asset_id) if r.asset_id else None,
             "last_live_at": live.strftime("%Y-%m-%dT%H:%M:%SZ") if live else None,
         })
     key = page.sort.lstrip("-") or "name"
     if rows and key in rows[0]:
-        numeric = key in ("agent_releases_behind", "components_behind_entered")
+        numeric = key in ("agent_releases_behind", "components_behind")
         rows.sort(key=lambda x: (x[key] is None, (x[key] or 0) if numeric else str(x[key] or "").lower()),
                   reverse=page.sort.startswith("-"))
     summary = {"endpoints": len(recs),
                "agent_overdue": sum(1 for x in rows if x["agent_verdict"] == "overdue"),
                "components_overdue": sum(1 for x in rows if x["components_verdict"] == "overdue"),
+               "monitored_components": latest["words"],
                "allowances": cfg, "vdi_excluded": vdi_hidden, "exempt_excluded": exempt_hidden}
     if format == "csv":
         cols = ["name", "asset_name", "agent_version", "agent_version_status", "agent_verdict", "agent_out_of_date_since",
                 "agent_release", "agent_release_latest", "agent_releases_behind",
-                "component_version", "components_verdict", "components_updated_at", "trend_last_connected_at",
+                "components_verdict", "components_detail", "components_behind_since", "components_updated_at", "components_read_at",
+                "component_version", "trend_last_connected_at",
                 "ninjaone_last_contact_at", "last_live_at"]
         return PlainTextResponse(reporting.rows_csv(rows, cols), media_type="text/csv",
                                  headers={"Content-Disposition": 'attachment; filename="opsiq-trend-agents.csv"'})
@@ -1031,33 +1014,29 @@ def trend_agent_currency(page: Page = Depends(), q: str = "", state: str = "out_
 
 @router.get("/security/trend-components", tags=["security"])
 def trend_components(user: User = Depends(read), db: Session = Depends(get_db)):
-    """Every pattern / engine seen on the estate: how many devices report it, the highest version seen
-    (a hint for what "latest" is) and the reference version entered in System Settings, if any."""
+    """The monitored patterns / engines seen on the estate (spyware / grayware unless the Trend integration
+    names others): how many devices report each, the newest version seen - which is what "latest" is unless
+    one is entered in System Settings - and how many devices are not on it. ``monitored`` are the words that
+    select them; components that match none are neither stored nor listed."""
     from app.engines import currency
-    from app.engines.checks import version_tuple
 
     latest = _trend_latest(db)
     seen: dict[str, dict[str, Any]] = {}
-    devices = len(latest["sets"])
     for comps in latest["sets"].values():
         for name, c in comps.items():
-            e = seen.setdefault(name, {"kind": c.get("kind"), "devices": 0, "highest_seen": None, "versions": {}})
+            e = seen.setdefault(name, {"kind": c.get("kind"), "devices": 0, "versions": {}})
             e["devices"] += 1
             v = c.get("version")
             if v:
                 e["versions"][v] = e["versions"].get(v, 0) + 1
-                if e["highest_seen"] is None or (version_tuple(v) or ()) > (version_tuple(e["highest_seen"]) or ()):
-                    e["highest_seen"] = v
     items = []
-    for name in sorted(set(seen) | set(latest["components"])):
-        e = seen.get(name, {"kind": None, "devices": 0, "highest_seen": None, "versions": {}})
-        c = latest["components"].get(name, {"version": None, "source": None, "derived": None})
-        items.append({"name": name, "kind": e["kind"], "devices": e["devices"], "highest_seen": e["highest_seen"],
-                      "distinct_versions": len(e["versions"]),
-                      "latest_derived": c["derived"], "latest_entered": c["version"] if c["source"] == "entered" else None,
+    for name in sorted(seen):
+        e, c = seen[name], latest["components"].get(name, {"version": None, "source": None, "seen": None})
+        items.append({"name": name, "kind": e["kind"], "devices": e["devices"], "distinct_versions": len(e["versions"]),
+                      "latest_seen": c["seen"], "latest_entered": c["version"] if c["source"] == "entered" else None,
                       "latest": c["version"], "latest_source": c["source"] if c["version"] else None,
                       "behind": sum(n for v, n in e["versions"].items() if currency.behind(v, c["version"])) if c["version"] else None})
-    return {"items": items, "devices_with_versions": devices, "agent": latest["agent"]}
+    return {"items": items, "devices_with_versions": len(latest["sets"]), "agent": latest["agent"], "monitored": latest["words"]}
 
 
 def _vulnerability_view(db: Session, instance_id: uuid.UUID | None, endpoint_class: str):
