@@ -4,10 +4,11 @@ Read-only, Trend Vision One public API **v3.0**, Bearer API key.
 
 > **Verification status.** Paths, parameters, paging fields (`items`, `nextLink`, `totalCount`), field
 > names and enumerated values were checked against Trend's published OpenAPI document for the Vision
-> One public API v3.0. That is a documentation check: the connector has not been validated field by
-> field against a live tenant, so it is still shown as not live-validated. It stays defensive - any
-> field it cannot find is stored as empty and evaluates to *unknown* or *not applicable*, never to a
-> healthy default.
+> One public API v3.0, and every category has been run, read-only, against a live tenant of about
+> 3,400 endpoints (December 2026): the endpoint list, Workbench alerts, component versions and
+> vulnerabilities all collected, and the totals Trend states matched what was stored. The connector
+> stays defensive - any field it cannot find is stored as empty and evaluates to *unknown* or *not
+> applicable*, never to a healthy default.
 
 ## Configuration
 
@@ -145,8 +146,9 @@ Things to know when reading the screen:
   it hides, and unticking it lists them, each marked *exempt* with the reason.
 * No check is shipped for this data, so it raises no issues.
 
-Not validated against a live tenant: field names and filters follow Trend's OpenAPI document. If the
-first collection fails or is incomplete, the reason is on the collection run.
+Confirmed on a live tenant: the three lists read in about 20 seconds, their totals matched what was
+stored, and every vulnerability Trend rated high scored 70 or more. If a collection fails or is
+incomplete, the reason is on the collection run.
 
 ## Agent and component currency
 

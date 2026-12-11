@@ -266,8 +266,8 @@ async def test_default_checks_reference_real_attributes():
     records = (await conn.collect("endpoints", None, True)).records
     records += (await conn.collect("workbench_alerts", None, True)).records
     assert_checks_reference_real_data(TrendVisionOneConnector, records)
-    assert TrendVisionOneConnector.live_validated is False
-    assert "OpenAPI" in TrendVisionOneConnector.docs_verified  # checked against the spec, not a live tenant
+    assert TrendVisionOneConnector.live_validated is True  # every category has been run against a live tenant
+    assert "OpenAPI" in TrendVisionOneConnector.docs_verified and "live tenant" in TrendVisionOneConnector.docs_verified
 
 
 async def test_stale_twin_with_the_same_serial_is_skipped_not_collected():

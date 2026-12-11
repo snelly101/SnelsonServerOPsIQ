@@ -2,9 +2,9 @@
 
 Verification status: paths, parameters, paging fields, field names and enumerated values
 were checked against Trend's published OpenAPI document for the Vision One public API v3.0
-(the specification file supplied by the operator). That is a documentation check, not a
-field-by-field validation against a live tenant, so ``live_validated`` stays False. Field
-handling remains defensive: a field that is absent is stored as ``None`` (-> *unknown* or
+(the specification file supplied by the operator), and every category has since been run,
+read-only, against a live tenant (December 2026) - see ``docs_verified``. Field handling
+remains defensive: a field that is absent is stored as ``None`` (-> *unknown* or
 *not applicable* in checks), never as a healthy default.
 See docs/integrations/trend-vision-one.md.
 
@@ -235,8 +235,7 @@ class TrendVisionOneConnector(Connector):
         Capability("endpoints.inventory", "Endpoint inventory, agent version, last connection, agent and "
                    "sensor status", CapabilityStatus.SUPPORTED,
                    "GET /v3.0/endpointSecurity/endpoints (role permission: Endpoint Inventory - View). Field "
-                   "names and values checked against Trend's v3.0 OpenAPI document; not yet validated field "
-                   "by field against a live tenant."),
+                   "names and values checked against Trend's v3.0 OpenAPI document and seen on a live tenant."),
         Capability("endpoints.classification", "Workstation / server / cloud workload distinction",
                    CapabilityStatus.LIMITED,
                    "Workstation vs server comes from the endpoint 'type' (desktop | server), else is inferred "
@@ -268,8 +267,8 @@ class TrendVisionOneConnector(Connector):
                    "/v3.0/asrm/attackSurfaceDevices. Needs credits allocated to Cyber Risk Exposure Management and "
                    "the role permission Dashboards & Reports - Reports (View, Configure and download). Limits: the "
                    "numeric score is Trend's highest across all assets (per device only the level high / medium / "
-                   "low is given); medium and low risk CVEs are not collected. Field names checked against Trend's "
-                   "OpenAPI document; not yet validated against a live tenant."),
+                   "low is given); medium and low risk CVEs are not collected. Confirmed on a live tenant: every "
+                   "CVE Trend rates high scored 70 or more."),
         Capability("cloud_posture", "Cloud security posture findings", CapabilityStatus.LICENCE_REQUIRED,
                    "Requires Cloud Posture; not implemented."),
         Capability("policy_deployment", "Security policy deployment problems", CapabilityStatus.UNSUPPORTED,
@@ -281,9 +280,11 @@ class TrendVisionOneConnector(Connector):
         "Checked against Trend's published OpenAPI document 'Vision One Public API v3.0' (supplied "
         "specification file): healthcheck/connectivity, endpointSecurity/endpoints, workbench/alerts, "
         "asrm/internalAssetVulnerabilities, asrm/vulnerableDevices, asrm/attackSurfaceDevices. "
-        "Documentation check only - not validated field by field against a live tenant."
+        "Every category was then run read-only against a live tenant of about 3,400 endpoints (December 2026): "
+        "endpoints, Workbench alerts, component versions and vulnerabilities all collected, and the totals Trend "
+        "states matched what was stored. Not exercised live: tenants in other regions, and Linux remediation data."
     )
-    live_validated = False
+    live_validated = True
 
     default_checks = (
         {

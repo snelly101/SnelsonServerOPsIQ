@@ -36,7 +36,7 @@ was (or could not be) checked against.
 | Microsoft Intune | `microsoft_intune` | 4 | 12 | 14 | no |
 | NinjaOne | `ninjaone` | 6 | 8 | 9 | no |
 | Tintri Global Center | `tintri_tgc` | 4 | 8 | 10 | no |
-| Trend Vision One | `trend_vision_one` | 4 | 10 | 10 | no |
+| Trend Vision One | `trend_vision_one` | 4 | 10 | 10 | yes |
 | Veeam Backup & Replication | `veeam_vbr` | 8 | 12 | 13 | no |
 | VMware vCenter | `vmware_vcenter` | 7 | 10 | 36 | no |
 | WatchGuard Cloud | `watchguard_cloud` | 1 | 11 | 2 | no |
@@ -240,8 +240,8 @@ was (or could not be) checked against.
 ## Trend Vision One (`trend_vision_one`)
 
 - **Vendor:** Trend Micro
-- **Documentation checked:** Checked against Trend's published OpenAPI document 'Vision One Public API v3.0' (supplied specification file): healthcheck/connectivity, endpointSecurity/endpoints, workbench/alerts, asrm/internalAssetVulnerabilities, asrm/vulnerableDevices, asrm/attackSurfaceDevices. Documentation check only - not validated field by field against a live tenant.
-- **Live validated:** no
+- **Documentation checked:** Checked against Trend's published OpenAPI document 'Vision One Public API v3.0' (supplied specification file): healthcheck/connectivity, endpointSecurity/endpoints, workbench/alerts, asrm/internalAssetVulnerabilities, asrm/vulnerableDevices, asrm/attackSurfaceDevices. Every category was then run read-only against a live tenant of about 3,400 endpoints (December 2026): endpoints, Workbench alerts, component versions and vulnerabilities all collected, and the totals Trend states matched what was stored. Not exercised live: tenants in other regions, and Linux remediation data.
+- **Live validated:** yes
 - **Default checks shipped:** 10
 
 ### Data categories
@@ -257,13 +257,13 @@ was (or could not be) checked against.
 
 | Capability | Status | Note |
 |---|---|---|
-| Endpoint inventory, agent version, last connection, agent and sensor status (`endpoints.inventory`) | `supported` | GET /v3.0/endpointSecurity/endpoints (role permission: Endpoint Inventory - View). Field names and values checked against Trend's v3.0 OpenAPI document; not yet validated field by field against a live tenant. |
+| Endpoint inventory, agent version, last connection, agent and sensor status (`endpoints.inventory`) | `supported` | GET /v3.0/endpointSecurity/endpoints (role permission: Endpoint Inventory - View). Field names and values checked against Trend's v3.0 OpenAPI document and seen on a live tenant. |
 | Workstation / server / cloud workload distinction (`endpoints.classification`) | `limited` | Workstation vs server comes from the endpoint 'type' (desktop \| server), else is inferred from the OS name (endpoint_class_basis). The cloud provider is stored when Trend reports one (AWS, Azure, GCP, Alibaba, VCloud); such endpoints are still classed as servers. |
 | Hardware identifiers for cross-platform matching (`endpoints.identifiers`) | `limited` | Trend returns a serial number for Windows devices only and no MAC address. Non-Windows endpoints can therefore only be matched to other platforms by name. |
 | Agent currency and spyware / grayware pattern currency (`endpoints.component_versions`) | `supported` | Agent: Trend's own verdict (agentVersionStatus). Components: for endpoints that connected recently, the version and update time of the monitored patterns and engines - those whose name contains a word from the integration setting 'monitored components' (spyware / grayware by default); other components are not stored. One request per endpoint (GET /v3.0/endpointSecurity/endpoints/{id}), collected in rounds every few hours. Trend publishes no 'latest' version: it is the newest seen on any device, or the one entered in System Settings. |
 | Workbench alerts (open, in progress, closed) (`workbench.alerts`) | `supported` | GET /v3.0/workbench/alerts (role permission: Workbench - View, filter, and search). Metadata only. Trend returns at most 10 alerts per page. |
 | Observed Attack Techniques / raw malware detection events (`oat.detections`) | `unsupported` | Deliberately not collected: high volume investigation data. Detections that matter surface as Workbench alerts. |
-| High-risk vulnerabilities on devices (Cyber Risk Exposure Management) (`vulnerabilities`) | `limited` | The CVEs Trend rates high risk (risk score 70 to 100) and the devices each is rated high on: GET /v3.0/asrm/internalAssetVulnerabilities, /v3.0/asrm/vulnerableDevices and /v3.0/asrm/attackSurfaceDevices. Needs credits allocated to Cyber Risk Exposure Management and the role permission Dashboards & Reports - Reports (View, Configure and download). Limits: the numeric score is Trend's highest across all assets (per device only the level high / medium / low is given); medium and low risk CVEs are not collected. Field names checked against Trend's OpenAPI document; not yet validated against a live tenant. |
+| High-risk vulnerabilities on devices (Cyber Risk Exposure Management) (`vulnerabilities`) | `limited` | The CVEs Trend rates high risk (risk score 70 to 100) and the devices each is rated high on: GET /v3.0/asrm/internalAssetVulnerabilities, /v3.0/asrm/vulnerableDevices and /v3.0/asrm/attackSurfaceDevices. Needs credits allocated to Cyber Risk Exposure Management and the role permission Dashboards & Reports - Reports (View, Configure and download). Limits: the numeric score is Trend's highest across all assets (per device only the level high / medium / low is given); medium and low risk CVEs are not collected. Confirmed on a live tenant: every CVE Trend rates high scored 70 or more. |
 | Cloud security posture findings (`cloud_posture`) | `licence_required` | Requires Cloud Posture; not implemented. |
 | Security policy deployment problems (`policy_deployment`) | `unsupported` | The endpoint list names the assigned policy but reports no deployment result. |
 | Licence / credit health (`licence_health`) | `unsupported` | Per-endpoint credit allocation is in the API; tenant licence health is not collected. |
