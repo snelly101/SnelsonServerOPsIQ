@@ -14,6 +14,7 @@ from app.models import (
     Asset,
     AssuranceResult,
     CollectionRun,
+    Exclusion,
     IntegrationInstance,
     Issue,
     SourceRecord,
@@ -146,7 +147,7 @@ def test_the_screen_lists_each_high_risk_vulnerability_under_the_class_of_the_de
     assert one["fix_kbs"] == ["KB5010342"] and one["oldest_first_seen_at"] == "2026-11-03T08:30:00Z"
     assert by["CVE-2026-0002"]["devices"] == 1  # LINUX-05 only: it matches no endpoint, its OS makes it a server
     assert servers["summary"] == {"vulnerabilities": 2, "devices": 3, "pairs": 3, "min_score": 70, "unclassed_devices": 0, "unscored": 0,
-                                  "vdi_hidden": 0, "resolved_hidden": 1, "below_min_score": 0, "devices_collected": 3}
+                                  "vdi_hidden": 0, "exempt_hidden": 0, "resolved_hidden": 1, "below_min_score": 0, "devices_collected": 3}
 
     work = _get(client, endpoint_class="workstation")
     by = {r["cve_id"]: r for r in work["items"]}
@@ -318,3 +319,56 @@ def test_the_screen_lists_devices_and_each_device_opens_to_its_vulnerabilities(c
     csv = client.get("/api/security/trend-vulnerabilities/by-device?endpoint_class=server&format=csv").text.splitlines()
     assert csv[0].startswith("device,asset_name,endpoint_class") and len(csv) == 4
     assert client.get("/api/security/trend-vulnerabilities/by-device?endpoint_class=printer").status_code == 400
+
+
+def test_devices_an_engineer_has_excluded_are_left_off_the_vulnerability_lists(client, instance):
+    """Reported from live use: the new lists ignored exclusions. A device excluded from everything, or from
+    endpoint protection, or from these lists by name, and every VDI desktop, is exempt here as it is from the
+    checks - left out when the screen asks (it does by default), counted, and shown again on request."""
+    tid = _trend()
+    _estate(tid)
+    _collect(tid, ESTATE_CVES, ESTATE_DEVICES, ESTATE_INVENTORY)
+    login(client, "engineer")
+
+    def listed(tab: str, **params: Any) -> list[str]:
+        return sorted(r["device"] for r in _get(client, "/by-device", endpoint_class=tab, **params)["items"])
+    everything = {"server": ["LINUX-05", "SRV-APP-01", "srv-db-02.corp.example.test"], "workstation": ["APPLIANCE-06", "LT-0003", "VDI-0004"]}
+    assert {tab: listed(tab, hide_exempt=True) for tab in everything} == everything  # nothing is excluded yet
+
+    with session_scope() as s:
+        asset = {r.name: r.asset_id for r in s.execute(select(SourceRecord).where(SourceRecord.kind == "endpoint")).scalars()}
+        endpoint = {r.name: r.id for r in s.execute(select(SourceRecord).where(SourceRecord.kind == "endpoint")).scalars()}
+        # excluded from everything, by asset
+        s.add(Exclusion(kind="retired", reason="being decommissioned", owner_name="x", asset_id=asset["SRV-APP-01"]))
+        # "no endpoint protection required", made against the endpoint record the device matches by name
+        s.add(Exclusion(kind="no_endpoint_protection_required", reason="vendor managed", owner_name="x", source_record_id=endpoint["srv-db-02"]))
+        # by name pattern, for these lists specifically - a device with no endpoint record and no asset
+        s.add(Exclusion(kind="custom", reason="lab", owner_name="x", name_pattern="linux-*", check_keys=["trend_vision_one.vulnerability.high_risk"]))
+        # an exclusion from some other check says nothing about vulnerabilities
+        s.add(Exclusion(kind="custom", reason="agent pinned", owner_name="x", asset_id=asset["LT-0003"],
+                        check_keys=["trend_vision_one.endpoint.agent_version_status"]))
+        # ...nor does one that is about something else altogether, or one that has been ended
+        s.add(Exclusion(kind="no_backup_required", reason="stateless", owner_name="x", asset_id=asset["LT-0003"]))
+        s.add(Exclusion(kind="retired", reason="was wrong", owner_name="x", asset_id=asset["LT-0003"], active=False))
+        s.add(SystemSetting(key="vdi", value={"name_prefixes": ["vdi-"]}))
+
+    servers = _get(client, "/by-device", endpoint_class="server", hide_exempt=True)
+    assert servers["items"] == [] and servers["summary"]["exempt_hidden"] == 3 and servers["summary"]["devices"] == 0
+    work = _get(client, "/by-device", endpoint_class="workstation", hide_exempt=True)
+    assert sorted(r["device"] for r in work["items"]) == ["APPLIANCE-06", "LT-0003"] and work["summary"]["exempt_hidden"] == 1  # the VDI desktop
+    # the other two views follow the same rule
+    assert _get(client, endpoint_class="server", hide_exempt=True)["items"] == []
+    assert _get(client, "/devices", endpoint_class="server", hide_exempt=True)["total"] == 0
+    assert sorted(r["cve_id"] for r in _get(client, endpoint_class="workstation", hide_exempt=True)["items"]) == ["CVE-2026-0001", "CVE-2026-0004", "CVE-2026-0009"]
+
+    # asked to show them, every device is there again, each saying why it is exempt
+    assert {tab: listed(tab) for tab in everything} == everything
+    why = {r["device"]: r["exempt"] for tab in everything for r in _get(client, "/by-device", endpoint_class=tab)["items"]}
+    assert why == {"SRV-APP-01": "excluded: being decommissioned", "srv-db-02.corp.example.test": "excluded: vendor managed",
+                   "LINUX-05": "excluded: lab", "VDI-0004": "name-identified (VDI) desktop", "LT-0003": None, "APPLIANCE-06": None}
+
+    # ending an exclusion brings the device back at once (the short-lived cache notices)
+    with session_scope() as s:
+        for ex in s.execute(select(Exclusion).where(Exclusion.kind == "retired", Exclusion.active.is_(True))).scalars():
+            ex.active = False
+    assert listed("server", hide_exempt=True) == ["SRV-APP-01"]

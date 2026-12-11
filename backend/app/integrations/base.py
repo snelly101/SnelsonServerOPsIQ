@@ -122,6 +122,10 @@ class CategorySpec:
     supports_incremental: bool = False
     is_inventory: bool = False  # records carry asset_type + identifiers for correlation
     capability_key: str | None = None
+    # The connector reads this category a part at a time and keeps its place in the cursor (what it has read,
+    # and when). The cursor is then progress, not an "everything since" marker: it is handed back on every
+    # run - including the first after a restart and a manual "Collect now" - and no run is a full collection.
+    works_in_rounds: bool = False
 
 
 @dataclass

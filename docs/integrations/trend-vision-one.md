@@ -137,6 +137,12 @@ Things to know when reading the screen:
 * The lists are live: a device is scanned or patched and drops out while the pages are being read, and
   the rows then do not add up to the total Trend stated. Such a list is read once more; only if it
   still does not add up is the collection reported as incomplete.
+* **Exempt devices are left out unless asked for.** A device is exempt here by the same exclusions the
+  checks use: one that covers everything (retired, test system, specialist device, other), one saying
+  no endpoint protection is required, or one that names `trend_vision_one.vulnerability.high_risk` -
+  targeted by asset, by record or by name pattern. Name-identified (VDI) desktops are exempt too, as
+  they are from every Trend check. *Hide exempt devices* is ticked by default; the footer says how many
+  it hides, and unticking it lists them, each marked *exempt* with the reason.
 * No check is shipped for this data, so it raises no issues.
 
 Not validated against a live tenant: field names and filters follow Trend's OpenAPI document. If the
@@ -188,9 +194,11 @@ column, for information. An empty `monitored_components` list means every compon
 * **Collection.** The *Component versions* category reads each endpoint's detail
   (`GET /v3.0/endpointSecurity/endpoints/{id}`) and keeps the monitored components' version and update
   time. One request per endpoint, so it works in rounds every six hours, for endpoints that connected
-  in the last 14 days, as many as fit in the time budget, the ones read longest ago first. A device
-  found behind is read again in every round. (The endpoint collection no longer makes an extra
-  request for each device Trend flags as outdated.)
+  in the last 14 days, as many as fit in the time budget - about 1,500 endpoints a round on a live
+  tenant - the ones read longest ago first, taken turn about with those found behind at their last
+  reading. The collector keeps its place between rounds, so every endpoint is reached within a few
+  rounds. (The endpoint collection no longer makes an extra request for each device Trend flags as
+  outdated.)
 * **Latest.** Trend publishes no "latest" version. It is the newest version of the component seen on
   any device, unless a version is entered under *System Settings → Endpoint protection: latest
   versions*, which then takes its place.

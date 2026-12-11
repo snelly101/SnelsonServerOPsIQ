@@ -290,3 +290,57 @@ def test_the_shipped_check_is_about_the_spyware_pattern_and_replaces_the_old_def
     assert shipped["spec"]["currency"] == "components" and shipped["spec"]["healthy"] == shipped["spec"]["warning"] == []
     assert shipped["spec"]["title"] == "Spyware/grayware pattern on {name} is out of date"
     assert "Trend's own overall 'components outdated' status" in shipped["description"]
+
+
+def test_component_rounds_carry_on_where_the_last_one_stopped(instance):
+    """Found by running against a live tenant: the collector reads endpoints a part at a time and keeps its place,
+    but the collection engine never handed that place back (it treated every run as a first, full one). Each
+    round therefore re-read the same half of the estate - the endpoints longest out of contact - and the
+    other half, nearly every server among them, was never read at all."""
+    import httpx
+
+    from app.engines import bootstrap
+    from app.engines.collection import run_collection
+    from app.models import CollectionSchedule
+    from tests.connectors.test_trend_vision_one import EP, _components, _recent_endpoint
+
+    with session_scope() as s:
+        trend = IntegrationInstance(type_key="trend_vision_one", name="Trend", config={"region": "eu", "component_inventory_limit": 2},
+                                    secrets_encrypted=encrypt_secrets({"api_key": "test-key"}))
+        s.add(trend)
+        s.flush()
+        bootstrap.sync_schedules(s, trend)
+        tid = trend.id
+    asked: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == EP:
+            # 1 is the endpoint longest out of contact, 4 the one seen most recently - the order they are read in
+            return httpx.Response(200, json={"items": [_recent_endpoint(n, 5 - n) for n in (1, 2, 3, 4)]})
+        asked.append(request.url.path[-1])
+        return httpx.Response(200, json=_components("31.15" if request.url.path[-1] != "3" else "31.09"))
+
+    def a_round() -> list[str]:
+        asked.clear()
+        assert run_collection(tid, "component_versions", transport=httpx.MockTransport(handler)).status == "success"
+        return sorted(asked)
+    assert a_round() == ["1", "2"]  # as many as fit in a round (two, here)
+    assert a_round() == ["3", "4"]  # was: 1 and 2 again, for ever
+    with session_scope() as s:
+        read = sorted(r.source_id[-1] for r in s.execute(select(SourceRecord).where(SourceRecord.kind == "endpoint_components")).scalars())
+        assert read == ["1", "2", "3", "4"]
+        sched = s.execute(select(CollectionSchedule).where(CollectionSchedule.instance_id == tid, CollectionSchedule.category == "component_versions")).scalar_one()
+        assert sorted(g[-1] for g in sched.cursor["read_at"]) == ["1", "2", "3", "4"] and [g[-1] for g in sched.cursor["behind"]] == ["3"]
+        # a round is never a full collection: nothing is treated as gone, and assurance does not expect a complete set
+        assert [r.is_full for r in s.execute(select(CollectionRun).where(CollectionRun.instance_id == tid)).scalars()] == [False, False]
+    # (rounds are hours apart in life; here they ran within one second, so give the readings their real spacing)
+    with session_scope() as s:
+        sched = s.execute(select(CollectionSchedule).where(CollectionSchedule.instance_id == tid, CollectionSchedule.category == "component_versions")).scalar_one()
+        sched.cursor = {**sched.cursor, "read_at": {g: _ago(hours=5 - int(g[-1])) for g in sched.cursor["read_at"]}}
+    # from here on the endpoint found behind is read in every round, alongside whichever has waited longest
+    assert a_round() == ["1", "3"]
+    assert a_round() == ["2", "3"]
+    # "Collect now" does not start again from the beginning either
+    asked.clear()
+    run_collection(tid, "component_versions", force_full=True, transport=httpx.MockTransport(handler))
+    assert sorted(asked) == ["3", "4"]

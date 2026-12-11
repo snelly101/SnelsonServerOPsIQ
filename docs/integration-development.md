@@ -119,6 +119,13 @@ defined centrally in `app/engines/coverage_defaults.py`, not in connectors.
 Thresholds shipped are *starting examples*; keep them conservative and do not equate
 "an update is available" with a fault.
 
+**Categories read in rounds.** A category that costs one request per object and cannot finish in one
+run (Trend's *Component versions*) reads a part each time and keeps its place in the cursor. Declare it
+with `works_in_rounds=True` on its `CategorySpec`: the cursor is then handed back on every run and no
+run is treated as a full collection. Without it the engine treats the cursor as an "everything since"
+marker and withholds it whenever a full run is due - which, for a category that never completes a full
+run, is always. Test such a category through `run_collection`, not only by calling the connector.
+
 **Changing a shipped check.** A definition that is already installed is only updated when its
 `"revision"` number is raised. Name, description and remediation always follow the new revision.
 The spec and conditions follow it too unless an administrator has changed what the check tests -

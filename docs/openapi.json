@@ -4830,7 +4830,7 @@
      "security"
     ],
     "summary": "Trend Vulnerabilities",
-    "description": "The vulnerabilities Trend Vision One rates high risk, one row per CVE, for one device class.\n\nA CVE is listed for ``endpoint_class`` (``server`` or ``workstation``) when Trend rates it high on at\nleast one device of that class. ``min_score`` narrows by Trend's risk score for the CVE (0-100, its\nhighest across all assets; 70 and above is Trend's high band) - a CVE whose score Trend did not report\nis always kept and shown as not reported. ``hide_resolved`` leaves out devices where Trend's status\nfor the CVE is closed (\"Remediated\") or dismissed; ``hide_vdi`` leaves out name-identified (VDI)\ndesktops. ``summary`` counts what each of those left out, and the devices listed although their class\ncould not be established (they appear with workstations).",
+    "description": "The vulnerabilities Trend Vision One rates high risk, one row per CVE, for one device class.\n\nA CVE is listed for ``endpoint_class`` (``server`` or ``workstation``) when Trend rates it high on at\nleast one device of that class. ``min_score`` narrows by Trend's risk score for the CVE (0-100, its\nhighest across all assets; 70 and above is Trend's high band) - a CVE whose score Trend did not report\nis always kept and shown as not reported. ``hide_resolved`` leaves out devices where Trend's status\nfor the CVE is closed (\"Remediated\") or dismissed; ``hide_vdi`` leaves out name-identified (VDI)\ndesktops; ``hide_exempt`` leaves out devices an engineer has excluded (an exclusion that covers\neverything, one saying no endpoint protection is required, or one naming\n``trend_vision_one.vulnerability.high_risk``) and VDI desktops, which are exempt from every Trend\ncheck. ``summary`` counts what each of those left out, and the devices listed although their class\ncould not be established (they appear with workstations).",
     "operationId": "trend_vulnerabilities_api_security_trend_vulnerabilities_get",
     "parameters": [
      {
@@ -4883,6 +4883,16 @@
        "type": "boolean",
        "default": false,
        "title": "Hide Vdi"
+      }
+     },
+     {
+      "name": "hide_exempt",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "boolean",
+       "default": false,
+       "title": "Hide Exempt"
       }
      },
      {
@@ -5028,6 +5038,16 @@
        "type": "boolean",
        "default": false,
        "title": "Hide Vdi"
+      }
+     },
+     {
+      "name": "hide_exempt",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "boolean",
+       "default": false,
+       "title": "Hide Exempt"
       }
      },
      {
@@ -5200,6 +5220,16 @@
        "type": "boolean",
        "default": false,
        "title": "Hide Vdi"
+      }
+     },
+     {
+      "name": "hide_exempt",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "boolean",
+       "default": false,
+       "title": "Hide Exempt"
       }
      },
      {

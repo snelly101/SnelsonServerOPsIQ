@@ -27,7 +27,7 @@ interface CveRow {
 }
 interface DeviceFields {
   record_id: number; device: string; asset_id: string | null; asset_name: string | null; endpoint_class: string;
-  class_basis: "endpoint" | "os_name" | "unknown"; vdi: boolean; os_name: string | null; criticality: string | null;
+  class_basis: "endpoint" | "os_name" | "unknown"; vdi: boolean; exempt: string | null; os_name: string | null; criticality: string | null;
   device_risk_score: number | null; last_scanned_at: string | null;
 }
 interface DeviceRow extends DeviceFields {
@@ -41,7 +41,7 @@ interface PairRow extends DeviceFields {
 }
 export interface VulnerabilitySummary {
   vulnerabilities: number; devices: number; pairs: number; min_score: number; unclassed_devices: number; unscored: number;
-  vdi_hidden: number; resolved_hidden: number; below_min_score: number; devices_collected: number;
+  vdi_hidden: number; exempt_hidden: number; resolved_hidden: number; below_min_score: number; devices_collected: number;
 }
 
 /** Trend's mitigation status as its console words it ("closed" is shown there as Remediated). */
@@ -149,6 +149,7 @@ function DeviceName({ d }: { d: DeviceFields }) {
         : <Link to={`/records/${d.record_id}`} onClick={(e) => e.stopPropagation()} className="font-medium hover:underline" title="Not matched to an endpoint in the Trend inventory - opens the Trend vulnerability record">{d.device}</Link>}
       {d.class_basis === "os_name" && <Tooltip content="This device matches no endpoint in the Trend inventory. Its class (server or workstation) was taken from the operating system Trend reports for it."><span className="ml-1.5 text-xs text-fg-subtle">class from OS</span></Tooltip>}
       {d.class_basis === "unknown" && <Tooltip content="Nothing establishes whether this is a server or a workstation: it matches no endpoint in the Trend inventory and Trend reported no operating system for it. It is listed with workstations so that it is not left out."><span className="ml-1.5 text-xs text-unknown">class not known</span></Tooltip>}
+      {d.exempt && <Tooltip content={`Exempt (${d.exempt}). Shown because “Hide exempt devices” is not ticked.`}><span className="ml-1.5 text-xs text-fg-subtle">exempt</span></Tooltip>}
     </>);
 }
 
@@ -166,7 +167,7 @@ function Fix({ r }: { r: { fix_kbs: string[]; fix_packages: FixPackage[] } }) {
 function Devices({ cve, endpointClass, instanceId, filters }: { cve: CveRow; endpointClass: string; instanceId: string; filters: Record<string, string> }) {
   const SHOWN = 200;
   const params = { cve_id: cve.cve_id, endpoint_class: endpointClass, instance_id: instanceId || undefined, page_size: SHOWN, sort: "device",
-    hide_resolved: filters.hide_resolved, hide_vdi: filters.hide_vdi, min_score: 0 };
+    hide_resolved: filters.hide_resolved, hide_exempt: filters.hide_exempt, min_score: 0 };
   const q = useQuery<Paged<PairRow>>({ queryKey: ["/security/trend-vulnerabilities/devices", params], queryFn: () => api.get("/security/trend-vulnerabilities/devices", params) });
   if (q.isLoading) return <p className="text-xs text-fg-muted">Loading the affected devices…</p>;
   if (q.isError || !q.data) return <p className="text-xs text-crit">The affected devices could not be loaded.</p>;
@@ -203,7 +204,7 @@ function Devices({ cve, endpointClass, instanceId, filters }: { cve: CveRow; end
 function DeviceVulnerabilities({ device, endpointClass, instanceId, filters }: { device: DeviceRow; endpointClass: string; instanceId: string; filters: Record<string, string> }) {
   const SHOWN = 200;
   const params = { record_id: device.record_id, endpoint_class: endpointClass, instance_id: instanceId || undefined, page_size: SHOWN, sort: "-risk_score",
-    hide_resolved: filters.hide_resolved, hide_vdi: filters.hide_vdi, min_score: filters.min_score };
+    hide_resolved: filters.hide_resolved, hide_exempt: filters.hide_exempt, min_score: filters.min_score };
   const q = useQuery<Paged<PairRow>>({ queryKey: ["/security/trend-vulnerabilities/devices", params], queryFn: () => api.get("/security/trend-vulnerabilities/devices", params) });
   if (q.isLoading) return <p className="text-xs text-fg-muted">Loading this device’s vulnerabilities…</p>;
   if (q.isError || !q.data) return <p className="text-xs text-crit">This device’s vulnerabilities could not be loaded.</p>;
@@ -236,8 +237,9 @@ function DeviceVulnerabilities({ device, endpointClass, instanceId, filters }: {
   );
 }
 
-const FILTER_KEYS = ["hide_resolved", "hide_vdi", "min_score"];
-const DEFAULT_FILTERS = { hide_resolved: "true", min_score: "70" };
+const FILTER_KEYS = ["hide_resolved", "hide_exempt", "min_score"];
+// Exempt devices are left out unless asked for, as they are from the checks and the tiles elsewhere.
+const DEFAULT_FILTERS = { hide_resolved: "true", hide_exempt: "true", min_score: "70" };
 
 export function TrendVulnerabilities({ instanceId, endpointClass }: { instanceId: string; endpointClass: "server" | "workstation" }) {
   const what = endpointClass === "server" ? "servers" : "workstations";
@@ -316,7 +318,7 @@ export function TrendVulnerabilities({ instanceId, endpointClass }: { instanceId
   ];
   const filters: FilterDef[] = [
     { key: "hide_resolved", label: "Hide remediated and dismissed", type: "checkbox", placeholder: "Leave out vulnerabilities whose status in Trend is Remediated or Dismissed. Accepted and Mitigated ones stay listed: the vulnerability is still there." },
-    ...(endpointClass === "workstation" ? [{ key: "hide_vdi", label: "Hide VDI desktops", type: "checkbox" as const, placeholder: "Leave out name-identified (VDI) desktops, as set under System Settings. They are rebuilt from an image, so the same vulnerability appears on every one of them." }] : []),
+    { key: "hide_exempt", label: "Hide exempt devices", type: "checkbox", placeholder: "Leave out devices you have excluded - retired, test system, specialist device, no endpoint protection required, or excluded from these lists by name - and VDI desktops, which are exempt from every Trend check. Untick to see them, each marked exempt." },
     { key: "min_score", label: "Score", type: "select", options: [{ value: "70", label: "70 and above" }, { value: "80", label: "80 and above" }, { value: "90", label: "90 and above" }] },
   ];
   const notes: string[] = [];
@@ -324,7 +326,7 @@ export function TrendVulnerabilities({ instanceId, endpointClass }: { instanceId
     if (summary.unclassed_devices) notes.push(`${summary.unclassed_devices} device${summary.unclassed_devices === 1 ? " is" : "s are"} listed here although nothing establishes whether ${summary.unclassed_devices === 1 ? "it is a server or a workstation" : "they are servers or workstations"}.`);
     if (summary.unscored) notes.push(`${summary.unscored} vulnerabilit${summary.unscored === 1 ? "y has" : "ies have"} no score from Trend and ${summary.unscored === 1 ? "is" : "are"} listed whatever the score filter.`);
     if (summary.resolved_hidden) notes.push(`${summary.resolved_hidden} remediated or dismissed finding${summary.resolved_hidden === 1 ? " is" : "s are"} hidden.`);
-    if (summary.vdi_hidden) notes.push(`${summary.vdi_hidden} VDI desktop${summary.vdi_hidden === 1 ? " is" : "s are"} hidden.`);
+    if (summary.exempt_hidden) notes.push(`${summary.exempt_hidden} exempt device${summary.exempt_hidden === 1 ? " is" : "s are"} hidden (excluded by an engineer, or a VDI desktop).`);
     if (summary.below_min_score) notes.push(`${summary.below_min_score} vulnerabilit${summary.below_min_score === 1 ? "y scores" : "ies score"} below ${summary.min_score} and ${summary.below_min_score === 1 ? "is" : "are"} not shown.`);
   }
   const toolbar = <Button variant="ghost" size="sm" onClick={exportPairs} loading={exporting} title="One row per device and vulnerability, with the current filters"><Download /> Export every device and vulnerability</Button>;

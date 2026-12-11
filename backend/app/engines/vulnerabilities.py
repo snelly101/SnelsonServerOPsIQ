@@ -13,6 +13,10 @@ Rules that keep the screen honest:
 * A CVE whose score Trend did not report is kept whatever minimum score is asked for, shown as
   *not reported*. A missing number is not a low number.
 * Everything that a filter leaves out is counted, so the screen can say what is not being shown.
+* Devices an engineer has excluded are marked *exempt*, by the same exclusion rules the checks use: an
+  exclusion that covers everything (retired, test system, specialist device, other), one that says no
+  endpoint protection is required, or one that names ``EXCLUSION_KEY``. Name-identified (VDI) desktops
+  are exempt too, as they are from every Trend check. The screen leaves exempt devices out unless asked.
 """
 from __future__ import annotations
 
@@ -21,18 +25,22 @@ import time
 import uuid
 from collections import Counter
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.engines import naming
-from app.models import Asset, SourceRecord
+from app.models import Asset, Exclusion, SourceRecord
 
 TYPE = "trend_vision_one"
 CLASSES = ("server", "workstation")
 RESOLVED = ("closed", "dismissed")  # Trend: 'closed' is shown as "Remediated" in its console
 DEFAULT_MIN_SCORE = 70  # Trend's "high" band is 70 to 100
+# What an exclusion names to exempt a device from the vulnerability lists specifically. There is no check
+# behind it (this data raises no issues); it exists so that exclusions apply here as they do to checks.
+EXCLUSION_KEY = "trend_vision_one.vulnerability.high_risk"
 _LEVEL_ORDER = {"high": 3, "medium": 2, "low": 1}
 
 
@@ -47,6 +55,7 @@ class Device:
     asset_name: str | None
     attributes: dict[str, Any]
     vdi: bool
+    exempt: str | None = None  # why an engineer's exclusion (or the VDI setting) covers this device; None = it does not
     entries: list[dict[str, Any]] = field(default_factory=list)
 
 
@@ -99,7 +108,8 @@ def load(db: Session, instance_id: uuid.UUID | None = None) -> tuple[list[Device
     marks = sorted((k, n, str(seen), str(changed), linked) for k, n, seen, changed, linked in db.execute(
         select(SourceRecord.kind, func.count(), func.max(SourceRecord.last_seen_at), func.max(SourceRecord.last_changed_at),
                func.count(SourceRecord.asset_id)).where(*cond).group_by(SourceRecord.kind)))
-    fingerprint = (tuple(marks), tuple(vdi_prefixes))
+    exclusions = db.execute(select(func.count(), func.max(Exclusion.created_at)).where(Exclusion.active.is_(True))).one()
+    fingerprint = (tuple(marks), tuple(vdi_prefixes), exclusions[0], str(exclusions[1]))
     now = time.monotonic()
     with _CACHE_LOCK:
         hit = _CACHE.get(instance_id)
@@ -128,14 +138,19 @@ def _load(db: Session, instance_id: uuid.UUID | None, vdi_prefixes: list[str]) -
         if cur is None or (_number(attrs.get("risk_score")) or -1) > (_number(cur.get("risk_score")) or -1):
             cves[cve_id.upper()] = attrs
 
-    by_id: dict[tuple[uuid.UUID, str], tuple[str | None, uuid.UUID | None]] = {}
-    by_name: dict[tuple[uuid.UUID, str], list[tuple[str | None, uuid.UUID | None]]] = {}
-    for inst, source_id, name, asset_id, cls in db.execute(select(
-            SourceRecord.instance_id, SourceRecord.source_id, SourceRecord.name, SourceRecord.asset_id,
+    from app.core.db import utcnow
+    from app.engines.checks import ExclusionIndex
+    excl = ExclusionIndex(db, utcnow())
+    # (class, asset, the endpoint record's own id and name) - the last two for exclusions made against that record
+    Endpoint = tuple[str | None, uuid.UUID | None, int, str]
+    by_id: dict[tuple[uuid.UUID, str], Endpoint] = {}
+    by_name: dict[tuple[uuid.UUID, str], list[Endpoint]] = {}
+    for erid, inst, source_id, name, asset_id, cls in db.execute(select(
+            SourceRecord.id, SourceRecord.instance_id, SourceRecord.source_id, SourceRecord.name, SourceRecord.asset_id,
             func.jsonb_extract_path_text(SourceRecord.attributes, "endpoint_class")).where(*base("endpoint"))):
-        by_id[(inst, source_id.lower())] = (cls, asset_id)
+        by_id[(inst, source_id.lower())] = (cls, asset_id, erid, name)
         if naming.norm(name):
-            by_name.setdefault((inst, naming.norm(name)), []).append((cls, asset_id))
+            by_name.setdefault((inst, naming.norm(name)), []).append((cls, asset_id, erid, name))
 
     devices: list[Device] = []
     for rid, inst, source_id, name, attrs in db.execute(select(
@@ -145,14 +160,17 @@ def _load(db: Session, instance_id: uuid.UUID | None, vdi_prefixes: list[str]) -
         match = by_id.get((inst, source_id.lower()))
         asset_id: uuid.UUID | None = None
         ep_cls: str | None = None
+        endpoint: Endpoint | None = None
         if match is not None:
-            ep_cls, asset_id = match
+            endpoint = match
         else:
             same_name = by_name.get((inst, naming.norm(name)), [])
             if len(same_name) == 1:
-                ep_cls, asset_id = same_name[0]
-            elif len({c for c, _a in same_name}) == 1:
+                endpoint = same_name[0]
+            elif len({e[0] for e in same_name}) == 1:
                 ep_cls = same_name[0][0]  # several endpoints share the name: they agree on the class, not on the asset
+        if endpoint is not None:
+            ep_cls, asset_id = endpoint[0], endpoint[1]
         own = attrs.get("endpoint_class")
         if ep_cls in CLASSES:
             cls, basis = ep_cls, "endpoint"
@@ -162,8 +180,15 @@ def _load(db: Session, instance_id: uuid.UUID | None, vdi_prefixes: list[str]) -
             cls, basis = "unknown", "unknown"
         raw = attrs.get("vulnerabilities")
         entries = [x for x in (_entry(e) for e in raw) if x] if isinstance(raw, list) else []
-        devices.append(Device(rid, inst, name or source_id, cls, basis, asset_id, None, attrs,
-                              bool(vdi_prefixes) and naming.matches(name, vdi_prefixes), entries))
+        vdi = bool(vdi_prefixes) and naming.matches(name, vdi_prefixes)
+        # exempt: an exclusion that targets this device - by its asset, by this record or the endpoint record it
+        # matches, or by a name pattern - and applies here
+        as_seen = [SimpleNamespace(id=rid, name=name, instance_id=inst, kind="device_vulnerabilities", asset_id=asset_id)]
+        if endpoint is not None:
+            as_seen.append(SimpleNamespace(id=endpoint[2], name=endpoint[3], instance_id=inst, kind="endpoint", asset_id=asset_id))
+        hit = next((ex for rec in as_seen if (ex := excl.match(rec, EXCLUSION_KEY)) is not None), None)  # type: ignore[arg-type]
+        exempt = f"excluded: {hit.reason or hit.kind}" if hit is not None else "name-identified (VDI) desktop" if vdi else None
+        devices.append(Device(rid, inst, name or source_id, cls, basis, asset_id, None, attrs, vdi, exempt, entries))
     asset_ids = {d.asset_id for d in devices if d.asset_id}
     if asset_ids:
         names = dict(db.execute(select(Asset.id, Asset.display_name).where(Asset.id.in_(asset_ids))).all())
@@ -181,9 +206,9 @@ def _in_class(d: Device, endpoint_class: str) -> bool:
 
 
 def _pairs(devices: list[Device], cves: dict[str, dict[str, Any]], endpoint_class: str, *, min_score: int,
-           hide_resolved: bool, hide_vdi: bool, cve_id: str = "", record_id: int | None = None):
+           hide_resolved: bool, hide_vdi: bool, cve_id: str = "", record_id: int | None = None, hide_exempt: bool = False):
     """Yield (device, entry, CVE attributes, score) for what is to be listed; count what is not."""
-    stats: dict[str, Any] = {"vdi_hidden": set(), "resolved_hidden": 0, "below_min_score": set()}
+    stats: dict[str, Any] = {"vdi_hidden": set(), "exempt_hidden": set(), "resolved_hidden": 0, "below_min_score": set()}
     want = cve_id.upper()
 
     def gen():
@@ -191,6 +216,10 @@ def _pairs(devices: list[Device], cves: dict[str, dict[str, Any]], endpoint_clas
             if record_id is not None and d.record_id != record_id:
                 continue
             if not _in_class(d, endpoint_class):
+                continue
+            if hide_exempt and d.exempt:
+                if d.entries:
+                    stats["exempt_hidden"].add(d.record_id)
                 continue
             if hide_vdi and d.vdi:
                 if d.entries:
@@ -219,16 +248,19 @@ def _summary(stats: dict[str, Any], listed: set[int], unknown_class: set[int], c
         # listed here although nothing establishes their class (only possible on the workstation tab)
         "unclassed_devices": len(unknown_class),
         "unscored": len(unscored),  # listed with no score from Trend
-        "vdi_hidden": len(stats["vdi_hidden"]), "resolved_hidden": stats["resolved_hidden"],
+        "vdi_hidden": len(stats["vdi_hidden"]), "exempt_hidden": len(stats["exempt_hidden"]),
+        "resolved_hidden": stats["resolved_hidden"],
         "below_min_score": len(stats["below_min_score"]),
         "devices_collected": sum(1 for d in devices if _in_class(d, endpoint_class)),
     }
 
 
 def cve_rows(devices: list[Device], cves: dict[str, dict[str, Any]], endpoint_class: str, *, min_score: int = DEFAULT_MIN_SCORE,
-             hide_resolved: bool = False, hide_vdi: bool = False, q: str = "") -> tuple[list[dict[str, Any]], dict[str, Any]]:
+             hide_resolved: bool = False, hide_vdi: bool = False, q: str = "", hide_exempt: bool = False
+             ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """One row per CVE that affects at least one device of the class."""
-    pairs, stats = _pairs(devices, cves, endpoint_class, min_score=min_score, hide_resolved=hide_resolved, hide_vdi=hide_vdi)
+    pairs, stats = _pairs(devices, cves, endpoint_class, min_score=min_score, hide_resolved=hide_resolved, hide_vdi=hide_vdi,
+                          hide_exempt=hide_exempt)
     acc: dict[str, dict[str, Any]] = {}
     for d, e, attrs, score in pairs:
         cid = e["cve"].upper()
@@ -297,16 +329,18 @@ def _device_fields(d: Device) -> dict[str, Any]:
     return {
         "record_id": d.record_id, "device": d.name, "asset_id": str(d.asset_id) if d.asset_id else None,
         "asset_name": d.asset_name, "instance_id": str(d.instance_id), "endpoint_class": d.cls,
-        "class_basis": d.class_basis, "vdi": d.vdi, "os_name": d.attributes.get("os_name"),
+        "class_basis": d.class_basis, "vdi": d.vdi, "exempt": d.exempt, "os_name": d.attributes.get("os_name"),
         "criticality": d.attributes.get("criticality"), "device_risk_score": _number(d.attributes.get("device_risk_score")),
         "last_scanned_at": d.attributes.get("last_scanned_at"),
     }
 
 
 def device_rows(devices: list[Device], cves: dict[str, dict[str, Any]], endpoint_class: str, *, min_score: int = DEFAULT_MIN_SCORE,
-                hide_resolved: bool = False, hide_vdi: bool = False, q: str = "") -> tuple[list[dict[str, Any]], dict[str, Any]]:
+                hide_resolved: bool = False, hide_vdi: bool = False, q: str = "", hide_exempt: bool = False
+                ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """One row per device of the class that has at least one vulnerability to list: how many, how bad, how long."""
-    pairs, stats = _pairs(devices, cves, endpoint_class, min_score=min_score, hide_resolved=hide_resolved, hide_vdi=hide_vdi)
+    pairs, stats = _pairs(devices, cves, endpoint_class, min_score=min_score, hide_resolved=hide_resolved, hide_vdi=hide_vdi,
+                          hide_exempt=hide_exempt)
     acc: dict[int, dict[str, Any]] = {}
     for d, e, attrs, score in pairs:
         a = acc.get(d.record_id)
@@ -359,11 +393,11 @@ def device_rows(devices: list[Device], cves: dict[str, dict[str, Any]], endpoint
 
 def pair_rows(devices: list[Device], cves: dict[str, dict[str, Any]], endpoint_class: str, *, cve_id: str = "",
               record_id: int | None = None, min_score: int = DEFAULT_MIN_SCORE, hide_resolved: bool = False,
-              hide_vdi: bool = False, q: str = "") -> tuple[list[dict[str, Any]], dict[str, Any]]:
+              hide_vdi: bool = False, q: str = "", hide_exempt: bool = False) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """One row per device and CVE: who has to be patched for what. ``cve_id`` narrows to the devices one CVE
     affects, ``record_id`` to the vulnerabilities of one device."""
     pairs, stats = _pairs(devices, cves, endpoint_class, min_score=min_score, hide_resolved=hide_resolved,
-                          hide_vdi=hide_vdi, cve_id=cve_id, record_id=record_id)
+                          hide_vdi=hide_vdi, cve_id=cve_id, record_id=record_id, hide_exempt=hide_exempt)
     needle = q.strip().lower()
     rows: list[dict[str, Any]] = []
     listed: set[int] = set()

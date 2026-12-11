@@ -226,7 +226,7 @@ class TrendVisionOneConnector(Connector):
         CategorySpec("workbench_alerts", "Workbench alerts", kinds=("workbench_alert",),
                      capability_key="workbench.alerts"),
         CategorySpec("component_versions", "Component versions", kinds=("endpoint_components",),
-                     default_interval_minutes=360, supports_incremental=True,
+                     default_interval_minutes=360, supports_incremental=True, works_in_rounds=True,
                      capability_key="endpoints.component_versions"),
         CategorySpec("vulnerabilities", "Vulnerabilities", kinds=("vulnerability", "device_vulnerabilities"),
                      default_interval_minutes=360, capability_key="vulnerabilities"),
@@ -737,14 +737,15 @@ class TrendVisionOneConnector(Connector):
         def oldest_reading_first(x: tuple[str, str, str]) -> tuple[str, str]:
             return read_at.get(x[1], ""), "~" if not x[0] else x[0]
         # An endpoint found behind at its last reading is the one whose state matters most and is most likely
-        # to have changed, so those are re-read every round: two of them for every one of the others, so
-        # that neither group waits on the other.
+        # to have changed, so those are taken turn about with the others - longest unread first in each
+        # group - and neither group waits on the other. (Seen live: nearly half of all endpoints are a version
+        # behind at any moment, so "behind" cannot simply go first.)
         first = sorted((x for x in recent if x[1] in behind), key=oldest_reading_first)
         rest = sorted((x for x in recent if x[1] not in behind), key=oldest_reading_first)
         todo: list[tuple[str, str, str]] = []
         while first or rest:
-            todo += first[:2] + rest[:1]
-            first, rest = first[2:], rest[1:]
+            todo += first[:1] + rest[:1]
+            first, rest = first[1:], rest[1:]
         todo = todo[:cfg.component_inventory_limit]
         res.is_full = False
         deadline = time.monotonic() + cfg.component_time_budget_seconds

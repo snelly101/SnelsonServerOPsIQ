@@ -1050,6 +1050,7 @@ def _vulnerability_view(db: Session, instance_id: uuid.UUID | None, endpoint_cla
 @router.get("/security/trend-vulnerabilities", tags=["security"])
 def trend_vulnerabilities(page: Page = Depends(), q: str = "", endpoint_class: str = "",
                           min_score: int = Query(70, ge=0, le=100), hide_resolved: bool = False, hide_vdi: bool = False,
+                          hide_exempt: bool = False,
                           instance_id: uuid.UUID | None = None, format: str = "json",
                           user: User = Depends(read), db: Session = Depends(get_db)):
     """The vulnerabilities Trend Vision One rates high risk, one row per CVE, for one device class.
@@ -1059,11 +1060,14 @@ def trend_vulnerabilities(page: Page = Depends(), q: str = "", endpoint_class: s
     highest across all assets; 70 and above is Trend's high band) - a CVE whose score Trend did not report
     is always kept and shown as not reported. ``hide_resolved`` leaves out devices where Trend's status
     for the CVE is closed ("Remediated") or dismissed; ``hide_vdi`` leaves out name-identified (VDI)
-    desktops. ``summary`` counts what each of those left out, and the devices listed although their class
+    desktops; ``hide_exempt`` leaves out devices an engineer has excluded (an exclusion that covers
+    everything, one saying no endpoint protection is required, or one naming
+    ``trend_vision_one.vulnerability.high_risk``) and VDI desktops, which are exempt from every Trend
+    check. ``summary`` counts what each of those left out, and the devices listed although their class
     could not be established (they appear with workstations)."""
     vulnerabilities, devices, cves = _vulnerability_view(db, instance_id, endpoint_class)
     rows, summary = vulnerabilities.cve_rows(devices, cves, endpoint_class, min_score=min_score,
-                                             hide_resolved=hide_resolved, hide_vdi=hide_vdi, q=q)
+                                             hide_resolved=hide_resolved, hide_vdi=hide_vdi, q=q, hide_exempt=hide_exempt)
     rows = vulnerabilities.sort_rows(rows, page.sort, "-risk_score")
     if format == "csv":
         cols = ["cve_id", "risk_score", "risk_level", "cvss_score", "global_exploit_activity", "exploit_attempts", "devices",
@@ -1079,6 +1083,7 @@ def trend_vulnerabilities(page: Page = Depends(), q: str = "", endpoint_class: s
 @router.get("/security/trend-vulnerabilities/by-device", tags=["security"])
 def trend_vulnerable_devices(page: Page = Depends(), q: str = "", endpoint_class: str = "",
                              min_score: int = Query(70, ge=0, le=100), hide_resolved: bool = False, hide_vdi: bool = False,
+                          hide_exempt: bool = False,
                              instance_id: uuid.UUID | None = None, format: str = "json",
                              user: User = Depends(read), db: Session = Depends(get_db)):
     """The devices of one class with at least one high-risk vulnerability, one row per device: how many it
@@ -1087,7 +1092,7 @@ def trend_vulnerable_devices(page: Page = Depends(), q: str = "", endpoint_class
     read from ``/security/trend-vulnerabilities/devices?record_id=``."""
     vulnerabilities, devices, cves = _vulnerability_view(db, instance_id, endpoint_class)
     rows, summary = vulnerabilities.device_rows(devices, cves, endpoint_class, min_score=min_score,
-                                                hide_resolved=hide_resolved, hide_vdi=hide_vdi, q=q)
+                                                hide_resolved=hide_resolved, hide_vdi=hide_vdi, q=q, hide_exempt=hide_exempt)
     rows = vulnerabilities.sort_rows(rows, page.sort, "-vulnerabilities")
     if format == "csv":
         cols = ["device", "asset_name", "endpoint_class", "class_basis", "os_name", "vulnerabilities", "highest_risk_score",
@@ -1104,6 +1109,7 @@ def trend_vulnerable_devices(page: Page = Depends(), q: str = "", endpoint_class
 def trend_vulnerability_devices(page: Page = Depends(), q: str = "", endpoint_class: str = "", cve_id: str = Query("", max_length=64),
                                 record_id: int | None = None,
                                 min_score: int = Query(70, ge=0, le=100), hide_resolved: bool = False, hide_vdi: bool = False,
+                          hide_exempt: bool = False,
                                 instance_id: uuid.UUID | None = None, format: str = "json",
                                 user: User = Depends(read), db: Session = Depends(get_db)):
     """One row per device and CVE - which machines need which fix. Same filters as
@@ -1111,7 +1117,7 @@ def trend_vulnerability_devices(page: Page = Depends(), q: str = "", endpoint_cl
     ``record_id`` to the vulnerabilities of one device."""
     vulnerabilities, devices, cves = _vulnerability_view(db, instance_id, endpoint_class)
     rows, summary = vulnerabilities.pair_rows(devices, cves, endpoint_class, cve_id=cve_id, record_id=record_id, min_score=min_score,
-                                              hide_resolved=hide_resolved, hide_vdi=hide_vdi, q=q)
+                                              hide_resolved=hide_resolved, hide_vdi=hide_vdi, q=q, hide_exempt=hide_exempt)
     rows = vulnerabilities.sort_rows(rows, page.sort, "-risk_score" if record_id is not None else "device")
     if format == "csv":
         cols = ["device", "asset_name", "endpoint_class", "class_basis", "os_name", "cve_id", "risk_score", "cvss_score", "level",

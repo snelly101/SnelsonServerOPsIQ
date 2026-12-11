@@ -275,7 +275,10 @@ def _run_locked(instance_id, category, trigger, force_full, transport, postproce
             )
         ).scalar_one_or_none()
         cursor = dict(sched.cursor) if sched and sched.cursor else None
-        full = (
+        # A category read in rounds never has a full run, so "no full run yet" must not make every run a full
+        # one: that discarded the connector's place each time and it re-read the same part for ever.
+        rounds = spec.works_in_rounds
+        full = not rounds and (
             force_full or not spec.supports_incremental or cursor is None or sched is None
             or sched.last_full_at is None
             or now - sched.last_full_at >= timedelta(hours=sched.full_every_hours)
@@ -317,7 +320,7 @@ def _run_locked(instance_id, category, trigger, force_full, transport, postproce
     result: CategoryResult | None = None
     err: BaseException | None = None
     try:
-        result = asyncio.run(_drive(conn, client, category, None if full else cursor, full, timeout, progress))
+        result = asyncio.run(_drive(conn, client, category, cursor if rounds or not full else None, full, timeout, progress))
         if not isinstance(result, CategoryResult):
             raise IntegrationError("connector returned an invalid result object")
     except TimeoutError:
