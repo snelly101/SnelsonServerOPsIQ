@@ -134,6 +134,9 @@ Things to know when reading the screen:
   first collection, after a failed one, or when it is stale or incomplete, the tab says that instead.
 * Collected every six hours. If Trend's lists cannot be read to the end within the time budget, what
   was read is stored, the collection is reported as incomplete and nothing is treated as resolved.
+* The lists are live: a device is scanned or patched and drops out while the pages are being read, and
+  the rows then do not add up to the total Trend stated. Such a list is read once more; only if it
+  still does not add up is the collection reported as incomplete.
 * No check is shipped for this data, so it raises no issues.
 
 Not validated against a live tenant: field names and filters follow Trend's OpenAPI document. If the
@@ -197,10 +200,11 @@ column, for information. An empty `monitored_components` list means every compon
   when OpsIQ first read the device as not being on the newest version, and only if the device has
   been online. A reading taken before that time was recorded counts from the reading itself.
 * **Not known is never up to date.** A device whose versions have not been read, whose pattern has no
-  version, or whose reading is more than three days old is *unknown* - on the tab under *Show → Not
-  known*, and unknown in the check. A device that reports no spyware / grayware component at all is
-  *not applicable*. If the setting matches no component on any device, every device is unknown and
-  the collection run says so.
+  version, whose reading is more than three days old, or for which Trend returned no components at
+  all is *unknown* - on the tab under *Show → Not known*, and unknown in the check. A device that
+  reports other components but no spyware / grayware one is *not applicable*: on a live tenant these
+  are Macs (which have their own patterns) and endpoints running the sensor only. If the setting
+  matches no component on any device, every device is unknown and the collection run says so.
 
 **Servers and workstations.** The screen has one tab for servers and one for workstations (devices
 Trend has not classed are listed with workstations). The allowances are set per class under *System

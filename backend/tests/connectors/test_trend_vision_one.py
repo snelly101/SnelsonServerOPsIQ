@@ -389,6 +389,7 @@ async def test_only_the_monitored_components_are_read_into_opsiq_per_recently_co
         "Spyware/Grayware Pattern": {"version": "2.593.00", "updated_at": "2026-12-01T08:00:00Z", "kind": "pattern"},
         "Spyware Active monitoring Pattern": {"version": "1.2", "updated_at": "2026-12-01T08:00:00Z", "kind": "pattern"}}
     assert a["component_count"] == 2 and "Virus Scan Engine" not in repr(res.records) and "Smart Scan" not in repr(res.records)
+    assert a["components_reported"] == 5  # ...but how many Trend returned in all is kept: none at all would be missing data
     assert (a["newest_update_at"], a["oldest_update_at"]) == ("2026-12-01T08:00:00Z", "2026-12-01T08:00:00Z")
     assert any("1 request(s) failed" in w and "grayware, greyware, spyware" in w for w in res.warnings)
     # rounds: never a "full" collection, and it remembers what it has read so the next round continues
@@ -437,6 +438,7 @@ async def test_a_device_not_on_the_newest_spyware_pattern_is_timed_from_when_tha
     assert since["4"] == KEEP_FIRST_SEEN  # the component is there but no version was reported: nothing is known
     assert res.cursor["behind"] == [_guid(2)] and res.cursor["latest"] == {"Spyware/Grayware Pattern": "2.601.00"}
     assert {r.source_id[-1]: r.attributes["component_count"] for r in res.records} == {"1": 1, "2": 1, "3": 0, "4": 1}
+    assert {r.source_id[-1]: r.attributes["components_reported"] for r in res.records} == {"1": 4, "2": 4, "3": 3, "4": 4}
 
     # next round: a device found behind is read again before the others, so its state is never long out of date
     conn, seen = make(routes)
@@ -724,3 +726,33 @@ def test_vulnerability_settings_only_accept_what_trend_accepts():
             cls(**bad)
     spec = next(c for c in TrendVisionOneConnector.categories if c.key == "vulnerabilities")
     assert spec.kinds == ("vulnerability", "device_vulnerabilities") and not spec.is_inventory
+
+
+async def test_a_vulnerability_list_that_changes_while_it_is_read_is_read_once_more():
+    """Seen live: the first page said 1,151 devices and 1,150 arrived - one was patched while the pages were being
+    read. A mismatch is reported as an incomplete collection, so a list that does not add up is read a second
+    time before that is said; only if it still does not add up is it reported that way."""
+    devices = [vulnerable_device(n, f"PC-{n}", [cve_on_device("CVE-2026-0001")]) for n in (1, 2, 3)]
+    passes = {"n": 0}
+
+    def changing(request: httpx.Request) -> dict[str, Any]:
+        if "skipToken" not in request.url.params:
+            passes["n"] += 1
+        first = passes["n"] == 1
+        # first pass: three promised, the third gone by the time its page is asked for; second pass: two of two
+        pages = [[devices[0]], [devices[1]], []] if first else [[devices[0]], [devices[1]]]
+        return paged(pages, VDEV, total=3 if first else 2)(request)
+    conn, seen = make({CVES: paged([[cve_row("CVE-2026-0001")]], CVES, total=1), VDEV: changing, ASD: {"items": []}})
+    await conn.authenticate()
+    res = await conn.collect("vulnerabilities", None, True)
+    assert passes["n"] == 2 and sorted(r.name for r in res.records if r.kind == "device_vulnerabilities") == ["PC-1", "PC-2"]
+    assert res.pagination_complete and res.source_reported_count == 3 == len(res.records)  # 1 CVE + 2 devices: it adds up
+    assert any("changed while it was being read" in w and "vulnerable devices" in w for w in res.warnings)
+
+    # still not adding up the second time: reported as it is, for the collection engine to mark incomplete
+    conn, seen = make({CVES: paged([[cve_row("CVE-2026-0001")]], CVES, total=1), ASD: {"items": []},
+                       VDEV: paged([[devices[0]], [devices[1]]], VDEV, total=5)})
+    await conn.authenticate()
+    res = await conn.collect("vulnerabilities", None, True)
+    assert len([q for q in seen if q.url.path == VDEV]) == 4  # two pages, twice - and no third attempt
+    assert res.source_reported_count == 6 and len(res.records) == 3

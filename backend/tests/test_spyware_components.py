@@ -184,19 +184,28 @@ def test_what_is_not_known_about_a_device_is_never_reported_as_up_to_date(client
     _device(tid, 6, "NO-VERSION-REPORTED", None)
     _device(tid, 7, "READ-FIVE-DAYS-AGO", "2.605.00", read=timedelta(days=5))
     _device(tid, 8, "NO-SPYWARE-COMPONENT", components={"Virus Pattern": {"version": "19.801.00", "kind": "pattern"}})
+    _device(tid, 9, "MAC-WITH-OTHER-COMPONENTS", components={})   # stored by this release: only the count of the others is kept
+    _device(tid, 10, "NO-COMPONENTS-AT-ALL", components={})
+    with session_scope() as s:
+        for sid, reported in (("g9", 7), ("g10", 0)):
+            r = s.execute(select(SourceRecord).where(SourceRecord.kind == "endpoint_components", SourceRecord.source_id == sid)).scalar_one()
+            r.attributes = {**r.attributes, "components_reported": reported}
 
     got = _check(tid)
     assert got["findings"] == [] and got["healthy"] == ["NEWEST", "ONE-BEHIND", "TWO-BEHIND"]
     assert got["unknown"] == {"NOT-READ-YET": "its component versions have not been read yet",
                               "NO-VERSION-REPORTED": f"no version was reported for {SPYWARE}",
-                              "READ-FIVE-DAYS-AGO": "its component versions were last read 5 days ago"}
+                              "READ-FIVE-DAYS-AGO": "its component versions were last read 5 days ago",
+                              # no component list at all is missing data; other components but not these is not
+                              "NO-COMPONENTS-AT-ALL": "Trend returned no components for this device"}
     assert got["cleared"] == {"NOT-READ-AND-SWITCHED-OFF": "the device has not been online to update",
-                              "NO-SPYWARE-COMPONENT": "this device reports no monitored component"}
+                              "NO-SPYWARE-COMPONENT": "this device reports no monitored component",
+                              "MAC-WITH-OTHER-COMPONENTS": "this device reports no monitored component"}
     assert got["state"] == "unknown"  # the check as a whole cannot be called healthy while devices are unknown
 
     login(client, "engineer")
     assert _tab(client) == []  # nothing is out of date...
-    assert _tab(client, "&state=unknown") == ["NO-VERSION-REPORTED", "NOT-READ-YET", "READ-FIVE-DAYS-AGO"]  # ...and these are not known
+    assert _tab(client, "&state=unknown") == ["NO-COMPONENTS-AT-ALL", "NO-VERSION-REPORTED", "NOT-READ-YET", "READ-FIVE-DAYS-AGO"]  # ...and these are not known
     row = _row(client, "NOT-READ-YET")
     assert (row["components_verdict"], row["component_versions_known"], row["components_behind"], row["tracked_components"]) == (
         "unknown", False, None, [])

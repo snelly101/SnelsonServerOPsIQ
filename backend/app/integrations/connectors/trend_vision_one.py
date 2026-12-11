@@ -750,7 +750,7 @@ class TrendVisionOneConnector(Connector):
         deadline = time.monotonic() + cfg.component_time_budget_seconds
         sem = asyncio.Semaphore(3)
         failed = not_reached = 0
-        read: dict[str, tuple[str, dict[str, dict[str, Any]]]] = {}
+        read: dict[str, tuple[str, dict[str, dict[str, Any]], int]] = {}
 
         async def one(guid: str, name: str) -> None:
             nonlocal failed, not_reached
@@ -766,22 +766,26 @@ class TrendVisionOneConnector(Connector):
             read_at[guid] = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
             epp = body.get("eppAgent") if isinstance(body.get("eppAgent"), dict) else {}
             comps: dict[str, dict[str, Any]] = {}
+            reported = 0  # every component Trend returned for the endpoint, monitored or not
             for kind in ("patterns", "engines"):
                 for x in epp.get(kind) or []:
                     cname = _s(x.get("name")) if isinstance(x, dict) else None
-                    if cname and component_is_monitored(cname, words):
+                    if not cname:
+                        continue
+                    reported += 1
+                    if component_is_monitored(cname, words):
                         comps[cname] = {"version": _s(x.get("version")), "updated_at": ts(x.get("updatedDateTime")),
                                         "kind": kind[:-1]}
-            read[guid] = (name, comps)
+            read[guid] = (name, comps, reported)
 
         await asyncio.gather(*(one(g, n) for _seen, g, n in todo))
-        for _name, comps in read.values():
+        for _name, comps, _reported in read.values():
             for cname, c in comps.items():
                 key = _version_key(c["version"])
                 if key is not None and (cname not in latest or key > (_version_key(latest[cname]) or ())):
                     latest[cname] = c["version"]
         for guid in sorted(read):
-            name, comps = read[guid]
+            name, comps, reported = read[guid]
             versions = {n: _version_key(c["version"]) for n, c in comps.items()}
             known = {n: k for n, k in versions.items() if k is not None}
             is_behind = any(k < (_version_key(latest[n]) or ()) for n, k in known.items())
@@ -792,6 +796,9 @@ class TrendVisionOneConnector(Connector):
             res.records.append(Record(
                 kind="endpoint_components", source_id=guid, name=name,
                 attributes={"components": comps, "component_count": len(comps),
+                            # how many components Trend returned in all: none at all is missing data, whereas
+                            # others-but-not-these means the device simply has no such component
+                            "components_reported": reported,
                             "newest_update_at": max(times) if times else None,
                             "oldest_update_at": min(times) if times else None,
                             # behind the newest version seen: when OpsIQ first saw it so. On the newest: cleared.
@@ -811,7 +818,7 @@ class TrendVisionOneConnector(Connector):
         if failed:
             note += f"; {failed} request(s) failed"
         res.warnings.append(note + ".")
-        if words and read and not any(comps for _name, comps in read.values()):
+        if words and read and not any(comps for _name, comps, _reported in read.values()):
             res.warnings.append(
                 f"None of the {len(read)} endpoint(s) read reports a component whose name contains "
                 f"{' or '.join(repr(w) for w in words)}. Check the integration setting 'monitored components' "
@@ -962,48 +969,73 @@ class TrendVisionOneConnector(Connector):
         cves: dict[str, dict[str, Any]] = {}
         devices: list[dict[str, Any]] = []
         inventory: dict[str, dict[str, Any]] = {}
-        state: dict[str, Any] = {"cve_total": None, "device_total": None, "cves_complete": False,
-                                 "devices_complete": False, "inventory_error": None, "records_without_id": 0}
+        state: dict[str, Any] = {"cve_total": None, "device_total": None, "cves_complete": False, "devices_complete": False,
+                                 "inventory_error": None, "records_without_id": 0, "reread": []}
 
+        # Both lists are live: a device is scanned or patched and drops out while the pages are being read,
+        # and the rows then no longer add up to the total the first page gave (seen live: 1,150 of 1,151).
+        # A list that does not add up is read once more before it is reported that way.
         async def read_cves() -> None:
-            async for page, total, more in self._pages(
-                    "/v3.0/asrm/internalAssetVulnerabilities", VULN_PERMISSION, {"top": "200"},
-                    {"TMV1-Filter": "cveRiskLevel eq 'high'"}):
-                if state["cve_total"] is None:
-                    state["cve_total"] = total
-                for raw in page:
-                    cid = (_s(raw.get("cveId")) or "").upper()
-                    if not cid:
-                        res.rejected.append(RecordIssue("vulnerability:?", "vulnerability without a CVE ID"))
-                    elif cid in cves:
-                        res.rejected.append(RecordIssue(f"vulnerability:{cid}", "CVE listed twice by the source"))
-                    else:
-                        cves[cid] = self._cve_attributes(raw)
-                if more and time.monotonic() > deadline:
-                    return
-            state["cves_complete"] = True
+            for attempt in (1, 2):
+                rows: dict[str, dict[str, Any]] = {}
+                rejected: list[RecordIssue] = []
+                total, finished = None, False
+                async for page, reported, more in self._pages(
+                        "/v3.0/asrm/internalAssetVulnerabilities", VULN_PERMISSION, {"top": "200"},
+                        {"TMV1-Filter": "cveRiskLevel eq 'high'"}):
+                    total = reported if total is None else total
+                    for raw in page:
+                        cid = (_s(raw.get("cveId")) or "").upper()
+                        if not cid:
+                            rejected.append(RecordIssue("vulnerability:?", "vulnerability without a CVE ID"))
+                        elif cid in rows:
+                            rejected.append(RecordIssue(f"vulnerability:{cid}", "CVE listed twice by the source"))
+                        else:
+                            rows[cid] = self._cve_attributes(raw)
+                    if more and time.monotonic() > deadline:
+                        break
+                else:
+                    finished = True
+                adds_up = total is None or len(rows) + len(rejected) == total
+                if not finished or adds_up or attempt == 2 or time.monotonic() > deadline:
+                    break
+                state["reread"].append("vulnerabilities")
+            cves.update(rows)
+            res.rejected.extend(rejected)
+            state["cve_total"], state["cves_complete"] = total, finished
 
         async def read_devices() -> None:
-            async for page, total, more in self._pages(
-                    "/v3.0/asrm/vulnerableDevices", VULN_PERMISSION,
-                    {"top": str(cfg.vulnerability_page_size), "orderBy": "deviceName asc"},
-                    {"TMV1-Filter": "cveEventRiskLevel eq 'high'"}):
-                if state["device_total"] is None:
-                    state["device_total"] = total
-                for raw in page:
-                    did = _s(raw.get("id"))
-                    name = _s(raw.get("deviceName")) or ""
-                    if not did:
-                        res.rejected.append(RecordIssue(f"device:{name or '?'}", "vulnerable device without an ID"))
-                        continue
-                    entries, fixes, bad = self._device_cve_entries(raw.get("cveRecords"))
-                    state["records_without_id"] += bad
-                    devices.append({"id": did, "name": name, "entries": entries, "fixes": fixes,
-                                    "criticality": _one_of(raw.get("criticality"), RISK_LEVELS),
-                                    "last_scanned_at": ts(raw.get("lastScannedDateTime"))})
-                if more and time.monotonic() > deadline:
-                    return
-            state["devices_complete"] = True
+            for attempt in (1, 2):
+                rows: list[dict[str, Any]] = []
+                rejected: list[RecordIssue] = []
+                total, finished, without_id = None, False, 0
+                async for page, reported, more in self._pages(
+                        "/v3.0/asrm/vulnerableDevices", VULN_PERMISSION,
+                        {"top": str(cfg.vulnerability_page_size), "orderBy": "deviceName asc"},
+                        {"TMV1-Filter": "cveEventRiskLevel eq 'high'"}):
+                    total = reported if total is None else total
+                    for raw in page:
+                        did = _s(raw.get("id"))
+                        name = _s(raw.get("deviceName")) or ""
+                        if not did:
+                            rejected.append(RecordIssue(f"device:{name or '?'}", "vulnerable device without an ID"))
+                            continue
+                        entries, fixes, bad = self._device_cve_entries(raw.get("cveRecords"))
+                        without_id += bad
+                        rows.append({"id": did, "name": name, "entries": entries, "fixes": fixes,
+                                     "criticality": _one_of(raw.get("criticality"), RISK_LEVELS),
+                                     "last_scanned_at": ts(raw.get("lastScannedDateTime"))})
+                    if more and time.monotonic() > deadline:
+                        break
+                else:
+                    finished = True
+                adds_up = total is None or len(rows) + len(rejected) == total
+                if not finished or adds_up or attempt == 2 or time.monotonic() > deadline:
+                    break
+                state["reread"].append("vulnerable devices")
+            devices.extend(rows)
+            res.rejected.extend(rejected)
+            state["device_total"], state["devices_complete"], state["records_without_id"] = total, finished, without_id
 
         async def read_inventory() -> None:
             try:
@@ -1075,6 +1107,10 @@ class TrendVisionOneConnector(Connector):
                 f"seconds: {' and '.join(parts)} were read. What was read has been stored and nothing was treated as "
                 "resolved. Raise the instance timeout and the integration setting 'vulnerability time budget', or "
                 "lower 'vulnerability page size'.")
+        if state["reread"]:
+            res.warnings.append(
+                f"Trend's list of {' and of '.join(state['reread'])} changed while it was being read (its rows did not add "
+                "up to its stated total), so it was read a second time.")
         if unscored:
             res.warnings.append(
                 f"{len(unscored)} CVE(s) that Trend rates high on a device are not in its list of high-risk "

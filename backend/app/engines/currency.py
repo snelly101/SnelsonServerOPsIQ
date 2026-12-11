@@ -260,6 +260,7 @@ class Reading:
     components: dict[str, dict[str, Any]]
     read_at: datetime | None
     behind_since: datetime | None
+    reported: int | None = None  # every component Trend returned for the device, monitored or not (None: not recorded)
 
 
 def _class(attrs: dict) -> str:
@@ -297,7 +298,10 @@ def component_context(s: Session, instance_id: uuid.UUID | None = None) -> dict[
         stored = attrs.get("components") if isinstance(attrs.get("components"), dict) else {}
         mine = words.get(iid, list(DEFAULT_MONITORED_COMPONENTS))
         comps = {n: c for n, c in stored.items() if isinstance(c, dict) and component_is_monitored(n, mine)}
-        readings[sid] = Reading(comps, seen_at, parse_ts(attrs.get("behind_since")))
+        # a record from before the count was stored holds every component: its size is the count
+        reported = attrs.get("components_reported")
+        reported = reported if isinstance(reported, int) and not isinstance(reported, bool) else len(stored)
+        readings[sid] = Reading(comps, seen_at, parse_ts(attrs.get("behind_since")), reported)
         for name, c in comps.items():
             if isinstance(c.get("version"), str) and c["version"]:
                 releases.setdefault(name, set()).add(c["version"])
@@ -386,6 +390,8 @@ def assess_components(attrs: dict, cfg: dict[str, dict[str, int]], ref: dict[str
     tracked = compare_components(reading.components, ref, releases, allowed)
     common = {"tracked": tracked, "read_at": reading.read_at}
     if not tracked:
+        if reading.reported == 0:  # Trend returned no components at all: that is missing data, not "nothing to monitor"
+            return Assessment("unknown", detail="Trend returned no components for this device", **common)
         if not releases:  # nothing monitored anywhere: the setting does not match what Trend calls its components
             return Assessment("unknown", detail="no monitored component has been found on any device - check the "
                                                 "Trend integration's 'monitored components' setting", **common)
