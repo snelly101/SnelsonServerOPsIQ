@@ -116,11 +116,18 @@ route presence; SSL VPN is a session count; licence status values are partly gue
   they are unknown/stale. They do not assume every device needs a given platform - eligibility
   is expressed with applicability conditions and exclusions, which you must configure.
   A machine listed more than once on one platform (rebuilt or renamed, old entry not removed) is
-  covered when the other platform holds a present record with the same hardware serial number,
-  whichever of the entries that record is linked to: an asset holds one record per platform, so
-  the record can only sit with one of them. These are counted in the check's evidence
-  (`covered_by_serial_number`). Placeholder serial numbers and ones shorter than five characters
-  never count as the same machine.
+  covered when the other platform holds a present record with the same computer name **and**
+  hardware serial number, whichever of the entries that record is linked to: an asset holds one
+  record per platform, so the record can only sit with one of them. These are counted in the
+  check's evidence (`covered_on_another_entry`). The same serial number under a *different* name
+  is never treated as covered - a copied virtual machine carries its original's serial number -
+  and is not reported as a gap either: the result for that device is *unknown*, naming the other
+  record (`same_serial_other_name`), until an engineer links it under Asset Correlation.
+  Placeholder serial numbers and ones shorter than five characters are ignored.
+  Devices that neither platform identifies the same way cannot be matched at all: Trend returns no
+  serial number for Macs, so a Mac that NinjaOne knows only by a generic network name ("Mac") is
+  reported as having no agent even when Trend lists it under its asset name. Give the device the
+  same name on both platforms, link it by hand, or exclude it.
 * **Exclusions without explicit checks** apply by kind: blanket kinds (retired, test system,
   specialist, other) exclude from every check; the others match checks whose key contains
   certain words (e.g. `no_backup_required` → keys containing backup/veeam/restore_point/rpo).

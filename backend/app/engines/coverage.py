@@ -1,9 +1,10 @@
 """Cross-platform coverage checks (unified inventory driven).
 
 "Population" records of one integration type must have a sibling record from the
-"required" integration type on the same canonical asset - or one that carries the same hardware
-serial number, which is the same machine listed twice on the population platform. Coverage is only
-asserted when both sides have current, complete inventory data; otherwise the result is unknown/stale.
+"required" integration type on the same canonical asset - or one with the same computer name and
+hardware serial number, which is the same machine listed twice on the population platform. Coverage
+is only asserted when both sides have current, complete inventory data; otherwise the result is
+unknown/stale.
 """
 from __future__ import annotations
 
@@ -238,27 +239,29 @@ def _evaluate_population(s: Session, ev: Evaluation, spec: dict, excl: Exclusion
     # has not been matched yet, so reporting it as "missing" would be a false alarm: the honest
     # answer is "unknown until the match is confirmed".
     unmatched_names: set[str] = set()
-    # Serial number of every required-platform record that is present, wherever it is linked. A
-    # machine that was rebuilt or renamed leaves its old entry behind on the population platform, and
-    # an asset holds one record per platform: the required platform's record can only sit with one of
-    # the two entries. Both entries are that one machine, and the machine is covered.
-    required_serials: dict[str, str] = {}
+    # Every required-platform record that is present, by hardware serial number, wherever it is
+    # linked: serial -> {computer name: name as the platform shows it}. A machine that was rebuilt or
+    # renamed leaves its old entry behind on the population platform, and an asset holds one record
+    # per platform, so the required platform's record can only sit with one of the two entries.
+    #  * same serial number and same name: it is this machine, listed twice here - covered;
+    #  * same serial number under another name: this machine renamed, or a copy of it - not known.
+    by_serial: dict[str, dict[str, str]] = {}
     q = select(SourceRecord.name, SourceRecord.identifiers, SourceRecord.asset_id).where(
         SourceRecord.integration_type == spec.get("required_type"), SourceRecord.asset_type.is_not(None),
         SourceRecord.missing_since.is_(None))
     for name, idents, aid in s.execute(q):
+        names = {n for n in map(_norm_name, ((idents or {}).get("hostname"), (idents or {}).get("vm_name"), name)) if n}
         serial = _serial(idents)
         if serial:
-            required_serials.setdefault(serial, name or "")
+            for n in names:
+                by_serial.setdefault(serial, {}).setdefault(n, name or n)
         if aid in covered:
             continue
-        for v in ((idents or {}).get("hostname"), (idents or {}).get("vm_name"), name):
-            n = _norm_name(v)
-            if n:
-                unmatched_names.add(n)
+        unmatched_names |= names
     severity = spec.get("severity", "warning")
     possible = 0
-    same_hardware: list[dict] = []
+    same_machine: list[dict] = []
+    other_name: list[dict] = []
     from app.engines import naming
     vdi = naming.settings(s)
     vdi_exempt = vdi["name_prefixes"] if check.key in (vdi.get("exempt_checks") or []) else []
@@ -284,23 +287,36 @@ def _evaluate_population(s: Session, ev: Evaluation, spec: dict, excl: Exclusion
         if rec.asset_id is None:
             ev.unknown += 1
             ev.unknown_ids[rec.id] = "record has not been correlated to an asset yet"
-        elif rec.asset_id in covered:
+            continue
+        names = {n for n in map(_norm_name, ((rec.identifiers or {}).get("hostname"), (rec.identifiers or {}).get("vm_name"),
+                                             rec.name)) if n}
+        twins = by_serial.get(_serial(rec.identifiers) or "", {})
+        if rec.asset_id in covered:
             ev.healthy_ids.add(rec.id)
-        elif (serial := _serial(rec.identifiers)) in required_serials:
-            # the same hardware is on the required platform, linked to another entry of this machine
+        elif names & twins.keys():
+            # this very machine is on the required platform, linked to another entry of it
             ev.healthy_ids.add(rec.id)
-            same_hardware.append({"record_id": rec.id, "name": rec.name, "covered_by": required_serials[serial]})
-        elif {_norm_name((rec.identifiers or {}).get("hostname")), _norm_name((rec.identifiers or {}).get("vm_name")),
-              _norm_name(rec.name)} & unmatched_names:
+            same_machine.append({"record_id": rec.id, "name": rec.name, "covered_by": twins[sorted(names & twins.keys())[0]]})
+        elif names & unmatched_names:
             possible += 1
             ev.unknown += 1
             ev.unknown_ids[rec.id] = (f"a {spec.get('required_type')} record with the same name exists but has not been "
                                       "matched to this asset - confirm or reject it under Asset Correlation")
+        elif twins:
+            # never healthy on a serial number alone: a copied virtual machine carries its original's
+            other = sorted(twins.values())[0]
+            ev.unknown += 1
+            ev.unknown_ids[rec.id] = (f"a {spec.get('required_type')} record with the same serial number exists under another "
+                                      f"name ({other}): this machine renamed, or a copy of it - if it is this machine, link "
+                                      "that record to this asset under Asset Correlation")
+            other_name.append({"record_id": rec.id, "name": rec.name, "listed_as": other})
         else:
             ev.findings.append(Finding(rec, severity, "not present", spec.get("required_type"), "definition",
                                        in_maintenance=maint.covers(inst, check, rec.asset_id) is not None))
     if possible:
         ev.evidence["possible_unconfirmed_matches"] = possible
-    if same_hardware:
+    if same_machine:
         # counted as covered, and listed: each is a machine with more than one entry on this platform
-        ev.evidence["covered_by_serial_number"] = {"count": len(same_hardware), "samples": same_hardware[:25]}
+        ev.evidence["covered_on_another_entry"] = {"count": len(same_machine), "samples": same_machine[:25]}
+    if other_name:
+        ev.evidence["same_serial_other_name"] = {"count": len(other_name), "samples": other_name[:25]}

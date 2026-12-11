@@ -663,8 +663,74 @@ def test_a_rebuilt_machine_is_not_reported_unprotected_while_its_agent_sits_with
         assert open_ == ["kiosk-b has no protection agent", "pc-bare has no protection agent"]
         assert (st.state, st.assessed_count, st.affected_count, st.unknown_count) == ("warning", 4, 2, 0)
         # counted as covered, and said so: which entry, and the record that covers it
-        assert st.evidence["covered_by_serial_number"] == {"count": 1, "samples": [
+        assert st.evidence["covered_on_another_entry"] == {"count": 1, "samples": [
             {"record_id": by_name["fake", "zt2000"].id, "name": "zt2000", "covered_by": "zt2000"}]}
+
+
+def test_the_same_serial_number_under_another_name_is_not_known_and_never_counts_as_covered(instance):
+    """Seen live: a server is moved to another hypervisor and renamed. Its old entry stays on the
+    management platform with the agent's record linked to it, and the agent now reports the new
+    machine's serial number under the old name. The new entry may be that machine - or a copy of it
+    with no agent. A serial number alone must not make it healthy, and it is not a plain gap either."""
+    from app.core.crypto import encrypt_secrets
+    from app.engines import bootstrap, coverage
+    from app.models import Asset, CheckDefinition, CheckState, IntegrationInstance, Issue
+    with session_scope() as s:
+        b = IntegrationInstance(type_key="fake2", name="Protection", config={}, secrets_encrypted=encrypt_secrets({"token": "x"}))
+        s.add(b)
+        s.add(CheckDefinition(key="coverage.test_renamed", name="Servers without protection", integration_type="fake",
+                              category="coverage", record_kind="*", evaluator="coverage",
+                              spec={"population_asset_types": ["physical_server"], "required_type": "fake2", "severity": "warning",
+                                    "title": "{name} has no protection agent"},
+                              warning=None, critical=None, freshness_minutes=120))
+        s.add(AssetMatchingRule(name="protection x management by serial", source_type="fake2", target_type="fake", confidence=0.93,
+                                conditions=[{"anchor": "serial_number", "transforms": ["normalise_serial"], "required": True}]))
+        s.flush()
+        bootstrap.sync_schedules(s, b)
+        b_id = b.id
+    empty = CategoryResult(source_reported_count=0)
+    old_hw, new_hw = "VM-AAAA-1111", "HV-BBBB-2222"
+
+    def state():
+        with session_scope() as s:
+            coverage.evaluate_coverage(s)
+        with session_scope() as s:
+            st = s.execute(select(CheckState).join(CheckDefinition, CheckDefinition.id == CheckState.check_id)
+                           .where(CheckDefinition.key == "coverage.test_renamed")).scalar_one()
+            issue = s.execute(select(Issue).where(Issue.check_id == st.check_id,
+                                                  Issue.title == "bg-app-01 has no protection agent")).scalar_one_or_none()
+            return (st.state, st.affected_count, st.unknown_count), st.evidence, issue and (issue.technical_state, issue.unknown_reason)
+
+    FakeConnector.script = {"alerts": empty, "volumes": empty,
+                            "devices": CategoryResult(records=[device(1, "hq-app-01", serial=old_hw)], source_reported_count=1)}
+    collect(instance)
+    FakeConnector.script["devices"] = CategoryResult(records=[device(21, "hq-app-01", serial=old_hw)], source_reported_count=1)
+    collect(b_id)
+    assert state()[0] == ("healthy", 0, 0)
+    # the new entry appears; nothing on the protection platform points at it yet: a plain gap
+    FakeConnector.script["devices"] = CategoryResult(records=[
+        device(1, "hq-app-01", serial=old_hw, last_contact_at=(utcnow() - timedelta(days=3)).isoformat()),
+        device(2, "bg-app-01", serial=new_hw)], source_reported_count=2)
+    collect(instance)
+    counts, _, issue = state()
+    assert counts == ("warning", 1, 0) and issue == ("open", None)
+    # the agent now reports the new machine's serial number, still under the old name
+    FakeConnector.script["devices"] = CategoryResult(records=[device(21, "hq-app-01", serial=new_hw)], source_reported_count=1)
+    collect(b_id)
+    counts, evidence, issue = state()
+    assert counts == ("unknown", 0, 1)  # not a gap that can be asserted - and not healthy
+    assert evidence["same_serial_other_name"]["samples"][0]["name"] == "bg-app-01"
+    assert evidence["same_serial_other_name"]["samples"][0]["listed_as"] == "hq-app-01"
+    assert "covered_on_another_entry" not in evidence
+    assert issue[0] == "unknown" and "same serial number exists under another name (hq-app-01)" in issue[1]
+    # an engineer confirms it is this machine: the record is linked to it, and only then is it covered
+    with session_scope() as s:
+        rec = s.execute(select(SourceRecord).where(SourceRecord.source_id == "21")).scalar_one()
+        target = s.execute(select(SourceRecord).where(SourceRecord.source_id == "2")).scalar_one()
+        correlation.manual_link(s, rec, s.get(Asset, target.asset_id), audit.Actor(None, "eng"))
+    counts, _, issue = state()
+    assert counts[2] == 0 and issue[0] == "resolved"
+    assert counts[1] == 1  # what is left is the old entry, which now has nothing behind it
 
 
 def test_devices_silent_for_90_days_are_left_out_of_the_protection_check(instance):
