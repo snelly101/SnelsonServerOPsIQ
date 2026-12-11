@@ -1,8 +1,9 @@
 """Cross-platform coverage checks (unified inventory driven).
 
 "Population" records of one integration type must have a sibling record from the
-"required" integration type on the same canonical asset. Coverage is only asserted when
-both sides have current, complete inventory data; otherwise the result is unknown/stale.
+"required" integration type on the same canonical asset - or one that carries the same hardware
+serial number, which is the same machine listed twice on the population platform. Coverage is only
+asserted when both sides have current, complete inventory data; otherwise the result is unknown/stale.
 """
 from __future__ import annotations
 
@@ -205,6 +206,21 @@ def _norm_name(v: object) -> str | None:
     return n if n.replace(".", "").isdigit() else n.split(".")[0]
 
 
+MIN_SERIAL_LENGTH = 5  # shorter than this is a stock value, not something that identifies one machine
+
+
+def _serial(identifiers: object) -> str | None:
+    """A record's hardware serial number, in the form the matching rules compare it. A placeholder
+    ("Default string", "To be filled by O.E.M.") or a very short value is no serial number at all."""
+    from app.engines.correlation import apply_transforms
+
+    v = identifiers.get("serial_number") if isinstance(identifiers, dict) else None
+    if not isinstance(v, str):
+        return None
+    serial = apply_transforms(apply_transforms(v, []), ["normalise_serial"])
+    return serial if serial and len(serial) >= MIN_SERIAL_LENGTH else None
+
+
 def _evaluate_population(s: Session, ev: Evaluation, spec: dict, excl: ExclusionIndex, maint: MaintenanceIndex) -> None:
     check, inst = ev.check, ev.instance
     types = spec.get("population_asset_types") or []
@@ -222,10 +238,18 @@ def _evaluate_population(s: Session, ev: Evaluation, spec: dict, excl: Exclusion
     # has not been matched yet, so reporting it as "missing" would be a false alarm: the honest
     # answer is "unknown until the match is confirmed".
     unmatched_names: set[str] = set()
+    # Serial number of every required-platform record that is present, wherever it is linked. A
+    # machine that was rebuilt or renamed leaves its old entry behind on the population platform, and
+    # an asset holds one record per platform: the required platform's record can only sit with one of
+    # the two entries. Both entries are that one machine, and the machine is covered.
+    required_serials: dict[str, str] = {}
     q = select(SourceRecord.name, SourceRecord.identifiers, SourceRecord.asset_id).where(
         SourceRecord.integration_type == spec.get("required_type"), SourceRecord.asset_type.is_not(None),
         SourceRecord.missing_since.is_(None))
     for name, idents, aid in s.execute(q):
+        serial = _serial(idents)
+        if serial:
+            required_serials.setdefault(serial, name or "")
         if aid in covered:
             continue
         for v in ((idents or {}).get("hostname"), (idents or {}).get("vm_name"), name):
@@ -234,6 +258,7 @@ def _evaluate_population(s: Session, ev: Evaluation, spec: dict, excl: Exclusion
                 unmatched_names.add(n)
     severity = spec.get("severity", "warning")
     possible = 0
+    same_hardware: list[dict] = []
     from app.engines import naming
     vdi = naming.settings(s)
     vdi_exempt = vdi["name_prefixes"] if check.key in (vdi.get("exempt_checks") or []) else []
@@ -261,6 +286,10 @@ def _evaluate_population(s: Session, ev: Evaluation, spec: dict, excl: Exclusion
             ev.unknown_ids[rec.id] = "record has not been correlated to an asset yet"
         elif rec.asset_id in covered:
             ev.healthy_ids.add(rec.id)
+        elif (serial := _serial(rec.identifiers)) in required_serials:
+            # the same hardware is on the required platform, linked to another entry of this machine
+            ev.healthy_ids.add(rec.id)
+            same_hardware.append({"record_id": rec.id, "name": rec.name, "covered_by": required_serials[serial]})
         elif {_norm_name((rec.identifiers or {}).get("hostname")), _norm_name((rec.identifiers or {}).get("vm_name")),
               _norm_name(rec.name)} & unmatched_names:
             possible += 1
@@ -272,3 +301,6 @@ def _evaluate_population(s: Session, ev: Evaluation, spec: dict, excl: Exclusion
                                        in_maintenance=maint.covers(inst, check, rec.asset_id) is not None))
     if possible:
         ev.evidence["possible_unconfirmed_matches"] = possible
+    if same_hardware:
+        # counted as covered, and listed: each is a machine with more than one entry on this platform
+        ev.evidence["covered_by_serial_number"] = {"count": len(same_hardware), "samples": same_hardware[:25]}

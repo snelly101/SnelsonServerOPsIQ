@@ -607,6 +607,66 @@ def test_coverage_is_unknown_not_missing_when_an_unmatched_record_has_the_same_n
         assert (st.affected_count, st.unknown_count) == (1, 0)
 
 
+def test_a_rebuilt_machine_is_not_reported_unprotected_while_its_agent_sits_with_its_old_entry(instance):
+    """Seen live: a laptop is rebuilt under a new name and its old entry stays behind on the management
+    platform. The protection platform is collected first, so its record joins the old entry's asset by
+    serial number; the new entry then gets an asset of its own (one record per platform per asset) and
+    was reported as having no agent - for good. It is the same hardware and the agent is on it."""
+    from app.core.crypto import encrypt_secrets
+    from app.engines import bootstrap, coverage
+    from app.models import CheckDefinition, CheckState, IntegrationInstance, Issue
+    with session_scope() as s:
+        b = IntegrationInstance(type_key="fake2", name="Protection", config={}, secrets_encrypted=encrypt_secrets({"token": "x"}))
+        s.add(b)
+        s.add(CheckDefinition(key="coverage.test_rebuilt", name="Devices without protection", integration_type="fake",
+                              category="coverage", record_kind="*", evaluator="coverage",
+                              spec={"population_asset_types": ["windows_laptop"], "required_type": "fake2", "severity": "warning",
+                                    "title": "{name} has no protection agent"},
+                              applicability=[{"field": "last_contact_at", "op": "within_days", "value": 90}],
+                              warning=None, critical=None, freshness_minutes=120))
+        s.add(AssetMatchingRule(name="protection x management by serial", source_type="fake2", target_type="fake", confidence=0.93,
+                                conditions=[{"anchor": "serial_number", "transforms": ["normalise_serial"], "required": True},
+                                            {"anchor": "hostname", "transforms": ["lower", "strip_domain"], "required": False}]))
+        s.flush()
+        bootstrap.sync_schedules(s, b)
+        b_id = b.id
+    empty = CategoryResult(source_reported_count=0)
+    lap, tag = {"asset_type": "windows_laptop"}, "5CG-1234XYZ"
+    FakeConnector.script = {"alerts": empty, "volumes": empty,
+                            "devices": CategoryResult(records=[device(1, "pc1000", serial=tag, **lap)], source_reported_count=1)}
+    collect(instance)
+    FakeConnector.script["devices"] = CategoryResult(records=[device(11, "pc1000", serial=tag, **lap)], source_reported_count=1)
+    collect(b_id)
+    # rebuilt as zt2000. Protection platform first: its new record, and an unrelated machine whose
+    # serial number was never filled in by the manufacturer
+    FakeConnector.script["devices"] = CategoryResult(records=[
+        device(12, "zt2000", serial="5cg1234xyz", **lap), device(14, "kiosk-a", serial="Default string", **lap)], source_reported_count=2)
+    collect(b_id)
+    FakeConnector.script["devices"] = CategoryResult(records=[
+        device(1, "pc1000", serial=tag, last_contact_at=(utcnow() - timedelta(days=20)).isoformat(), **lap),  # the entry left behind
+        device(2, "zt2000", serial=tag, **lap),                      # the same hardware under its new name
+        device(3, "pc-bare", serial="5CG9999AAA", **lap),            # no agent anywhere: a real gap
+        device(4, "kiosk-b", serial="Default string", **lap),        # shares only a stock serial with kiosk-a: a real gap
+    ], source_reported_count=4)
+    collect(instance)
+    with session_scope() as s:
+        coverage.evaluate_coverage(s)
+    with session_scope() as s:
+        by_name = {(r.integration_type, r.name): r for r in s.execute(select(SourceRecord).where(
+            SourceRecord.kind == "device", SourceRecord.missing_since.is_(None))).scalars()}
+        # the situation under test: the agent's record is on the old entry's asset, not on the new entry's
+        assert by_name["fake2", "zt2000"].asset_id == by_name["fake", "pc1000"].asset_id != by_name["fake", "zt2000"].asset_id
+        st = s.execute(select(CheckState).join(CheckDefinition, CheckDefinition.id == CheckState.check_id)
+                       .where(CheckDefinition.key == "coverage.test_rebuilt")).scalar_one()
+        open_ = sorted(i.title for i in s.execute(select(Issue).where(
+            Issue.technical_state == "open", Issue.check_id == st.check_id)).scalars())
+        assert open_ == ["kiosk-b has no protection agent", "pc-bare has no protection agent"]
+        assert (st.state, st.assessed_count, st.affected_count, st.unknown_count) == ("warning", 4, 2, 0)
+        # counted as covered, and said so: which entry, and the record that covers it
+        assert st.evidence["covered_by_serial_number"] == {"count": 1, "samples": [
+            {"record_id": by_name["fake", "zt2000"].id, "name": "zt2000", "covered_by": "zt2000"}]}
+
+
 def test_devices_silent_for_90_days_are_left_out_of_the_protection_check(instance):
     from app.core.crypto import encrypt_secrets
     from app.engines import bootstrap, coverage
