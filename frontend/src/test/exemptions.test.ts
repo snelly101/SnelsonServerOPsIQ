@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { exemptionSummaryLine, timeLeft } from "@/pages/Exemptions";
+import { exemptFromChoices, exemptionSummaryLine, timeLeft } from "@/pages/Exemptions";
 import { dateInDays, dateProblem, endOfDay } from "@/pages/domain/exemptions";
 
 const now = new Date(2026, 11, 14, 15, 30);  // 14 December 2026, mid-afternoon, local time
@@ -35,6 +35,15 @@ describe("the list of every exemption", () => {
     expect(timeLeft({ status: "active", days_left: null, expires_at: null })).toEqual({ text: "No end date", tone: "warn" });
     expect(timeLeft({ status: "expired", days_left: null, expires_at: "x" }).text).toBe("Expired");
     expect(timeLeft({ status: "ended", days_left: null, expires_at: "x" }).text).toBe("Ended early");
+  });
+
+  it("offers what the exemptions are exempt from, with how many each, and keeps a choice that no longer matches", () => {
+    const options = [{ value: "trend.pattern", label: "Spyware/grayware pattern out of date", count: 12 }, { value: "kind:retired", label: "Every check (retired)", count: 3 }];
+    expect(exemptFromChoices(options, undefined)).toEqual([
+      { value: "trend.pattern", label: "Spyware/grayware pattern out of date (12)" }, { value: "kind:retired", label: "Every check (retired) (3)" }]);
+    expect(exemptFromChoices(options, "kind:retired")).toHaveLength(2);
+    expect(exemptFromChoices(options, "kind:test_system")[2]).toEqual({ value: "kind:test_system", label: "test system (0)" });
+    expect(exemptFromChoices(undefined, undefined)).toEqual([]);
   });
 
   it("sums up what is in force", () => {

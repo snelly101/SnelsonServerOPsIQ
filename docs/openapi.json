@@ -1875,7 +1875,7 @@
      "exclusions"
     ],
     "summary": "List Exemptions",
-    "description": "Every exemption in one list, whichever screen or check it was made for.\n\n``covers``: ``device`` (default) - exemptions that name one device, wherever they were added: from a\nscreen, from an issue, or under Policies - ``pattern`` for exclusions made by name pattern, or empty\nfor both. ``status``: ``active`` (default), ``ending`` (in force and ending within 14 days),\n``past`` (expired or ended), ``expired``, ``ended``, or empty for all. ``exempt_from`` says in words\nwhich checks each one covers. End one with ``DELETE /exclusions/{id}``.",
+    "description": "Every exemption in one list, whichever screen or check it was made for.\n\n``covers``: ``device`` - exemptions that name one device, wherever they were added: from a screen,\nfrom an issue, or under Policies - ``pattern`` for exclusions made by name pattern, or empty for\nboth. ``status``: ``active`` (in force), ``ending`` (in force and ending within 14 days), ``past``\n(expired or ended), ``expired``, ``ended``, or empty for all. (The Exemptions page opens on\n``covers=device&status=active``.) Each row says in words what it\nis exempt from (``exempt_from``). ``exempt_from=`` narrows to exemptions from a given check or list:\none or more ``value``s from ``summary.exempt_from_options`` (comma separated: any of them), which lists\nwhat the exemptions matching the other filters are exempt from, with a count each. End one with\n``DELETE /exclusions/{id}``.",
     "operationId": "list_exemptions_api_exemptions_get",
     "parameters": [
      {
@@ -1894,7 +1894,7 @@
       "required": false,
       "schema": {
        "type": "string",
-       "default": "active",
+       "default": "",
        "title": "Status"
       }
      },
@@ -1904,7 +1904,7 @@
       "required": false,
       "schema": {
        "type": "string",
-       "default": "device",
+       "default": "",
        "title": "Covers"
       }
      },
@@ -1916,6 +1916,17 @@
        "type": "string",
        "default": "",
        "title": "Check Key"
+      }
+     },
+     {
+      "name": "exempt_from",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "maxLength": 2000,
+       "default": "",
+       "title": "Exempt From"
       }
      },
      {

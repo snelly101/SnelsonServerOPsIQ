@@ -154,26 +154,46 @@ def test_every_individually_set_exemption_is_listed_in_one_place_whatever_it_was
     # ... under Policies for a whole device with no end date, and by name pattern (which is not "individual")
     assert client.post("/api/exclusions", json={"kind": "retired", "asset_id": asset_id, "reason": "Decommissioned", "owner_name": "IT"}).status_code == 200
     assert client.post("/api/exclusions", json={"kind": "test_system", "name_pattern": "lab-*", "reason": "Lab", "owner_name": "IT"}).status_code == 200
-    body = client.get("/api/exemptions", params={"sort": "name"}).json()
+    in_force = {"status": "active", "covers": "device"}  # what the Exemptions page opens on
+    body = client.get("/api/exemptions", params={"sort": "name", **in_force}).json()
     got = [(i["device"], i["exempt_from"], i["status"], i["expires_at"] is not None) for i in body["items"]]
     assert got == [
         ("HQ-FILE-01", ["Every check (retired)"], "active", False),
         ("ZT0001", ["Security agent out of date beyond its allowance", "Spyware/grayware pattern out of date beyond its allowance"], "active", True),
         ("ZT0002", ["Spyware/grayware pattern out of date beyond its allowance"], "active", True),
     ]
-    assert body["summary"] == {"active": 3, "ending_soon": 1, "by_pattern": 1}
+    summary = body["summary"]
+    assert (summary["active"], summary["ending_soon"], summary["by_pattern"]) == (3, 1, 1)
+    # what there is to filter by: each thing the listed exemptions are exempt from, with how many
+    agent, pattern = "Security agent out of date beyond its allowance", "Spyware/grayware pattern out of date beyond its allowance"
+    assert summary["exempt_from_options"] == [
+        {"value": "kind:retired", "label": "Every check (retired)", "count": 1},
+        {"value": exemptions.AGENT_KEY, "label": agent, "count": 1},
+        {"value": exemptions.COMPONENT_KEY, "label": pattern, "count": 2},  # an exemption from two checks counts under both
+    ]
     one = next(i for i in body["items"] if i["device"] == "ZT0001")
     assert one["ending_soon"] and 4 < one["days_left"] <= 5 and one["reason"] == "Being rebuilt" and one["added_by"] and one["source"] == "Trend"
     assert one["source_record_id"] == ids["ZT0001"] and one["covers"] == "device"
 
     def devices(**params) -> list[str]:
-        r = client.get("/api/exemptions", params={"sort": "name", **params})
+        r = client.get("/api/exemptions", params={"sort": "name", **in_force, **params})
         assert r.status_code == 200, r.text
         return [i["device"] for i in r.json()["items"]]
     assert devices(status="ending") == ["ZT0001"]  # ending within a fortnight
     assert devices(covers="pattern") == ["lab-*"] and devices(covers="") == ["HQ-FILE-01", "lab-*", "ZT0001", "ZT0002"]
     assert devices(q="leave") == ["ZT0002"] and devices(q="retired") == ["HQ-FILE-01"]
     assert devices(check_key=exemptions.AGENT_KEY) == ["ZT0001"]
+    assert devices(exempt_from=exemptions.COMPONENT_KEY) == ["ZT0001", "ZT0002"]
+    assert devices(exempt_from=f"{exemptions.AGENT_KEY},kind:retired") == ["HQ-FILE-01", "ZT0001"]  # any of them
+    assert devices(exempt_from="kind:retired", q="zt") == [] and devices(exempt_from="no.such.check") == []
+    # the choices follow the other filters, not the choice itself: picking one does not hide the rest
+    picked = client.get("/api/exemptions", params={**in_force, "exempt_from": exemptions.AGENT_KEY}).json()
+    assert picked["total"] == 1 and len(picked["summary"]["exempt_from_options"]) == 3
+    by_pattern = client.get("/api/exemptions", params={"status": "active", "covers": "pattern"}).json()["summary"]["exempt_from_options"]
+    assert by_pattern == [{"value": "kind:test_system", "label": "Every check (test system)", "count": 1}]
+    assert [o["count"] for o in client.get("/api/exemptions", params={**in_force, "q": "leave"}).json()["summary"]["exempt_from_options"]] == [1]
+    # nothing chosen at all: every exemption, in force or not, for one device or by pattern
+    assert client.get("/api/exemptions").json()["total"] == 4
     assert devices(sort="-expires_at")[:2] == ["ZT0002", "ZT0001"]  # one with no end date sorts last either way
     # ended and expired ones leave the list of those in force, and are kept under "past"
     assert client.delete(f"/api/exclusions/{one['id']}").status_code == 200

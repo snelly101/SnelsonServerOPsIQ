@@ -69,7 +69,7 @@ Other record parameters: `integration_type`, `instance_id`, `kind`, `category`, 
 | Collection status | `/integrations/{id}/collection-status?category=` (last collected, collecting now, next due - for a *Run now* button), `PATCH /schedules/{id}` with `daily_at` (`"HH:MM"` = once a day at that time, `""` = back to an interval) |
 | Asset list | `/integrations/{id}/uploads` (POST a workbook for an integration with no API; GET its upload history), `/asset-register/comparison` (devices not in all three of the asset list, Entra ID and Intune), `/asset-register/stock` (in store and in transit, by type against place), `/asset-register/stock/items` |
 | Notifications | `/notifications/channels` (+ `/test`), `/notifications/rules`, `/notifications/deliveries` |
-| Maintenance and exclusions | `/maintenance-windows`, `/exclusions`, `/exemptions` (GET: every exemption in one list - `covers=device` for those that name one device, `status=active|ending|past` - with what each covers in words; POST: exempt specific devices from a check or list until a date, at most a year ahead) |
+| Maintenance and exclusions | `/maintenance-windows`, `/exclusions`, `/exemptions` (GET: every exemption in one list - `covers=device` for those that name one device, `status=active|ending|past`, `exempt_from=` one of `summary.exempt_from_options` (what the listed exemptions are exempt from, with a count each) - with what each covers in words; POST: exempt specific devices from a check or list until a date, at most a year ahead) |
 | Administration | `/users`, `/role-mappings`, `/retention`, `/settings`, `/app-health` |
 | Audit | `/audit`, `/audit/verify` |
 

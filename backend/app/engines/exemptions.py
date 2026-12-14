@@ -112,18 +112,18 @@ def create(s: Session, user: User, scopes: list[str], record_ids: list[int], rea
 ENDING_SOON_DAYS = 14
 
 
-def _exempt_from(ex: Exclusion, check_names: dict[str, str]) -> list[str]:
-    """What an exclusion exempts its device from, in words."""
+def _exempt_from(ex: Exclusion, check_names: dict[str, str]) -> list[tuple[str, str]]:
+    """What an exclusion exempts its device from: [(a stable value to filter by, the same in words)]."""
     from app.engines.checks import BLANKET_EXCLUSIONS, KIND_CHECK_HINTS
 
     if ex.check_keys:
         labels = {k: s["label"] for s in SCOPES.values() for k in s["check_keys"] if len(s["check_keys"]) == 1}
-        return [check_names.get(k) or labels.get(k) or k for k in ex.check_keys]
+        return [(k, check_names.get(k) or labels.get(k) or k) for k in ex.check_keys]
     kind = ex.kind.replace("_", " ")
     if ex.kind in BLANKET_EXCLUSIONS:
-        return [f"Every check ({kind})"]
+        return [(f"kind:{ex.kind}", f"Every check ({kind})")]
     words = ", ".join(KIND_CHECK_HINTS.get(ex.kind, ()))
-    return [f"Checks that go with “{kind}”" + (f" ({words})" if words else "")]
+    return [(f"kind:{ex.kind}", f"Checks that go with “{kind}”" + (f" ({words})" if words else ""))]
 
 
 def listing(s: Session, now: datetime | None = None) -> list[dict[str, Any]]:
@@ -143,8 +143,10 @@ def listing(s: Session, now: datetime | None = None) -> list[dict[str, Any]]:
         expired = bool(ex.expires_at and ex.expires_at <= now)
         status = "ended" if not ex.active else "expired" if expired else "active"
         left = (ex.expires_at - now).total_seconds() / 86400 if ex.expires_at and status == "active" else None
-        exempt_from = _exempt_from(ex, check_names)
+        covered = _exempt_from(ex, check_names)
+        exempt_from = [label for _value, label in covered]
         rows.append({
+            "exempt_from_keys": [value for value, _label in covered],
             "id": str(ex.id), "covers": "device" if individual else "pattern",
             "device": asset_name or rec_name or ex.name_pattern or "", "asset_id": str(ex.asset_id) if ex.asset_id else None,
             "source_record_id": ex.source_record_id, "name_pattern": ex.name_pattern,
@@ -161,10 +163,27 @@ def listing(s: Session, now: datetime | None = None) -> list[dict[str, Any]]:
     return rows
 
 
-def filter_listing(rows: list[dict[str, Any]], status: str = "", covers: str = "", q: str = "", check_key: str = "") -> list[dict[str, Any]]:
+def exempt_from_options(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """What the given exemptions are exempt from, each with how many of them it covers - the choices of the
+    "Exempt from" filter. An exemption for two checks counts under both."""
+    count: dict[str, int] = {}
+    label: dict[str, str] = {}
+    for r in rows:
+        for value, text in zip(r["exempt_from_keys"], r["exempt_from"], strict=True):
+            count[value] = count.get(value, 0) + 1
+            label[value] = text
+    return sorted(({"value": v, "label": label[v], "count": n} for v, n in count.items()), key=lambda o: o["label"].lower())
+
+
+def filter_listing(rows: list[dict[str, Any]], status: str = "", covers: str = "", q: str = "", check_key: str = "",
+                   exempt_from: str = "") -> list[dict[str, Any]]:
+    """``exempt_from``: values from ``exempt_from_options`` (comma separated: exempt from any of them)."""
     words = [w for w in q.lower().split() if w]
+    wanted = {v.strip() for v in exempt_from.split(",") if v.strip()}
     out = []
     for r in rows:
+        if wanted and not wanted & set(r["exempt_from_keys"]):
+            continue
         if status == "ending" and not r["ending_soon"]:
             continue
         if status == "past" and r["status"] == "active":

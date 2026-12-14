@@ -772,24 +772,31 @@ def create_exclusion(body: ExclusionIn, user: User = Depends(require("policies.w
 
 
 @router.get("/exemptions", tags=["exclusions"])
-def list_exemptions(page: Page = Depends(), q: str = "", status: str = "active", covers: str = "device", check_key: str = "",
-                    format: str = "json", user: User = Depends(read), db: Session = Depends(get_db)):
+def list_exemptions(page: Page = Depends(), q: str = "", status: str = "", covers: str = "", check_key: str = "",
+                    exempt_from: str = Query("", max_length=2000), format: str = "json",
+                    user: User = Depends(read), db: Session = Depends(get_db)):
     """Every exemption in one list, whichever screen or check it was made for.
 
-    ``covers``: ``device`` (default) - exemptions that name one device, wherever they were added: from a
-    screen, from an issue, or under Policies - ``pattern`` for exclusions made by name pattern, or empty
-    for both. ``status``: ``active`` (default), ``ending`` (in force and ending within 14 days),
-    ``past`` (expired or ended), ``expired``, ``ended``, or empty for all. ``exempt_from`` says in words
-    which checks each one covers. End one with ``DELETE /exclusions/{id}``."""
+    ``covers``: ``device`` - exemptions that name one device, wherever they were added: from a screen,
+    from an issue, or under Policies - ``pattern`` for exclusions made by name pattern, or empty for
+    both. ``status``: ``active`` (in force), ``ending`` (in force and ending within 14 days), ``past``
+    (expired or ended), ``expired``, ``ended``, or empty for all. (The Exemptions page opens on
+    ``covers=device&status=active``.) Each row says in words what it
+    is exempt from (``exempt_from``). ``exempt_from=`` narrows to exemptions from a given check or list:
+    one or more ``value``s from ``summary.exempt_from_options`` (comma separated: any of them), which lists
+    what the exemptions matching the other filters are exempt from, with a count each. End one with
+    ``DELETE /exclusions/{id}``."""
     from app.engines import asset_register, exemptions
     if status not in ("", "active", "ending", "past", "expired", "ended") or covers not in ("", "device", "pattern"):
         raise HTTPException(400, "unknown status or covers value")
     every = exemptions.listing(db)
-    rows = exemptions.filter_listing(every, status, covers, q, check_key)
+    in_view = exemptions.filter_listing(every, status, covers, q)  # everything but the "exempt from" choice
+    rows = exemptions.filter_listing(in_view, check_key=check_key, exempt_from=exempt_from)
     rows = asset_register.sort_rows([{**r, "name": r["device"]} for r in rows], page.sort, "expires_at")
     summary = {"active": sum(1 for r in every if r["covers"] == "device" and r["status"] == "active"),
                "ending_soon": sum(1 for r in every if r["covers"] == "device" and r["ending_soon"]),
-               "by_pattern": sum(1 for r in every if r["covers"] == "pattern" and r["status"] == "active")}
+               "by_pattern": sum(1 for r in every if r["covers"] == "pattern" and r["status"] == "active"),
+               "exempt_from_options": exemptions.exempt_from_options(in_view)}
     if format == "csv":
         cols = ["device", "covers", "source", "exempt_from_text", "reason", "added_by", "added_at", "expires_at", "status"]
         return PlainTextResponse(reporting.rows_csv(rows, cols), media_type="text/csv",
