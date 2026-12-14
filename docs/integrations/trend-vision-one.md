@@ -204,6 +204,12 @@ column, for information. An empty `monitored_components` list means every compon
   follow each other at once until every endpoint has been read: a pass over about 2,900 endpoints is
   two rounds and takes a few minutes. (The endpoint collection no longer makes an extra request for
   each device Trend flags as outdated.)
+* **Exemptions.** On the *Server/Workstation agents* and *components* tabs an endpoint can be exempted
+  from that check **until a date** (`policies.write`; a year ahead at most, with a reason): tick it and
+  choose *Exempt until…*. It is left out of the list and of the check, any issue it has open for the
+  check closes as excluded by policy, and it is checked again by itself when the date has passed - raised
+  again if it is still out of date. *Show → Exempt* lists the exempt endpoints with who, why and until
+  when, and ends one early. Every exemption, for every check, is on the *Exemptions* page.
 * **Latest.** Trend publishes no "latest" version. It is the newest version of the component seen on
   any device, unless a version is entered under *System Settings → Endpoint protection: latest
   versions*, which then takes its place.

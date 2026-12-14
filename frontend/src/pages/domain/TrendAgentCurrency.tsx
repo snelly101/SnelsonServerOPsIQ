@@ -4,17 +4,22 @@
  * names others); Trend’s own overall component status is shown for information and decides nothing.
  */
 import { useQuery } from "@tanstack/react-query";
-import type { ReactNode } from "react";
-import { Link } from "react-router-dom";
+import { CalendarClock } from "lucide-react";
+import { useMemo, useState, type ReactNode } from "react";
+import { Link, useSearchParams } from "react-router-dom";
 import { DataTable, type Column, type FilterDef } from "@/components/table/DataTable";
+import { parseTableState } from "@/components/table/state";
+import { Button } from "@/components/ui/button";
 import type { EmptyVariant } from "@/components/ui/empty-state";
 import { Badge, RelativeTime } from "@/components/ui/misc";
 import { Tooltip } from "@/components/ui/tooltip";
 import { api } from "@/lib/api";
+import { useAuth } from "@/lib/auth";
 import { CollectionNote } from "./CollectionNote";
+import { ExemptDialog, exemptionColumns, type ExemptFields } from "./exemptions";
 import { collectionEmptyState, type AssuranceItem } from "./shared";
 
-interface Row {
+interface Row extends ExemptFields {
   agent_allowance_days: number; components_allowance_hours: number; agent_online_days: number; component_online_days: number;
   id: number; name: string; asset_id: string | null; asset_name: string | null; endpoint_class: string | null;
   agent_version: string | null; agent_version_status: string | null; agent_out_of_date_since: string | null; agent_verdict: Verdict;
@@ -178,22 +183,44 @@ export function TrendAgentCurrency({ instanceId, endpointClass, view }: { instan
   const AGENT_COLS = ["agent", "agent_version", "agent_latest", "agent_behind", "agent_status", "agent_since", "agent_release"];
   const COMPONENT_COLS = ["components", "component_versions", "components_since", "components_updated", "components_read", "trend_components"];
   const drop = new Set(view === "agent" ? COMPONENT_COLS : AGENT_COLS);
-  const columns = all.filter((c) => !drop.has(c.id));
+  // Exemptions: an endpoint can be left out of this check until a date. "Show: Exempt" lists the ones that are.
+  const { can } = useAuth();
+  const canExempt = can("policies.write");
+  const [sp] = useSearchParams();
+  const DEFAULTS = { hide_recent: "true", hide_offline: "true", state: "out_of_date" };
+  const showing = useMemo(() => parseTableState(sp, ["agent_eol", "hide_recent", "hide_offline", "state"], { filters: DEFAULTS }).filters.state, [sp]);  // eslint-disable-line react-hooks/exhaustive-deps
+  const exemptView = showing === "exempt";
+  const exemptParams = { instance_id: instanceId || undefined, endpoint_class: endpointClass, focus: view, state: "exempt", page_size: 1 };
+  const exemptCount = useQuery<{ total: number }>({ queryKey: ["/security/trend-agents", exemptParams], queryFn: () => api.get("/security/trend-agents", exemptParams) }).data?.total ?? 0;
+  const [exempting, setExempting] = useState<{ rows: Row[]; clear: () => void } | null>(null);
+  const REFRESH = ["/security/trend-agents", "/security/trend-components"];
+  const kept = all.filter((c) => !drop.has(c.id));
+  const columns = exemptView ? [kept[0], ...exemptionColumns<Row>(canExempt, REFRESH), ...kept.slice(1)] : kept;
+  const checkName = view === "agent" ? "the agent version check" : "the spyware / grayware pattern check";
   const filters: FilterDef[] = [
     ...(view === "agent" ? [{ key: "agent_eol", label: "Agent end of life", type: "checkbox" as const, placeholder: `Only ${what} whose agent Trend reports as end of life.` }] : []),
     { key: "hide_recent", label: "Hide within allowance", type: "checkbox", placeholder: `Leave out ${what} that have been out of date for less than their allowance (set under System Settings).` },
     { key: "hide_offline", label: "Hide devices not online", type: "checkbox", placeholder: "Leave out devices that have not been online in Trend or NinjaOne recently enough to have updated. How recently is set under System Settings (“Counts as online if seen within”)." },
     { key: "state", label: "Show", type: "select", options: [{ value: "out_of_date", label: "Out of date only" },
-      ...(view === "components" ? [{ value: "unknown", label: "Not known" }] : []), { value: "all", label: "Every endpoint" }] },
+      ...(view === "components" ? [{ value: "unknown", label: "Not known" }] : []), { value: "all", label: "Every endpoint" },
+      { value: "exempt", label: "Exempt" }] },
   ];
   return (
     <>
       {view === "components" && <CollectionNote type="trend_vision_one" category="component_versions" instanceId={instanceId || undefined} what="Component versions"
         refresh={["/security/trend-agents", "/security/trend-components", "/assurance"]} />}
       <DataTable<Row> tableId={`trend-${view}-currency-${endpointClass}`} endpoint="/security/trend-agents" columns={columns} rowKey={(r) => r.id}
-        baseParams={{ instance_id: instanceId || undefined, endpoint_class: endpointClass, focus: view }} filters={filters} defaultFilters={{ hide_recent: "true", hide_offline: "true", state: "out_of_date" }}
+        baseParams={{ instance_id: instanceId || undefined, endpoint_class: endpointClass, focus: view }} filters={filters} defaultFilters={DEFAULTS}
         defaultSort="name" searchable="Search endpoint name" exportName={`opsiq-trend-${view}-${what}`}
-        emptyVariant={empty.variant} emptyTitle={empty.title} emptyBody={empty.body} />
+        selectable={canExempt && !exemptView}
+        bulkActions={(rows, clear) => <Button size="sm" onClick={() => setExempting({ rows, clear })}><CalendarClock />Exempt until…</Button>}
+        emptyVariant={exemptView ? "no-records" : empty.variant} emptyTitle={exemptView ? "No endpoint is exempt" : empty.title}
+        emptyBody={exemptView ? `No ${what.slice(0, -1)} is exempt from ${checkName}. To exempt one, list it (Show → Every endpoint), tick it and choose “Exempt until…”.` : empty.body} />
+      {exempting && <ExemptDialog what={checkName} devices={exempting.rows.map((r) => ({ id: r.id, name: r.name }))} invalidate={REFRESH}
+        scopes={[{ key: "trend_components", label: "Spyware / grayware pattern check", on: view === "components" }, { key: "trend_agent", label: "Agent version check", on: view === "agent" }]}
+        onClose={() => setExempting(null)} onDone={() => { exempting.clear(); setExempting(null); }} />}
+      {!exemptView && exemptCount > 0 && <p className="mt-2 text-xs text-fg-muted">{exemptCount} {exemptCount === 1 ? what.slice(0, -1) : what} {exemptCount === 1 ? "is" : "are"} exempt from {checkName} and not listed here: choose Show → Exempt to see {exemptCount === 1 ? "it" : "them"}, or open <Link className="underline" to="/exemptions">all exemptions</Link>.</p>}
+      {exemptView && <p className="mt-2 text-xs text-fg-muted">These {what} are left out of {checkName} until the date shown, then checked again automatically.{canExempt ? " To exempt another, choose Show → Every endpoint, tick it and choose “Exempt until…”." : ""} Every exemption, for every check, is on the <Link className="underline" to="/exemptions">Exemptions</Link> page.</p>}
       {view === "agent"
         ? <p className="mt-2 text-2xs text-fg-subtle">
             With both “Hide” boxes ticked, this list is what raises agent issues for {what}: the list and the check use the same rules. Trend’s own status decides; a version comparison only counts against a latest version entered under <Link to="/admin/settings" className="underline">System Settings</Link>, where the allowances are set too. Hover any status or number for how it was worked out. More columns are available under Columns.

@@ -1869,6 +1869,160 @@
     }
    }
   },
+  "/api/exemptions": {
+   "get": {
+    "tags": [
+     "exclusions"
+    ],
+    "summary": "List Exemptions",
+    "description": "Every exemption in one list, whichever screen or check it was made for.\n\n``covers``: ``device`` (default) - exemptions that name one device, wherever they were added: from a\nscreen, from an issue, or under Policies - ``pattern`` for exclusions made by name pattern, or empty\nfor both. ``status``: ``active`` (default), ``ending`` (in force and ending within 14 days),\n``past`` (expired or ended), ``expired``, ``ended``, or empty for all. ``exempt_from`` says in words\nwhich checks each one covers. End one with ``DELETE /exclusions/{id}``.",
+    "operationId": "list_exemptions_api_exemptions_get",
+    "parameters": [
+     {
+      "name": "q",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "default": "",
+       "title": "Q"
+      }
+     },
+     {
+      "name": "status",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "default": "active",
+       "title": "Status"
+      }
+     },
+     {
+      "name": "covers",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "default": "device",
+       "title": "Covers"
+      }
+     },
+     {
+      "name": "check_key",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "default": "",
+       "title": "Check Key"
+      }
+     },
+     {
+      "name": "format",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "default": "json",
+       "title": "Format"
+      }
+     },
+     {
+      "name": "page",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "minimum": 1,
+       "default": 1,
+       "title": "Page"
+      }
+     },
+     {
+      "name": "page_size",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "maximum": 500,
+       "minimum": 1,
+       "default": 50,
+       "title": "Page Size"
+      }
+     },
+     {
+      "name": "sort",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "maxLength": 256,
+       "default": "",
+       "title": "Sort"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   },
+   "post": {
+    "tags": [
+     "exclusions"
+    ],
+    "summary": "Create Exemptions",
+    "description": "Exempt specific devices from a check or list until a date (at most a year ahead).\n\n``scopes``: ``trend_agent`` and/or ``trend_components`` (the two Endpoint Protection checks; the\ndevices are Trend endpoint records), or ``asset_comparison`` (the asset list / Entra ID / Intune\ncomparison; an asset, Intune or Entra ID record). Each device gets an ordinary, audited exclusion that\nnames it, those checks and the end date - listed under Policies and ended with ``DELETE\n/exclusions/{id}``. Issues the devices have open for those checks close at once as excluded by policy,\nand are raised again if the exemption ends while the fault is still there.",
+    "operationId": "create_exemptions_api_exemptions_post",
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/ExemptIn"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
   "/api/exclusions/{eid}": {
    "delete": {
     "tags": [
@@ -4678,7 +4832,7 @@
      "security"
     ],
     "summary": "Trend Agent Currency",
-    "description": "One row per Trend endpoint: is the agent current, is its spyware / grayware pattern current (the\nmonitored components - Trend's overall component status decides nothing here), and has the device\nbeen online (in Trend or NinjaOne) long enough to have updated.\n\n``state``: ``out_of_date`` (default), ``all``, or ``unknown`` - the devices the check can say nothing\nabout (versions not read, not reported, or read too long ago), which are never counted as up to date.\n\n``endpoint_class`` narrows to ``server`` or ``workstation``. ``hide_recent`` leaves out anything\nstill inside its allowance and ``hide_offline`` devices that have not been online within it.\nAllowances are per device class (System Settings). With both set, the rows are exactly what the\ntwo endpoint-protection checks report: the verdicts come from the same code the checks use\n(``engines.currency.assess_agent`` / ``assess_components``).\n\n``focus`` = ``agent`` or ``components`` makes the list about that one thing: a device is listed, and\nthe two \"hide\" options apply, according to its agent alone or its components alone.\n\n``agent_problem`` / ``components_problem`` / ``agent_eol`` narrow the list to devices with that\nproblem (any of the ones asked for): an agent, or components, out of date beyond the allowance and\nonline - what the check reports - or an agent Trend reports as end of life.",
+    "description": "One row per Trend endpoint: is the agent current, is its spyware / grayware pattern current (the\nmonitored components - Trend's overall component status decides nothing here), and has the device\nbeen online (in Trend or NinjaOne) long enough to have updated.\n\n``state``: ``out_of_date`` (default), ``all``, ``unknown`` - the devices the check can say nothing\nabout (versions not read, not reported, or read too long ago), which are never counted as up to date -\nor ``exempt``: the devices left out of every other list because an exclusion exempts them from the\ncheck (``focus`` says which), each with who exempted it, why and until when.\n\n``endpoint_class`` narrows to ``server`` or ``workstation``. ``hide_recent`` leaves out anything\nstill inside its allowance and ``hide_offline`` devices that have not been online within it.\nAllowances are per device class (System Settings). With both set, the rows are exactly what the\ntwo endpoint-protection checks report: the verdicts come from the same code the checks use\n(``engines.currency.assess_agent`` / ``assess_components``).\n\n``focus`` = ``agent`` or ``components`` makes the list about that one thing: a device is listed, and\nthe two \"hide\" options apply, according to its agent alone or its components alone.\n\n``agent_problem`` / ``components_problem`` / ``agent_eol`` narrow the list to devices with that\nproblem (any of the ones asked for): an agent, or components, out of date beyond the allowance and\nonline - what the check reports - or an agent Trend reports as end of life.",
     "operationId": "trend_agent_currency_api_security_trend_agents_get",
     "parameters": [
      {
@@ -6642,7 +6796,7 @@
      "assets"
     ],
     "summary": "Comparison",
-    "description": "Devices that are not in all three of the asset list, Entra ID and Intune - one row each.\n\n``in_assets`` / ``in_entra`` / ``in_intune`` are true (present), false (missing) or null (not known:\nthat source has never been read or is not connected, so nothing is asserted about it). A device found\nin all three is not listed; ``summary.in_all_three`` counts them. Assets of an excluded type (SIM,\neSIM and Server unless changed on the integration) and assets with a Location are not compared, and\nneither is what matches them in Entra ID or Intune. ``missing`` narrows to rows missing from\n``assets``, ``entra`` or ``intune`` (comma separated: any of them).",
+    "description": "Devices that are not in all three of the asset list, Entra ID and Intune - one row each.\n\n``in_assets`` / ``in_entra`` / ``in_intune`` are true (present), false (missing) or null (not known:\nthat source has never been read or is not connected, so nothing is asserted about it). A device found\nin all three is not listed; ``summary.in_all_three`` counts them. Assets of an excluded type (SIM,\neSIM and Server unless changed on the integration) and assets with a Location are not compared, and\nneither is what matches them in Entra ID or Intune. ``missing`` narrows to rows missing from\n``assets``, ``entra`` or ``intune`` (comma separated: any of them).\n\nA device that an exclusion exempts from the comparison is left out, and counted in\n``summary.exempt_hidden``; ``exempt=true`` lists those devices instead, each with who exempted it, why\nand until when (``POST /exemptions`` with scope ``asset_comparison`` and the row's ``record_id`` adds\na time-limited one).",
     "operationId": "comparison_api_asset_register_comparison_get",
     "parameters": [
      {
@@ -6673,6 +6827,16 @@
        "type": "string",
        "default": "",
        "title": "Asset Type"
+      }
+     },
+     {
+      "name": "exempt",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "boolean",
+       "default": false,
+       "title": "Exempt"
       }
      },
      {
@@ -7597,6 +7761,47 @@
      "owner_name"
     ],
     "title": "ExclusionIn"
+   },
+   "ExemptIn": {
+    "properties": {
+     "scopes": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array",
+      "maxItems": 4,
+      "minItems": 1,
+      "title": "Scopes"
+     },
+     "record_ids": {
+      "items": {
+       "type": "integer"
+      },
+      "type": "array",
+      "maxItems": 500,
+      "minItems": 1,
+      "title": "Record Ids"
+     },
+     "reason": {
+      "type": "string",
+      "maxLength": 2000,
+      "minLength": 3,
+      "title": "Reason"
+     },
+     "expires_at": {
+      "type": "string",
+      "format": "date-time",
+      "title": "Expires At"
+     }
+    },
+    "type": "object",
+    "required": [
+     "scopes",
+     "record_ids",
+     "reason",
+     "expires_at"
+    ],
+    "title": "ExemptIn"
    },
    "HTTPValidationError": {
     "properties": {

@@ -11,6 +11,8 @@ Comparison. One row per device, with three answers: is it in the asset list, in 
 * Assets of the types an administrator leaves out (SIM, eSIM and Server by default) and assets that have
   a Location (in store, in transit, disposed, a comms room) are not compared - and neither is whatever
   matches them in Entra ID or Intune.
+* A device an engineer has exempted (a time-limited exemption added from the list, or an exclusion that
+  covers the device as a whole) is left out, and listed on request with who exempted it and until when.
 * A source that has never been read, or is not connected, is "not known" for every device: it is never
   shown as present, and its absence is never asserted. Without the asset list or without Intune nothing is
   compared at all - Intune holds the serial numbers that Apple devices are matched by, so without it every
@@ -253,6 +255,10 @@ def _build(s: Session, now: datetime) -> dict[str, Any]:
             "intune_entries": len(g.intune), "entra_entries": len(g.entra), "matched_by": g.matched_by,
             "asset_record_id": a.id if a else None, "intune_record_id": i.id if i else None,
             "entra_record_id": e.id if e else None,
+            # the record an exemption added from this row names: the asset where there is one
+            "record_id": (a or i or e).id,
+            # every record behind the row, for applying exclusions (not sent to the browser)
+            "_refs": [(r.id, r.asset_id, r.name, r.instance_id, r.kind) for r in ([a] if a else []) + g.intune + g.entra],
         })
     summary = {
         "listed": len(rows), "in_all_three": complete,
@@ -278,6 +284,37 @@ def comparison(s: Session, now: datetime | None = None) -> dict[str, Any]:
     built = _build(s, now or utcnow())
     _cache["comparison"] = (fp, time.monotonic() + _CACHE_SECONDS, built)
     return built
+
+
+def split_exempt(s: Session, rows: list[dict[str, Any]], now: datetime | None = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """-> (rows to list, rows an exclusion exempts from the comparison). A row is exempt when an exclusion
+    in force names any record behind it - the asset, an Intune entry or an Entra ID entry - for the
+    comparison, or covers the device as a whole (retired, test system, ...). Worked out on every request,
+    never cached: an exemption ends on its date without anything else changing."""
+    from types import SimpleNamespace
+
+    from app.engines import exemptions
+    from app.engines.checks import ExclusionIndex
+
+    idx = ExclusionIndex(s, now or utcnow())
+    applicable = [ex for ex in idx.rows if idx._applies_to_check(ex, exemptions.ASSET_COMPARISON_KEY)]
+    listed, exempt = [], []
+    none = exemptions.describe(None)
+    for r in rows:
+        hit = None
+        if applicable:
+            for rid, asset_id, name, instance_id, kind in r["_refs"]:
+                rec = SimpleNamespace(id=rid, asset_id=asset_id, name=name, instance_id=instance_id, kind=kind)
+                hit = next((ex for ex in applicable if idx._targets(ex, rec)), None)
+                if hit is not None:
+                    break
+        (exempt if hit is not None else listed).append({**r, **(exemptions.describe(hit) if hit is not None else none)})
+    return listed, exempt
+
+
+def public(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Rows as sent to the browser."""
+    return [{k: v for k, v in r.items() if not k.startswith("_")} for r in rows]
 
 
 def filter_rows(rows: list[dict[str, Any]], q: str = "", missing: str = "", asset_type: str = "") -> list[dict[str, Any]]:

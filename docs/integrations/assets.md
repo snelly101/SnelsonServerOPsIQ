@@ -70,6 +70,13 @@ known). A device found in all three is not listed.
   without Intune nothing is compared at all (Apple assets can only be matched through the serial
   numbers Intune holds). A stale or incomplete source is still compared, with a warning.
 
+A device can be **exempted from the comparison until a date** (`policies.write`): tick it, choose
+*Exempt until…*, give the end date (a year ahead at most) and a reason. It is then left out, counted
+under the table, listed with *Show exempt* - who exempted it, why, until when, and a button to end it
+early - and compared again by itself once the date has passed. An exclusion made under Thresholds &
+Policies that covers the device as a whole (retired, test system, ...) leaves it out here too. Every
+exemption is also on the *Exemptions* page.
+
 **In store & in transit** - assets whose `stock_state` is set, counted by type (and sub type)
 against the top level of their location, with totals both ways. Select a number to list the
 assets behind it; both the table and the list can be exported.
@@ -85,6 +92,5 @@ API: `GET /api/asset-register/comparison`, `/api/asset-register/stock`,
 * An Apple device that is in Entra ID but not in Intune cannot be matched to its asset (Entra ID
   has no serial number, and its name there is whatever the user called it): it is listed as
   missing from the asset list and from Intune.
-* There are no checks or issues for this integration: it feeds the screens above. Individual
-  devices cannot yet be excluded from the comparison - only types and located assets.
+* There are no checks or issues for this integration: it feeds the screens above.
 * Only `.xlsx` workbooks are read (not `.xls` or `.csv`).

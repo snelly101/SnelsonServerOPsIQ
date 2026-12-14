@@ -4,14 +4,18 @@
  * source has not been read, so nothing is claimed about it.
  */
 import { useQuery } from "@tanstack/react-query";
-import { useMemo } from "react";
+import { CalendarClock } from "lucide-react";
+import { useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { DataTable, type Column, type FilterDef, type QuickFilter } from "@/components/table/DataTable";
 import { parseTableState } from "@/components/table/state";
+import { Button } from "@/components/ui/button";
 import { RelativeTime } from "@/components/ui/misc";
 import { Tooltip } from "@/components/ui/tooltip";
 import { api } from "@/lib/api";
+import { useAuth } from "@/lib/auth";
 import { formatNumber } from "@/lib/utils";
+import { ExemptDialog, exemptionColumns, type ExemptFields } from "./exemptions";
 
 export type Presence = boolean | null;
 export interface SourceState {
@@ -24,8 +28,11 @@ export interface MatchSummary {
   listed: number; in_all_three: number; missing_from_assets: number; missing_from_entra: number; missing_from_intune: number;
   left_out_by_type: number; left_out_by_location: number; assets_compared: number; excluded_types: string[];
   sources: Record<"assets" | "entra" | "intune", SourceState>; blocked: { source: string; reason: string } | null;
+  exempt_hidden?: number;
 }
-interface MatchRow {
+interface MatchRow extends ExemptFields {
+  /** the record an exemption added from this row names */
+  record_id: number;
   id: string; name: string; in_assets: Presence; in_entra: Presence; in_intune: Presence; missing: string[]; missing_from: string; missing_count: number;
   asset_type: string | null; asset_sub_type: string | null; assigned: boolean | null; assigned_to: string | null;
   os: string | null; model: string | null; manufacturer: string | null; serial_number: string | null; intune_name: string | null; entra_name: string | null;
@@ -76,11 +83,16 @@ export function matchCountLine(s: MatchSummary): string {
   return `${head}: ${parts.join(", ")}. ${n(s.in_all_three)} ${s.in_all_three === 1 ? "is" : "are"} in all three and ${s.in_all_three === 1 ? "is" : "are"} not listed.`;
 }
 
-const FILTER_KEYS = ["missing", "asset_type"];
+const FILTER_KEYS = ["missing", "asset_type", "exempt"];
+const REFRESH = ["/asset-register/comparison"];
 
 export function AssetsMatch() {
+  const { can } = useAuth();
+  const canExempt = can("policies.write");
   const [sp] = useSearchParams();
   const state = useMemo(() => parseTableState(sp, FILTER_KEYS, {}), [sp]);
+  const exemptView = state.filters.exempt === "true";
+  const [exempting, setExempting] = useState<{ rows: MatchRow[]; clear: () => void } | null>(null);
   const params = { ...state.filters, q: state.q || undefined, page_size: 1 };
   const summary = useQuery<{ summary: MatchSummary }>({ queryKey: ["/asset-register/comparison", params], queryFn: () => api.get("/asset-register/comparison", params) }).data?.summary;
   const none = <span className="text-fg-subtle">—</span>;
@@ -112,7 +124,9 @@ export function AssetsMatch() {
   ];
   const filters: FilterDef[] = [
     { key: "missing", label: "Missing from", type: "select", options: [{ value: "assets", label: "Assets" }, { value: "entra", label: "Entra ID" }, { value: "intune", label: "Intune" }] },
+    { key: "exempt", label: "Show exempt", type: "checkbox", placeholder: "List the devices that are exempt from this comparison instead - each with who exempted it, why and until when." },
   ];
+  const shown = exemptView ? [columns[0], ...exemptionColumns<MatchRow>(canExempt, REFRESH), ...columns.slice(1)] : columns;
   const quickFilters: QuickFilter[] = [
     { id: "no-assets", label: "Not in Assets", filters: { missing: "assets" } },
     { id: "no-entra", label: "Not in Entra ID", filters: { missing: "entra" } },
@@ -130,14 +144,20 @@ export function AssetsMatch() {
       {blocked && <p role="status" className="mb-2 rounded border border-warn/40 bg-warn-soft px-3 py-2 text-xs text-warn">Nothing can be compared yet. {blocked.reason}</p>}
       {warnings.map((w) => <p key={w} role="status" className="mb-2 rounded border border-warn/40 bg-warn-soft px-3 py-2 text-xs text-warn">{w}</p>)}
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-        <p className="text-sm text-fg-muted">{summary && !blocked ? matchCountLine(summary) : " "}</p>
+        <p className="text-sm text-fg-muted">{summary && !blocked ? (exemptView ? `${formatNumber(summary.exempt_hidden ?? 0)} device${summary.exempt_hidden === 1 ? " is" : "s are"} exempt from this comparison.` : matchCountLine(summary)) : " "}</p>
         {assets?.upload && <p className="text-xs text-fg-subtle">Asset list: {assets.upload.filename}, uploaded <RelativeTime value={assets.upload.uploaded_at} />{assets.upload.uploaded_by ? ` by ${assets.upload.uploaded_by}` : ""}</p>}
       </div>
-      <DataTable<MatchRow> tableId="assets-entra-intune" endpoint="/asset-register/comparison" columns={columns} rowKey={(r) => r.id} filters={filters} quickFilters={quickFilters}
+      <DataTable<MatchRow> tableId="assets-entra-intune" endpoint="/asset-register/comparison" columns={shown} rowKey={(r) => r.id} filters={filters} quickFilters={quickFilters}
         defaultSort="name" searchable="Search name, type, model or serial number" exportName="opsiq-assets-entra-intune"
+        selectable={canExempt && !exemptView}
+        bulkActions={(rows, clear) => <Button size="sm" onClick={() => setExempting({ rows, clear })}><CalendarClock />Exempt until…</Button>}
         emptyVariant="no-records"
-        emptyTitle={blocked ? "Nothing to compare yet" : "Nothing is missing"}
-        emptyBody={blocked ? blocked.reason : "Every device that is compared is in the asset list, in Entra ID and in Intune - or nothing matches the current filters."} />
+        emptyTitle={blocked ? "Nothing to compare yet" : exemptView ? "No device is exempt" : "Nothing is missing"}
+        emptyBody={blocked ? blocked.reason : exemptView ? "No device is exempt from this comparison. To exempt one, untick “Show exempt”, tick the device and choose “Exempt until…”."
+          : "Every device that is compared is in the asset list, in Entra ID and in Intune - or nothing matches the current filters."} />
+      {exempting && <ExemptDialog what="the comparison of the asset list with Entra ID and Intune" devices={exempting.rows.map((r) => ({ id: r.record_id, name: r.name }))} invalidate={REFRESH}
+        scopes={[{ key: "asset_comparison", label: "Asset list comparison", on: true }]} onClose={() => setExempting(null)} onDone={() => { exempting.clear(); setExempting(null); }} />}
+      {!exemptView && !!summary?.exempt_hidden && <p className="mt-2 text-xs text-fg-muted">{formatNumber(summary.exempt_hidden)} device{summary.exempt_hidden === 1 ? " is" : "s are"} exempt from this comparison and not listed: tick “Show exempt” to see {summary.exempt_hidden === 1 ? "it" : "them"}, or open <Link className="underline" to="/exemptions">all exemptions</Link>.</p>}
       <p className="mt-2 text-2xs text-fg-subtle">
         A device is listed when it is missing from the asset list, Entra ID or Intune; one found in all three is not shown. An asset is matched by its name: for Apple devices that is the serial number, looked up against the serial number Intune holds; for other computers it is the computer name.
         Entra ID holds no serial numbers, so a device there is tied to its Intune entry, or failing that matched by name. A hollow grey dot means “not known”, not “missing”.

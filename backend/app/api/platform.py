@@ -12,6 +12,7 @@ from typing import Any, Literal
 import psutil
 from croniter import croniter
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, or_, select, text
 from sqlalchemy.orm import Session
@@ -768,6 +769,58 @@ def create_exclusion(body: ExclusionIn, user: User = Depends(require("policies.w
     db.flush()
     audit.record(db, actor(user), "exclusion.create", "exclusion", e.id, None, row(e))
     return row(e)
+
+
+@router.get("/exemptions", tags=["exclusions"])
+def list_exemptions(page: Page = Depends(), q: str = "", status: str = "active", covers: str = "device", check_key: str = "",
+                    format: str = "json", user: User = Depends(read), db: Session = Depends(get_db)):
+    """Every exemption in one list, whichever screen or check it was made for.
+
+    ``covers``: ``device`` (default) - exemptions that name one device, wherever they were added: from a
+    screen, from an issue, or under Policies - ``pattern`` for exclusions made by name pattern, or empty
+    for both. ``status``: ``active`` (default), ``ending`` (in force and ending within 14 days),
+    ``past`` (expired or ended), ``expired``, ``ended``, or empty for all. ``exempt_from`` says in words
+    which checks each one covers. End one with ``DELETE /exclusions/{id}``."""
+    from app.engines import asset_register, exemptions
+    if status not in ("", "active", "ending", "past", "expired", "ended") or covers not in ("", "device", "pattern"):
+        raise HTTPException(400, "unknown status or covers value")
+    every = exemptions.listing(db)
+    rows = exemptions.filter_listing(every, status, covers, q, check_key)
+    rows = asset_register.sort_rows([{**r, "name": r["device"]} for r in rows], page.sort, "expires_at")
+    summary = {"active": sum(1 for r in every if r["covers"] == "device" and r["status"] == "active"),
+               "ending_soon": sum(1 for r in every if r["covers"] == "device" and r["ending_soon"]),
+               "by_pattern": sum(1 for r in every if r["covers"] == "pattern" and r["status"] == "active")}
+    if format == "csv":
+        cols = ["device", "covers", "source", "exempt_from_text", "reason", "added_by", "added_at", "expires_at", "status"]
+        return PlainTextResponse(reporting.rows_csv(rows, cols), media_type="text/csv",
+                                 headers={"Content-Disposition": 'attachment; filename="opsiq-exemptions.csv"'})
+    start = (page.page - 1) * page.page_size
+    return {"items": rows[start:start + page.page_size], "total": len(rows), "page": page.page, "page_size": page.page_size,
+            "summary": summary}
+
+
+class ExemptIn(BaseModel):
+    scopes: list[str] = Field(min_length=1, max_length=4)
+    record_ids: list[int] = Field(min_length=1, max_length=500)
+    reason: str = Field(min_length=3, max_length=2000)
+    expires_at: datetime
+
+
+@router.post("/exemptions", tags=["exclusions"])
+def create_exemptions(body: ExemptIn, user: User = Depends(require("policies.write")), db: Session = Depends(get_db)):
+    """Exempt specific devices from a check or list until a date (at most a year ahead).
+
+    ``scopes``: ``trend_agent`` and/or ``trend_components`` (the two Endpoint Protection checks; the
+    devices are Trend endpoint records), or ``asset_comparison`` (the asset list / Entra ID / Intune
+    comparison; an asset, Intune or Entra ID record). Each device gets an ordinary, audited exclusion that
+    names it, those checks and the end date - listed under Policies and ended with ``DELETE
+    /exclusions/{id}``. Issues the devices have open for those checks close at once as excluded by policy,
+    and are raised again if the exemption ends while the fault is still there."""
+    from app.engines import exemptions
+    try:
+        return exemptions.create(db, user, body.scopes, body.record_ids, body.reason, body.expires_at)
+    except exemptions.ExemptionError as e:
+        raise HTTPException(400, str(e)) from e
 
 
 @router.delete("/exclusions/{eid}", tags=["exclusions"])

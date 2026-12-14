@@ -11,6 +11,7 @@ import {
   AssetListPage, BackupPage, EndpointProtectionPage, EntraPage, FirewallsPage, IntunePage, IosDevices, M365Page, NetworkPage, NinjaOnePage, RecordDetail, SecurityCoverage,
   SecurityOverview, StoragePage, TintriPage, TrendPage, VmwarePage, VulnerabilitiesPage, WindowsDevices,
 } from "./pages/domain";
+import { Exemptions } from "./pages/Exemptions";
 import { DailyAssurance } from "./pages/DailyAssurance";
 import { DailyChecks } from "./pages/DailyChecks";
 import { IssueDetail } from "./pages/IssueDetail";
@@ -26,6 +27,7 @@ export const PAGES: Record<string, ReactNode> = {
   "/daily-checks": <DailyChecks />,
   "/daily-assurance": <DailyAssurance />,
   "/issues": <Issues />,
+  "/exemptions": <Exemptions />,
   "/timeline": <Timeline />,
   // Infrastructure / Security / Modern Workplace (record-driven domain pages)
   "/infrastructure/vmware": <VmwarePage />,

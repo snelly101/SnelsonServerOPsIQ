@@ -106,8 +106,8 @@ COMPARISON_CSV = ["name", "in_assets", "in_entra", "in_intune", "missing_from", 
 
 
 @router.get("/asset-register/comparison", tags=["assets"])
-def comparison(page: Page = Depends(), q: str = "", missing: str = "", asset_type: str = "", format: str = "json",
-               user: User = Depends(read), db: Session = Depends(get_db)):
+def comparison(page: Page = Depends(), q: str = "", missing: str = "", asset_type: str = "", exempt: bool = False,
+               format: str = "json", user: User = Depends(read), db: Session = Depends(get_db)):
     """Devices that are not in all three of the asset list, Entra ID and Intune - one row each.
 
     ``in_assets`` / ``in_entra`` / ``in_intune`` are true (present), false (missing) or null (not known:
@@ -115,17 +115,27 @@ def comparison(page: Page = Depends(), q: str = "", missing: str = "", asset_typ
     in all three is not listed; ``summary.in_all_three`` counts them. Assets of an excluded type (SIM,
     eSIM and Server unless changed on the integration) and assets with a Location are not compared, and
     neither is what matches them in Entra ID or Intune. ``missing`` narrows to rows missing from
-    ``assets``, ``entra`` or ``intune`` (comma separated: any of them)."""
+    ``assets``, ``entra`` or ``intune`` (comma separated: any of them).
+
+    A device that an exclusion exempts from the comparison is left out, and counted in
+    ``summary.exempt_hidden``; ``exempt=true`` lists those devices instead, each with who exempted it, why
+    and until when (``POST /exemptions`` with scope ``asset_comparison`` and the row's ``record_id`` adds
+    a time-limited one)."""
     if any(m.strip() not in ("assets", "entra", "intune") for m in missing.split(",") if m.strip()):
         raise HTTPException(400, "missing must be assets, entra or intune")
     data = asset_register.comparison(db)
-    rows = asset_register.sort_rows(asset_register.filter_rows(data["rows"], q, missing, asset_type), page.sort)
+    listed, exempted = asset_register.split_exempt(db, data["rows"])
+    # the counts are of what is listed: an exempt device is not "missing" for as long as its exemption runs
+    summary = {**data["summary"], "listed": len(listed), "exempt_hidden": len(exempted),
+               **{f"missing_from_{k}": sum(1 for r in listed if k in r["missing"]) for k in ("assets", "entra", "intune")}}
+    rows = asset_register.sort_rows(asset_register.filter_rows(exempted if exempt else listed, q, missing, asset_type), page.sort)
     if format == "csv":
-        return PlainTextResponse(reporting.rows_csv(rows, COMPARISON_CSV), media_type="text/csv",
+        cols = COMPARISON_CSV + (["exempt_until", "exempt_reason", "exempt_by"] if exempt else [])
+        return PlainTextResponse(reporting.rows_csv(rows, cols), media_type="text/csv",
                                  headers={"Content-Disposition": 'attachment; filename="opsiq-assets-entra-intune.csv"'})
     start = (page.page - 1) * page.page_size
-    return {"items": rows[start:start + page.page_size], "total": len(rows), "page": page.page,
-            "page_size": page.page_size, "summary": data["summary"]}
+    return {"items": asset_register.public(rows[start:start + page.page_size]), "total": len(rows), "page": page.page,
+            "page_size": page.page_size, "summary": summary}
 
 
 @router.get("/asset-register/stock", tags=["assets"])

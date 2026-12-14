@@ -5,7 +5,7 @@
  */
 import {
   Activity, AppWindow, BadgeCheck, BellRing, Boxes, Building2, CalendarClock, ClipboardCheck, ClipboardList, Cloud, Combine, Copy, Database, FileBarChart, FileClock,
-  Fingerprint, Flame, GitCompare, HardDrive, HeartPulse, History, Laptop, LayoutDashboard, LibraryBig, ListChecks, MonitorSmartphone, Network, Plug,
+  Fingerprint, Flame, GitCompare, HardDrive, HeartPulse, History, Hourglass, Laptop, LayoutDashboard, LibraryBig, ListChecks, MonitorSmartphone, Network, Plug,
   Radar, ScrollText, Server, Settings, Shield, ShieldCheck, SlidersHorizontal, Smartphone, TrendingUp, TriangleAlert, Unlink, Users, Wrench, type LucideIcon,
 } from "lucide-react";
 
@@ -25,6 +25,7 @@ export const NAV: NavGroup[] = [
     { id: "daily-checks", label: "Daily Checks", path: "/daily-checks", icon: ListChecks, keywords: "morning checklist review sign-off" },
     { id: "daily-assurance", label: "Daily Assurance", path: "/daily-assurance", icon: ShieldCheck, keywords: "data completeness reconciliation evidence" },
     { id: "issues", label: "Issues & Alerts", path: "/issues", icon: TriangleAlert, keywords: "faults tickets helpdesk" },
+    { id: "exemptions", label: "Exemptions", path: "/exemptions", icon: Hourglass, keywords: "exempt exclusion excluded exception until expiry temporary" },
     { id: "timeline", label: "Activity Timeline", path: "/timeline", icon: Activity },
   ] },
   { id: "infrastructure", label: "Infrastructure", items: [

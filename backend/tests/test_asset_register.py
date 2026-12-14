@@ -340,6 +340,51 @@ def test_only_devices_missing_somewhere_are_listed_with_what_each_source_holds(c
     assert body["summary"]["left_out_by_location"] == 0 and body["summary"]["left_out_by_type"] == 1
 
 
+def test_a_device_can_be_exempted_from_the_comparison_until_a_date(client, worker):
+    from app.models import Exclusion
+    login(client)
+    iid = _create(client)
+    assert _upload(client, iid, workbook(ROWS)).status_code == 200
+    with session_scope() as s:
+        _platform(s, "microsoft_intune", "managed_devices", "managed_device", INTUNE)
+        _platform(s, "microsoft_entra", "devices", "directory_device", ENTRA)
+    rows, body = _rows(client)
+    assert set(rows) == {"zt1002", "DMQ1234567", "ZT9999", "DESKTOP-ABC", "LAPTOP-X", "ZT1006"} and body["summary"]["exempt_hidden"] == 0
+    by_name = {i["name"]: i for i in body["items"]}
+    assert all("_refs" not in i and i["exempt"] is False for i in body["items"])
+    # an asset the platforms do not hold yet, and a managed device nobody has put in the list yet
+    until = utcnow() + timedelta(days=30)
+    r = client.post("/api/exemptions", json={"scopes": ["asset_comparison"], "reason": "Ordered, not yet delivered",
+                                             "record_ids": [by_name["DMQ1234567"]["record_id"], by_name["ZT9999"]["record_id"]],
+                                             "expires_at": until.isoformat()})
+    assert r.status_code == 200 and r.json()["created"] == 2, r.text
+    rows, body = _rows(client)
+    assert set(rows) == {"zt1002", "DESKTOP-ABC", "LAPTOP-X", "ZT1006"}
+    summary = body["summary"]
+    assert (summary["listed"], summary["exempt_hidden"]) == (4, 2)
+    assert (summary["missing_from_assets"], summary["missing_from_entra"], summary["missing_from_intune"]) == (2, 1, 3)
+    shown = client.get("/api/asset-register/comparison", params={"exempt": "true", "page_size": 200}).json()["items"]
+    assert sorted((i["name"], i["exempt_reason"], i["exempt_device_only"]) for i in shown) == [
+        ("DMQ1234567", "Ordered, not yet delivered", True), ("ZT9999", "Ordered, not yet delivered", True)]
+    assert all(i["exempt_until"].startswith(until.isoformat()[:16]) for i in shown)
+    # an exclusion made under Policies that covers the device as a whole applies here too
+    assert client.post("/api/exclusions", json={"kind": "retired", "name_pattern": "desktop-*", "reason": "Old kiosk",
+                                                "owner_name": "IT"}).status_code == 200
+    assert set(_rows(client)[0]) == {"zt1002", "LAPTOP-X", "ZT1006"}
+    shown = client.get("/api/asset-register/comparison", params={"exempt": "true", "page_size": 200}).json()["items"]
+    assert next(i for i in shown if i["name"] == "DESKTOP-ABC")["exempt_device_only"] is False  # not ended from its row
+    assert "exempt_until" in client.get("/api/asset-register/comparison", params={"exempt": "true", "format": "csv"}).text.splitlines()[0]
+    # an endpoint-protection exemption cannot name an asset, and the comparison's cannot be mixed with one
+    assert client.post("/api/exemptions", json={"scopes": ["trend_components"], "reason": "wrong list", "expires_at": until.isoformat(),
+                                                "record_ids": [by_name["zt1002"]["record_id"]]}).status_code == 400
+    # when the date has passed the device is listed again
+    with session_scope() as s:
+        for ex in s.execute(select(Exclusion).where(Exclusion.source_record_id.is_not(None))).scalars():
+            ex.expires_at = utcnow() - timedelta(minutes=1)
+    rows, body = _rows(client)
+    assert {"DMQ1234567", "ZT9999"} <= set(rows) and body["summary"]["exempt_hidden"] == 1
+
+
 def test_a_source_that_has_not_been_read_is_not_known_and_nothing_is_called_missing_from_it(client, worker):
     login(client)
     # no asset list yet: nothing to compare

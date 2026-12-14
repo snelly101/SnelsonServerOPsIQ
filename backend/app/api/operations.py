@@ -841,8 +841,10 @@ def trend_agent_currency(page: Page = Depends(), q: str = "", state: str = "out_
     monitored components - Trend's overall component status decides nothing here), and has the device
     been online (in Trend or NinjaOne) long enough to have updated.
 
-    ``state``: ``out_of_date`` (default), ``all``, or ``unknown`` - the devices the check can say nothing
-    about (versions not read, not reported, or read too long ago), which are never counted as up to date.
+    ``state``: ``out_of_date`` (default), ``all``, ``unknown`` - the devices the check can say nothing
+    about (versions not read, not reported, or read too long ago), which are never counted as up to date -
+    or ``exempt``: the devices left out of every other list because an exclusion exempts them from the
+    check (``focus`` says which), each with who exempted it, why and until when.
 
     ``endpoint_class`` narrows to ``server`` or ``workstation``. ``hide_recent`` leaves out anything
     still inside its allowance and ``hide_offline`` devices that have not been online within it.
@@ -856,7 +858,7 @@ def trend_agent_currency(page: Page = Depends(), q: str = "", state: str = "out_
     ``agent_problem`` / ``components_problem`` / ``agent_eol`` narrow the list to devices with that
     problem (any of the ones asked for): an agent, or components, out of date beyond the allowance and
     online - what the check reports - or an agent Trend reports as end of life."""
-    from app.engines import currency, liveness
+    from app.engines import currency, exemptions, liveness
     from app.engines.checks import parse_ts
 
     now = utcnow()
@@ -898,10 +900,12 @@ def trend_agent_currency(page: Page = Depends(), q: str = "", state: str = "out_
         if vdi_prefixes and naming.matches(r.name, vdi_prefixes):
             vdi_hidden += 1
             continue
-        ex_agent, ex_comp = excl.match(r, agent_key) is not None, excl.match(r, comp_key) is not None
-        if (focus == "agent" and ex_agent) or (focus == "components" and ex_comp) or (ex_agent and ex_comp):
+        ex_agent, ex_comp = excl.match(r, agent_key), excl.match(r, comp_key)
+        exemption = ex_agent if focus == "agent" else ex_comp if focus == "components" else (ex_agent if ex_agent and ex_comp else None)
+        if exemption is not None:
             exempt_hidden += 1
-            continue
+        if (exemption is not None) != (state == "exempt"):
+            continue  # exempt devices are listed only when asked for, and then nothing else is
         a = r.attributes or {}
         live = liveness.last_live_at(db, r)
         cls = a.get("endpoint_class")
@@ -936,7 +940,9 @@ def trend_agent_currency(page: Page = Depends(), q: str = "", state: str = "out_
         # a component whose version this device did not report cannot be called "within the allowance"
         comps_unknown = sum(1 for c in tracked if c["behind"] is None) if tracked else None
         updated = [c["updated_at"] for c in tracked if c["updated_at"]]
-        if focus in ("agent", "components"):
+        if state == "exempt":
+            pass  # every exempt device, whatever its verdict: the filters below are about what gets reported
+        elif focus in ("agent", "components"):
             v = agent if focus == "agent" else comp
             # out of date as the check sees it
             if state == "out_of_date" and v not in currency.OUT_OF_DATE:
@@ -965,7 +971,7 @@ def trend_agent_currency(page: Page = Depends(), q: str = "", state: str = "out_
         if wanted and not any(problems[k] for k in wanted):
             continue
         rows.append({
-            **problems,
+            **problems, **exemptions.describe(exemption),
             "id": r.id, "name": r.name, "asset_id": str(r.asset_id) if r.asset_id else None,
             "asset_name": names.get(r.asset_id) if r.asset_id else None, "instance_id": str(r.instance_id),
             "endpoint_class": cls, "agent_online_days": currency.online_days(cfg, cls, "agent"),
@@ -1000,7 +1006,8 @@ def trend_agent_currency(page: Page = Depends(), q: str = "", state: str = "out_
                "monitored_components": latest["words"],
                "allowances": cfg, "vdi_excluded": vdi_hidden, "exempt_excluded": exempt_hidden}
     if format == "csv":
-        cols = ["name", "asset_name", "agent_version", "agent_version_status", "agent_verdict", "agent_out_of_date_since",
+        cols = ["name", "asset_name", *(["exempt_until", "exempt_reason", "exempt_by"] if state == "exempt" else []),
+                "agent_version", "agent_version_status", "agent_verdict", "agent_out_of_date_since",
                 "agent_release", "agent_release_latest", "agent_releases_behind",
                 "components_verdict", "components_detail", "components_behind_since", "components_updated_at", "components_read_at",
                 "component_version", "trend_last_connected_at",

@@ -128,6 +128,13 @@ route presence; SSL VPN is a session count; licence status values are partly gue
   serial number for Macs, so a Mac that NinjaOne knows only by a generic network name ("Mac") is
   reported as having no agent even when Trend lists it under its asset name. Give the device the
   same name on both platforms, link it by hand, or exclude it.
+* **Exemptions for one device until a date** are ordinary exclusions that name the device (a source
+  record), the check or list, and an end date at most a year ahead. They are added where the device is
+  listed - the Endpoint Protection agent and spyware / grayware tabs, and the asset list comparison - and
+  every one of them, with those made from an issue or under Policies for a single device, is listed on the
+  *Exemptions* page. They are applied by the same code as every other exclusion, need `policies.write`,
+  end by themselves on their date, and are ended, never deleted. A device exempted this way counts as
+  *excluded* in the check's results - not as healthy.
 * **Exclusions without explicit checks** apply by kind: blanket kinds (retired, test system,
   specialist, other) exclude from every check; the others match checks whose key contains
   certain words (e.g. `no_backup_required` → keys containing backup/veeam/restore_point/rpo).
