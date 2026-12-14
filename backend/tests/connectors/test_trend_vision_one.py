@@ -402,12 +402,14 @@ async def test_only_the_monitored_components_are_read_into_opsiq_per_recently_co
     order = [r.url.path[-1] for r in seen if r.url.path != EP]
     assert order[0] == "2"  # the endpoint not read last time goes first
 
-    # out of time: nothing more is requested, what was read is kept, the rest waits for the next round
+    # out of time: nothing more is requested, what was read is kept, the rest waits. A round that read nothing
+    # does not ask for another straight away - that would chase itself for ever
     cls = TrendVisionOneConnector
     slow = cls(cls.config_model(component_time_budget_seconds=-1), {"api_key": "test-key"}, conn.http, "test")
     await slow.authenticate()
     res = await slow.collect("component_versions", None, True)
-    assert res.records == [] and res.is_full is False and any("2 left for the next round" in w for w in res.warnings)
+    assert res.records == [] and res.is_full is False and any("2 not reached" in w for w in res.warnings)
+    assert res.more is False and res.cursor["pass_open"] is False
 
     # which components are monitored is an integration setting: other words, or none at all for every component
     other = cls(cls.config_model(monitored_components=["Smart Scan"]), {"api_key": "test-key"}, conn.http, "test")
@@ -440,20 +442,22 @@ async def test_a_device_not_on_the_newest_spyware_pattern_is_timed_from_when_tha
     assert {r.source_id[-1]: r.attributes["component_count"] for r in res.records} == {"1": 1, "2": 1, "3": 0, "4": 1}
     assert {r.source_id[-1]: r.attributes["components_reported"] for r in res.records} == {"1": 4, "2": 4, "3": 3, "4": 4}
 
-    # next round: a device found behind is read again before the others, so its state is never long out of date
+    # the next pass (a day later in life): a device found behind is read before the others
     conn, seen = make(routes)
     await conn.authenticate()
-    again = await conn.collect("component_versions", res.cursor, False)
+    def a_day_on(cursor: dict) -> dict:
+        return {**cursor, "read_at": {g: "2026-01-01T10:00:00Z" for g in cursor["read_at"]}}
+    again = await conn.collect("component_versions", a_day_on(res.cursor), False)
     assert [r.url.path[-1] for r in seen if r.url.path != EP][0] == "2"
     # the newest version is remembered between rounds: a round that happens to read only older devices still knows
     conn, _seen = make({EP: {"items": [_recent_endpoint(2)]}, EP + "/" + _guid(2): _components("2.600.00")})
     await conn.authenticate()
-    later = await conn.collect("component_versions", again.cursor, False)
+    later = await conn.collect("component_versions", a_day_on(again.cursor), False)
     assert later.records[0].attributes["behind_since"] == FIRST_SEEN and later.cursor["latest"]["Spyware/Grayware Pattern"] == "2.601.00"
     # ...and once it is on the newest, the clock is cleared and it is no longer read first
     conn, _seen = make({EP: {"items": [_recent_endpoint(2)]}, EP + "/" + _guid(2): _components("2.601.00")})
     await conn.authenticate()
-    fixed = await conn.collect("component_versions", later.cursor, False)
+    fixed = await conn.collect("component_versions", a_day_on(later.cursor), False)
     assert fixed.records[0].attributes["behind_since"] is None and fixed.cursor["behind"] == []
 
     # a setting that matches nothing Trend calls its components is said out loud, not left to look clean

@@ -133,6 +133,17 @@ with `works_in_rounds=True` on its `CategorySpec`: the cursor is then handed bac
 run is treated as a full collection. Without it the engine treats the cursor as an "everything since"
 marker and withholds it whenever a full run is due - which, for a category that never completes a full
 run, is always. Test such a category through `run_collection`, not only by calling the connector.
+When a round has not reached everything, set `more=True` on its `CategoryResult`: the worker then runs
+the next round straight away, so one scheduled or manual run reads the whole estate (the connector must
+know where its pass began - keep that in the cursor - and must not ask for more after a round that read
+nothing, or the rounds would chase each other; the worker stops after 25 in any case).
+
+**Collected once a day.** `default_daily_at="10:00"` on a `CategorySpec` collects the category once a
+day at that time (the application's timezone, daylight saving included) instead of every so many
+minutes; an administrator can change or clear the time per schedule. `GET
+/api/integrations/{id}/collection-status?category=` says when a category was last collected, whether it
+is being collected now and when it is next due - the screens of such a category show that beside a
+*Run now* button (`pages/domain/CollectionNote.tsx`).
 
 **Changing a shipped check.** A definition that is already installed is only updated when its
 `"revision"` number is raised. Name, description and remediation always follow the new revision.

@@ -320,12 +320,18 @@ def test_component_rounds_carry_on_where_the_last_one_stopped(instance):
         asked.append(request.url.path[-1])
         return httpx.Response(200, json=_components("31.15" if request.url.path[-1] != "3" else "31.09"))
 
+    more: list[bool] = []
+
     def a_round() -> list[str]:
         asked.clear()
-        assert run_collection(tid, "component_versions", transport=httpx.MockTransport(handler)).status == "success"
+        out = run_collection(tid, "component_versions", transport=httpx.MockTransport(handler))
+        assert out.status == "success"
+        more.append(out.more)
         return sorted(asked)
     assert a_round() == ["1", "2"]  # as many as fit in a round (two, here)
     assert a_round() == ["3", "4"]  # was: 1 and 2 again, for ever
+    # the first round says another is due at once; the one that finishes the pass does not
+    assert more == [True, False]
     with session_scope() as s:
         read = sorted(r.source_id[-1] for r in s.execute(select(SourceRecord).where(SourceRecord.kind == "endpoint_components")).scalars())
         assert read == ["1", "2", "3", "4"]
@@ -337,10 +343,74 @@ def test_component_rounds_carry_on_where_the_last_one_stopped(instance):
     with session_scope() as s:
         sched = s.execute(select(CollectionSchedule).where(CollectionSchedule.instance_id == tid, CollectionSchedule.category == "component_versions")).scalar_one()
         sched.cursor = {**sched.cursor, "read_at": {g: _ago(hours=5 - int(g[-1])) for g in sched.cursor["read_at"]}}
-    # from here on the endpoint found behind is read in every round, alongside whichever has waited longest
+    # the next pass: the endpoint found behind is read in its first round, alongside whichever has waited longest
     assert a_round() == ["1", "3"]
-    assert a_round() == ["2", "3"]
-    # "Collect now" does not start again from the beginning either
+    # "Collect now" in the middle of a pass carries on with it: it does not start again from the beginning
     asked.clear()
     run_collection(tid, "component_versions", force_full=True, transport=httpx.MockTransport(handler))
-    assert sorted(asked) == ["3", "4"]
+    assert sorted(asked) == ["2", "4"]
+
+
+def test_a_pass_reads_every_endpoint_once_and_the_next_run_starts_a_new_pass(instance):
+    """Component versions are read once a day (and on request). One round does not reach every endpoint, so
+    rounds follow each other until the pass is complete - and the next day's run reads them all again, not
+    just whichever half is oldest."""
+    import httpx
+
+    from app.engines import bootstrap
+    from app.engines.collection import run_collection
+    from app.models import CollectionSchedule
+    from tests.connectors.test_trend_vision_one import EP, _components, _recent_endpoint
+
+    with session_scope() as s:
+        trend = IntegrationInstance(type_key="trend_vision_one", name="Trend", config={"region": "eu", "component_inventory_limit": 2},
+                                    secrets_encrypted=encrypt_secrets({"api_key": "test-key"}))
+        s.add(trend)
+        s.flush()
+        bootstrap.sync_schedules(s, trend)
+        tid = trend.id
+    asked: list[str] = []
+    refuse = {"on": False}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == EP:
+            return httpx.Response(200, json={"items": [_recent_endpoint(n, 6 - n) for n in (1, 2, 3, 4, 5)]})
+        if refuse["on"]:
+            return httpx.Response(500, json={"error": {"message": "unavailable"}})
+        asked.append(request.url.path[-1])
+        return httpx.Response(200, json=_components("31.15"))
+
+    def a_pass() -> list[list[str]]:
+        rounds = []
+        for _ in range(10):
+            asked.clear()
+            out = run_collection(tid, "component_versions", transport=httpx.MockTransport(handler))
+            rounds.append(sorted(asked))
+            if not out.more:
+                return rounds
+        raise AssertionError("the pass never finished")
+
+    def an_hour_passes() -> None:
+        from datetime import datetime
+        with session_scope() as s:
+            sched = s.execute(select(CollectionSchedule).where(CollectionSchedule.instance_id == tid,
+                                                               CollectionSchedule.category == "component_versions")).scalar_one()
+            back = lambda v: (datetime.strptime(v, "%Y-%m-%dT%H:%M:%SZ") - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")  # noqa: E731
+            sched.cursor = {**sched.cursor, "read_at": {g: back(v) for g, v in sched.cursor["read_at"].items()},
+                            "pass_started_at": back(sched.cursor["pass_started_at"])}
+
+    first = a_pass()
+    assert [len(r) for r in first] == [2, 2, 1]  # three rounds (two fit in one, here) ...
+    assert sorted(x for r in first for x in r) == ["1", "2", "3", "4", "5"]  # ... and every endpoint exactly once
+    with session_scope() as s:
+        sched = s.execute(select(CollectionSchedule).where(CollectionSchedule.instance_id == tid,
+                                                           CollectionSchedule.category == "component_versions")).scalar_one()
+        assert sched.cursor["pass_open"] is False and (sched.daily_at, sched.interval_minutes) == ("10:00", 1440)
+    an_hour_passes()
+    assert sorted(x for r in a_pass() for x in r) == ["1", "2", "3", "4", "5"]  # the next run: all of them again
+    # Trend refusing every request must not make the rounds chase each other for ever
+    an_hour_passes()
+    refuse["on"] = True
+    asked.clear()
+    out = run_collection(tid, "component_versions", transport=httpx.MockTransport(handler))
+    assert out.more is False and asked == []

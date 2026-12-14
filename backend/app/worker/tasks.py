@@ -18,8 +18,11 @@ def _redis() -> redis.Redis:
     return redis.Redis.from_url(get_settings().redis_url, socket_timeout=5)
 
 
+MAX_ROUNDS = 25  # a pass in rounds that has not finished by then waits for the next scheduled run
+
+
 @celery.task(name="opsiq.collect", bind=True, max_retries=MAX_RUN_RETRIES)
-def collect(self, instance_id: str, category: str, force_full: bool = False, trigger: str = "schedule") -> dict:
+def collect(self, instance_id: str, category: str, force_full: bool = False, trigger: str = "schedule", round_no: int = 1) -> dict:
     from app.engines.collection import run_collection
 
     try:
@@ -33,7 +36,14 @@ def collect(self, instance_id: str, category: str, force_full: bool = False, tri
     if outcome.status == "failed" and outcome.retryable and self.request.retries < MAX_RUN_RETRIES:
         # bounded retry with exponential backoff; each attempt is its own audited collection run
         raise self.retry(countdown=60 * 2 ** self.request.retries, kwargs={"force_full": force_full, "trigger": "retry"})
-    return {"status": outcome.status, "run_id": str(outcome.run_id) if outcome.run_id else None}
+    if outcome.more:
+        # One round does not reach every object (a time budget per run): follow it with the next until the
+        # whole pass is done, so a once-a-day or manual run reads everything and not just the first part.
+        if round_no < MAX_ROUNDS:
+            collect.apply_async(args=[instance_id, category], kwargs={"trigger": trigger, "round_no": round_no + 1})
+        else:
+            log.warning("collect_rounds_limit_reached", instance_id=instance_id, category=category, rounds=round_no)
+    return {"status": outcome.status, "run_id": str(outcome.run_id) if outcome.run_id else None, "more": outcome.more}
 
 
 @celery.task(name="opsiq.tick")

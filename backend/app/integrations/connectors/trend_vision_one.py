@@ -73,6 +73,7 @@ GENERIC_NAMES = {"localhost", "localhost.localdomain", "unknown"}  # never treat
 PAGE_SIZES = (10, 50, 100, 200, 500, 1000)  # the only values the endpoint list accepts for ``top``
 # The protection components that are collected and monitored unless the integration says otherwise.
 # Both spellings, because Trend writes "Spyware/Grayware".
+COMPONENT_PASS_MAX_HOURS = 6  # a pass over the estate left unfinished for longer than this is started afresh
 DEFAULT_MONITORED_COMPONENTS = ("grayware", "greyware", "spyware")
 # Cyber Risk Exposure Management (the /v3.0/asrm/... operations). Checked against Trend's OpenAPI document:
 VULN_PAGE_SIZES = (10, 50, 100, 200)  # ``top`` for vulnerableDevices and internalAssetVulnerabilities
@@ -225,9 +226,10 @@ class TrendVisionOneConnector(Connector):
                      capability_key="endpoints.inventory"),
         CategorySpec("workbench_alerts", "Workbench alerts", kinds=("workbench_alert",),
                      capability_key="workbench.alerts"),
+        # once a day, mid-morning: by then the day's machines are on and have taken the night's patterns
         CategorySpec("component_versions", "Component versions", kinds=("endpoint_components",),
-                     default_interval_minutes=360, supports_incremental=True, works_in_rounds=True,
-                     capability_key="endpoints.component_versions"),
+                     default_interval_minutes=1440, default_daily_at="10:00", supports_incremental=True,
+                     works_in_rounds=True, capability_key="endpoints.component_versions"),
         CategorySpec("vulnerabilities", "Vulnerabilities", kinds=("vulnerability", "device_vulnerabilities"),
                      default_interval_minutes=360, capability_key="vulnerabilities"),
     )
@@ -251,7 +253,7 @@ class TrendVisionOneConnector(Connector):
                    "recently, the version and update time of the monitored patterns and engines - those whose "
                    "name contains a word from the integration setting 'monitored components' (spyware / grayware "
                    "by default); other components are not stored. One request per endpoint (GET "
-                   "/v3.0/endpointSecurity/endpoints/{id}), collected in rounds every few hours. Trend publishes "
+                   "/v3.0/endpointSecurity/endpoints/{id}), read once a day and on request, in rounds that follow each other. Trend publishes "
                    "no 'latest' version: it is the newest seen on any device, or the one entered in System Settings."),
         Capability("workbench.alerts", "Workbench alerts (open, in progress, closed)", CapabilityStatus.SUPPORTED,
                    "GET /v3.0/workbench/alerts (role permission: Workbench - View, filter, and search). "
@@ -703,9 +705,9 @@ class TrendVisionOneConnector(Connector):
         """Version and update time of the monitored patterns / engines (spyware / grayware unless the
         integration says otherwise), per endpoint. Components that are not monitored are not stored.
 
-        The endpoint list does not carry versions, so this costs one request per endpoint; it therefore runs on
-        its own slower schedule and only for endpoints that connected recently (an offline machine's
-        versions cannot change). One record per endpoint, keyed by the same agent GUID as its endpoint record.
+        The endpoint list does not carry versions, so this costs one request per endpoint; it therefore runs
+        once a day (and when someone asks for it) and only for endpoints that connected recently (an offline
+        machine's versions cannot change). One record per endpoint, keyed by the same agent GUID as its endpoint record.
 
         Each record also says since when the endpoint has not been on the newest version seen on the estate
         (``behind_since``) - the clock the "out of date for longer than the allowance" check counts from."""
@@ -730,6 +732,14 @@ class TrendVisionOneConnector(Connector):
         # so endpoints not reached this time keep the versions read last time.
         state = cursor if isinstance(cursor, dict) else {}
         read_at: dict[str, str] = dict(state.get("read_at") or {})
+        # A pass over the estate takes more than one round. The first round of a pass notes when it began;
+        # the rounds that follow it (the worker runs them back to back) read only what has not been read
+        # since then, and the one that finishes closes the pass. A pass left open for hours - the worker
+        # stopped - is given up, and the next run starts a new one.
+        stamp = "%Y-%m-%dT%H:%M:%SZ"
+        started = state.get("pass_started_at") if state.get("pass_open") else None
+        continuing = isinstance(started, str) and started >= (datetime.now(UTC) - timedelta(hours=COMPONENT_PASS_MAX_HOURS)).strftime(stamp)
+        pass_started = started if continuing else datetime.now(UTC).strftime(stamp)
         # the newest version of each monitored component seen so far, and the endpoints found behind it
         latest: dict[str, str] = {n: v for n, v in (state.get("latest") or {}).items()
                                   if component_is_monitored(n, words) and _version_key(v) is not None}
@@ -741,12 +751,14 @@ class TrendVisionOneConnector(Connector):
         # to have changed, so those are taken turn about with the others - longest unread first in each
         # group - and neither group waits on the other. (Seen live: nearly half of all endpoints are a version
         # behind at any moment, so "behind" cannot simply go first.)
-        first = sorted((x for x in recent if x[1] in behind), key=oldest_reading_first)
-        rest = sorted((x for x in recent if x[1] not in behind), key=oldest_reading_first)
+        pending = [x for x in recent if read_at.get(x[1], "") < pass_started]  # not read yet in this pass
+        first = sorted((x for x in pending if x[1] in behind), key=oldest_reading_first)
+        rest = sorted((x for x in pending if x[1] not in behind), key=oldest_reading_first)
         todo: list[tuple[str, str, str]] = []
         while first or rest:
             todo += first[:1] + rest[:1]
             first, rest = first[1:], rest[1:]
+        over_limit = max(len(todo) - cfg.component_inventory_limit, 0)
         todo = todo[:cfg.component_inventory_limit]
         res.is_full = False
         deadline = time.monotonic() + cfg.component_time_budget_seconds
@@ -807,14 +819,21 @@ class TrendVisionOneConnector(Connector):
                             # A monitored component with no version: nothing is known, so the stored time stays.
                             "behind_since": FIRST_SEEN if is_behind else KEEP_FIRST_SEEN if comps and len(known) < len(comps) else None}))
         current = {g for _s2, g, _n in recent}
+        left = not_reached + over_limit
+        # Another round follows at once while this one read something and did not reach everything. A round
+        # that read nothing (Trend refusing every request) does not call for another: the next run tries again.
+        res.more = bool(read) and left > 0
         res.cursor = {"read_at": {g: t for g, t in read_at.items() if g in current}, "latest": latest,
-                      "behind": sorted(behind & current)}
+                      "behind": sorted(behind & current), "pass_started_at": pass_started, "pass_open": res.more}
         never = sum(1 for g in current if g not in read_at)
         what = f"Versions of the monitored components ({', '.join(words)})" if words else "Component versions"
         note = (f"{what} read for {len(res.records)} of {len(recent)} endpoint(s) that connected in the last "
                 f"{cfg.component_detail_recent_days} days")
-        if not_reached:
-            note += f"; {not_reached} left for the next round (time budget {cfg.component_time_budget_seconds}s)"
+        if continuing:
+            note += f" (the others were read earlier in this pass, which began at {pass_started[11:16]} UTC)"
+        if left:
+            note += (f"; {left} left for the next round, which follows straight away" if res.more
+                     else f"; {left} not reached (time budget {cfg.component_time_budget_seconds}s)")
         if never:
             note += f"; {never} not read yet"
         if failed:

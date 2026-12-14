@@ -215,7 +215,42 @@ def _trend_components(seed: str) -> CategoryResult:
     return res
 
 
+def _asset_list(seed: str) -> CategoryResult:
+    """A made-up asset list that mostly agrees with the demo Intune and Entra ID devices: laptops by name,
+    phones and tablets by serial number, with some in store or in transit and a few missing either way."""
+    from app.integrations.connectors.asset_register import asset_key, location_group, stock_state
+    rnd = random.Random(hashlib.sha256(f"{seed}:assets".encode()).digest())  # noqa: S311 - demo data
+    places = ["DEMO House In Store", "DEMO House In Store › Store Room", "DEMO Annex In Store", "In Transit DEMO House",
+              "In Transit DEMO Annex › To DEMO House"]
+    rows: list[tuple[str, str, str | None, str | None, str | None, bool]] = []
+    for i in range(N_LAPTOPS):
+        if i % 29 == 3:
+            continue  # managed, but nobody put it in the list
+        stored = i % 9 == 4
+        rows.append((_lt(i), "Dell" if i % 3 else "Lenovo", "Pro 14" if i % 3 else "L14 Gen 3",
+                     rnd.choice(places) if stored else None, "In Store" if stored and i % 2 else None, not stored))
+    for i in range(N_PHONES):
+        if i % 31 == 5:
+            continue
+        stored = i % 7 == 2
+        rows.append((f"DEMOIOS{i:05d}", "Apple", "iPhone 16e" if i % 4 else "iPad A16", rnd.choice(places) if stored else None, None, not stored))
+    for i in range(6):  # in the list, on neither platform
+        rows.append((f"DEMO-LT-9{i:03d}", "Dell", "Pro 14", None, None, True))
+    for i in range(40):
+        rows.append((f"0770090{i:04d}", "SIM", "DEMO Mobile", places[0] if i % 5 == 0 else None, None, i % 5 != 0))
+    for i in range(8):
+        rows.append((_vm(i), "Server", None, "DEMO House Data Centre › Comms Room", "In Use", False))
+    res = CategoryResult(source_reported_count=len(rows))
+    for name, typ, sub, loc, status, assigned in rows:
+        res.records.append(Record(kind="asset", source_id=asset_key(name), name=name, asset_type=None, identifiers={}, attributes={
+            "type": typ, "sub_type": sub, "location": loc, "location_group": location_group(loc), "stock_state": stock_state(loc, status),
+            "status": status, "compliance": None, "assigned": assigned, "demo": True}))
+    return res
+
+
 def _result(type_key: str, spec, checks_by_kind: dict[str, list[CheckDefinition]], seed: str) -> CategoryResult:
+    if (type_key, spec.key) == ("asset_register", "assets"):
+        return _asset_list(seed)
     if (type_key, spec.key) == ("trend_vision_one", "vulnerabilities"):
         return _trend_vulnerabilities(seed)
     if (type_key, spec.key) == ("trend_vision_one", "component_versions"):

@@ -66,6 +66,7 @@ class RunOutcome:
     status: str
     retryable: bool = False
     message: str = ""
+    more: bool = False  # a category read in rounds has not finished its pass: run the next round now
 
 
 def build_connector(inst: IntegrationInstance, transport: Any = None) -> tuple[Connector, GuardedClient]:
@@ -462,7 +463,7 @@ def _run_locked(instance_id, category, trigger, force_full, transport, postproce
         status = run.status
     if postprocess:
         run_postprocess(run_id)
-    return RunOutcome(run_id, status)
+    return RunOutcome(run_id, status, more=bool(result.more) and spec.works_in_rounds)
 
 
 def _skipped_records(issue: Any) -> int:

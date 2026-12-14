@@ -195,12 +195,15 @@ column, for information. An empty `monitored_components` list means every compon
 
 * **Collection.** The *Component versions* category reads each endpoint's detail
   (`GET /v3.0/endpointSecurity/endpoints/{id}`) and keeps the monitored components' version and update
-  time. One request per endpoint, so it works in rounds every six hours, for endpoints that connected
-  in the last 14 days, as many as fit in the time budget - about 1,500 endpoints a round on a live
-  tenant - the ones read longest ago first, taken turn about with those found behind at their last
-  reading. The collector keeps its place between rounds, so every endpoint is reached within a few
-  rounds. (The endpoint collection no longer makes an extra request for each device Trend flags as
-  outdated.)
+  time, for endpoints that connected in the last 14 days. It runs **once a day at 10:00** (the
+  application's timezone; change the time, or go back to an interval, on the integration's page under
+  *Daily at*) and whenever someone selects **Run now** on the *Server components* or *Workstation
+  components* tab, which also says when the versions were last read. One request per endpoint, so a
+  run works in rounds - as many endpoints as fit in the time budget, about 1,500 a round on a live
+  tenant, those found behind at their last reading taken turn about with the rest - and the rounds
+  follow each other at once until every endpoint has been read: a pass over about 2,900 endpoints is
+  two rounds and takes a few minutes. (The endpoint collection no longer makes an extra request for
+  each device Trend flags as outdated.)
 * **Latest.** Trend publishes no "latest" version. It is the newest version of the component seen on
   any device, unless a version is entered under *System Settings → Endpoint protection: latest
   versions*, which then takes its place.

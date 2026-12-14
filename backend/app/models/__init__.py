@@ -172,6 +172,8 @@ class CollectionSchedule(Base):
     interval_minutes: Mapped[int] = mapped_column(Integer, default=15)
     full_every_hours: Mapped[int] = mapped_column(Integer, default=24)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    # "HH:MM" in the application's timezone: collect once a day at that time instead of every interval_minutes
+    daily_at: Mapped[str | None] = mapped_column(String(5))
     next_run_at: Mapped[datetime | None] = mapped_column(TS, index=True)
     last_full_at: Mapped[datetime | None] = mapped_column(TS)
     cursor: Mapped[dict] = _json()  # incremental collection state

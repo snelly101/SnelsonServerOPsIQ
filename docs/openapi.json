@@ -2331,6 +2331,57 @@
     }
    }
   },
+  "/api/integrations/{iid}/collection-status": {
+   "get": {
+    "tags": [
+     "integrations"
+    ],
+    "summary": "Collection Status",
+    "description": "When one category of an integration was last collected, whether it is being collected now, and when\nit is next due - for a \"last ran\" note beside a \"run now\" button.",
+    "operationId": "collection_status_api_integrations__iid__collection_status_get",
+    "parameters": [
+     {
+      "name": "iid",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "Iid"
+      }
+     },
+     {
+      "name": "category",
+      "in": "query",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Category"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
   "/api/capability-matrix": {
    "get": {
     "tags": [
@@ -8193,6 +8244,18 @@
        }
       ],
       "title": "Enabled"
+     },
+     "daily_at": {
+      "anyOf": [
+       {
+        "type": "string",
+        "pattern": "^$|^([01]\\d|2[0-3]):[0-5]\\d$"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Daily At"
      }
     },
     "type": "object",

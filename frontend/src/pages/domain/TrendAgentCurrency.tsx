@@ -11,6 +11,7 @@ import type { EmptyVariant } from "@/components/ui/empty-state";
 import { Badge, RelativeTime } from "@/components/ui/misc";
 import { Tooltip } from "@/components/ui/tooltip";
 import { api } from "@/lib/api";
+import { CollectionNote } from "./CollectionNote";
 import { collectionEmptyState, type AssuranceItem } from "./shared";
 
 interface Row {
@@ -187,6 +188,8 @@ export function TrendAgentCurrency({ instanceId, endpointClass, view }: { instan
   ];
   return (
     <>
+      {view === "components" && <CollectionNote type="trend_vision_one" category="component_versions" instanceId={instanceId || undefined} what="Component versions"
+        refresh={["/security/trend-agents", "/security/trend-components", "/assurance"]} />}
       <DataTable<Row> tableId={`trend-${view}-currency-${endpointClass}`} endpoint="/security/trend-agents" columns={columns} rowKey={(r) => r.id}
         baseParams={{ instance_id: instanceId || undefined, endpoint_class: endpointClass, focus: view }} filters={filters} defaultFilters={{ hide_recent: "true", hide_offline: "true", state: "out_of_date" }}
         defaultSort="name" searchable="Search endpoint name" exportName={`opsiq-trend-${view}-${what}`}

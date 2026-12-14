@@ -63,14 +63,16 @@ export function IntegrationDetail() {
         <TabsList><TabsTrigger value="collection">Collection</TabsTrigger><TabsTrigger value="settings">Settings</TabsTrigger><TabsTrigger value="capabilities">Capabilities</TabsTrigger><TabsTrigger value="runs">Recent runs</TabsTrigger></TabsList>
         <TabsContent value="collection">
           <Card>
-            <CardHeader title="Data categories and schedules" description={i.uploaded ? "This integration has no schedule: its data arrives when a file is uploaded, and each upload is recorded as a run under Recent runs." : "Each category is collected independently; a slow or failing category does not affect the others. Overlapping runs of the same category are prevented."} />
+            <CardHeader title="Data categories and schedules" description={i.uploaded ? "This integration has no schedule: its data arrives when a file is uploaded, and each upload is recorded as a run under Recent runs." : "Each category is collected independently; a slow or failing category does not affect the others. Overlapping runs of the same category are prevented. A category is collected every so many minutes, or - give it a time under “Daily at” - once a day at that time."} />
             <SimpleTable<any> rows={i.schedules} rowKey={(s) => s.id} empty="This connector declares no data categories."
               cols={[
                 { header: "Category", cell: (s) => <><span className="font-medium">{s.label}</span><span className="block text-xs text-fg-subtle font-mono">{s.category}</span></> },
                 { header: "Records", align: "right", cell: (s) => formatNumber(s.records) },
                 { header: "Data assurance", cell: (s) => <AssuranceBadge status={s.assurance_status} short /> },
                 { header: "Last success", cell: (s) => <RelativeTime value={s.last_success_at} /> },
-                { header: "Every (min)", cell: (s) => s.uploaded ? <span className="text-xs text-fg-subtle">by upload</span> : <NumCell disabled={!admin} value={s.interval_minutes} min={1} max={10080} label={`Interval for ${s.label}`} onSave={(v) => act.run(() => api.patch(`/schedules/${s.id}`, { interval_minutes: v }), "Schedule updated", ["/integrations"])} /> },
+                { header: "Every (min)", cell: (s) => s.uploaded ? <span className="text-xs text-fg-subtle">by upload</span> : s.daily_at ? <span className="text-xs text-fg-subtle">once a day</span> : <NumCell disabled={!admin} value={s.interval_minutes} min={1} max={10080} label={`Interval for ${s.label}`} onSave={(v) => act.run(() => api.patch(`/schedules/${s.id}`, { interval_minutes: v }), "Schedule updated", ["/integrations"])} /> },
+                { header: `Daily at (${meta.data?.timezone ?? "local time"})`, cell: (s) => s.uploaded ? <span className="text-fg-subtle">—</span> : <TimeCell disabled={!admin} value={s.daily_at ?? ""} label={`Time of day for ${s.label}`}
+                  onSave={(v) => act.run(() => api.patch(`/schedules/${s.id}`, { daily_at: v }), v ? `${s.label}: collected once a day at ${v}` : `${s.label}: back to an interval`, ["/integrations"])} /> },
                 { header: "Full reconcile (h)", cell: (s) => s.uploaded ? <span className="text-fg-subtle">—</span> : <NumCell disabled={!admin} value={s.full_every_hours} min={1} max={720} label={`Full reconciliation interval for ${s.label}`} onSave={(v) => act.run(() => api.patch(`/schedules/${s.id}`, { full_every_hours: v }), "Schedule updated", ["/integrations"])} /> },
                 { header: "Scheduled", cell: (s) => s.uploaded ? <span className="text-fg-subtle">—</span> : <Toggle label={s.enabled ? "On" : "Off"} disabled={!admin} checked={s.enabled} onChange={(v) => act.run(() => api.patch(`/schedules/${s.id}`, { enabled: v }), "Schedule updated", ["/integrations"])} /> },
                 { header: "Next run", cell: (s) => s.uploaded ? <span className="text-fg-subtle">—</span> : s.enabled && i.enabled ? <RelativeTime value={s.next_run_at} empty="pending" /> : <span className="text-fg-subtle">—</span> },
@@ -172,6 +174,14 @@ function UploadCard({ id, admin, schedules, expectDays }: { id: string; admin: b
       </div>
     </Card>
   );
+}
+
+/** A time of day ("HH:MM"), saved when the field is left. Empty means "not once a day". */
+function TimeCell({ value, onSave, disabled, label }: { value: string; onSave: (v: string) => void; disabled?: boolean; label: string }) {
+  const [v, setV] = useState(value);
+  useEffect(() => setV(value), [value]);
+  const commit = () => { if (v !== value && (v === "" || /^([01]\d|2[0-3]):[0-5]\d$/.test(v))) onSave(v); else setV(value); };
+  return <Input aria-label={label} type="time" className="h-7 w-28 tabular" disabled={disabled} value={v} onChange={(e) => setV(e.target.value)} onBlur={commit} onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }} />;
 }
 
 function NumCell({ value, onSave, min, max, disabled, label }: { value: number; onSave: (v: number) => void; min: number; max: number; disabled?: boolean; label: string }) {

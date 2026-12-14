@@ -132,6 +132,9 @@ class CategorySpec:
     # and when). The cursor is then progress, not an "everything since" marker: it is handed back on every
     # run - including the first after a restart and a manual "Collect now" - and no run is a full collection.
     works_in_rounds: bool = False
+    # Collected once a day at this local time ("HH:MM", the application's timezone) instead of every so
+    # many minutes. The default for new instances; an administrator can change or clear it per schedule.
+    default_daily_at: str | None = None
     # The source has no API: an administrator uploads a file and the connector reads the rows kept from
     # it. Such a category is never collected on a schedule or by "Collect now" - only when a file arrives -
     # so a run always means new data, and its age is the age of the file.
@@ -194,6 +197,9 @@ class CategoryResult:
     is_full: bool = True  # False = incremental delta; missing-record detection is skipped
     cursor: dict[str, Any] | None = None  # new incremental state, stored only if the run commits
     warnings: list[str] = field(default_factory=list)
+    # A category read in rounds: this round did not reach everything, so the next one should follow straight
+    # away instead of waiting for the schedule. False once the whole pass is done.
+    more: bool = False
 
 
 class UploadRejected(Exception):

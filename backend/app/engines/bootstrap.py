@@ -37,5 +37,7 @@ def sync_schedules(s: Session, inst: IntegrationInstance) -> None:
         if cat.key not in have:
             # an uploaded category has a row like any other (its records, assurance and runs hang off it)
             # but is never scheduled: its data arrives when a file is uploaded
-            s.add(CollectionSchedule(instance_id=inst.id, category=cat.key, interval_minutes=cat.default_interval_minutes,
+            # a once-a-day category still runs straight away the first time, then at its time of day
+            s.add(CollectionSchedule(instance_id=inst.id, category=cat.key, daily_at=cat.default_daily_at,
+                                     interval_minutes=1440 if cat.default_daily_at else cat.default_interval_minutes,
                                      enabled=not cat.uploaded, next_run_at=None if cat.uploaded else utcnow()))

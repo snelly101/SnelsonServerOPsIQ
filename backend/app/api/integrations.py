@@ -127,7 +127,7 @@ def get_instance(iid: uuid.UUID, user: User = Depends(read), db: Session = Depen
     return _inst(
         i, display_name=cls.display_name if cls else i.type_key,
         uploaded=bool(cls) and bool(cls.categories) and all(c.uploaded for c in cls.categories),
-        schedules=[row(s, "id", "category", "interval_minutes", "full_every_hours", "enabled", "next_run_at", "last_full_at",
+        schedules=[row(s, "id", "category", "interval_minutes", "full_every_hours", "enabled", "daily_at", "next_run_at", "last_full_at",
                        label=labels.get(s.category, s.category), records=counts.get(s.category, 0),
                        uploaded=s.category in by_upload,
                        assurance_status=latest[s.category].status if s.category in latest else "not_collected",
@@ -234,6 +234,8 @@ class SchedulePatch(BaseModel):
     interval_minutes: int | None = Field(None, ge=1, le=10080)
     full_every_hours: int | None = Field(None, ge=1, le=720)
     enabled: bool | None = None
+    # "HH:MM" (the application's timezone): collect once a day at that time. "" goes back to an interval.
+    daily_at: str | None = Field(None, pattern=r"^$|^([01]\d|2[0-3]):[0-5]\d$")
 
 
 @router.patch("/schedules/{sid}", tags=["integrations"])
@@ -242,13 +244,53 @@ def patch_schedule(sid: uuid.UUID, body: SchedulePatch, user: User = Depends(adm
     inst = db.get(IntegrationInstance, s.instance_id)
     if inst is not None and is_uploaded(inst.type_key, s.category):
         raise HTTPException(400, "this category is filled by uploading a file; it has no schedule to change")
-    before = row(s, "interval_minutes", "full_every_hours", "enabled")
-    for k, v in body.model_dump(exclude_unset=True).items():
+    before = row(s, "interval_minutes", "full_every_hours", "enabled", "daily_at")
+    data = body.model_dump(exclude_unset=True)
+    if "daily_at" in data:
+        data["daily_at"] = data["daily_at"] or None
+        if data["daily_at"]:
+            data["interval_minutes"] = 1440  # what "how stale may this be" is worked out from
+    elif s.daily_at and "interval_minutes" in data:
+        raise HTTPException(400, "this category is collected once a day at a set time; clear the time to use an interval")
+    for k, v in data.items():
         setattr(s, k, v)
-    s.next_run_at = utcnow()
+    # an interval starts again from now; a time of day is waited for (the scheduler fills it in)
+    s.next_run_at = None if s.daily_at else utcnow()
     audit.record(db, actor(user), "integration.schedule_update", "collection_schedule", s.id, before,
-                 row(s, "interval_minutes", "full_every_hours", "enabled", "category", "instance_id"))
+                 row(s, "interval_minutes", "full_every_hours", "enabled", "daily_at", "category", "instance_id"))
     return row(s)
+
+
+@router.get("/integrations/{iid}/collection-status", tags=["integrations"])
+def collection_status(iid: uuid.UUID, category: str, user: User = Depends(read), db: Session = Depends(get_db)):
+    """When one category of an integration was last collected, whether it is being collected now, and when
+    it is next due - for a "last ran" note beside a "run now" button."""
+    i = get_or_404(db, IntegrationInstance, iid, "integration")
+    cls = all_connector_classes().get(i.type_key)
+    spec = next((c for c in cls.categories if c.key == category), None) if cls else None
+    if spec is None:
+        raise HTTPException(404, "unknown category")
+    sched = db.execute(select(CollectionSchedule).where(CollectionSchedule.instance_id == iid,
+                                                        CollectionSchedule.category == category)).scalar_one_or_none()
+    runs = select(CollectionRun).where(CollectionRun.instance_id == iid, CollectionRun.category == category)
+    last = db.execute(runs.where(CollectionRun.status != "running").order_by(CollectionRun.started_at.desc()).limit(1)).scalar_one_or_none()
+    good = db.execute(runs.where(CollectionRun.status.in_(("success", "partial")))
+                      .order_by(CollectionRun.started_at.desc()).limit(1)).scalar_one_or_none()
+    running = db.execute(runs.where(CollectionRun.status == "running").limit(1)).first() is not None
+    from app.core.config import get_settings
+    return {
+        "instance_id": str(iid), "instance_name": i.name, "category": category, "label": spec.label,
+        "enabled": bool(i.enabled and sched and sched.enabled), "integration_enabled": i.enabled,
+        "daily_at": sched.daily_at if sched else None, "interval_minutes": sched.interval_minutes if sched else None,
+        "next_run_at": sched.next_run_at.isoformat() if sched and sched.next_run_at else None,
+        "timezone": get_settings().timezone,
+        "running": running,
+        # a pass in rounds that has more to read: the next round follows by itself
+        "more_rounds_due": bool(spec.works_in_rounds and sched and (sched.cursor or {}).get("pass_open")),
+        "last_success_at": (good.finished_at or good.started_at).isoformat() if good else None,
+        "last_run": None if last is None else row(last, "id", "status", "trigger", "started_at", "finished_at", "error_class",
+                                                  "error_message", "received_count"),
+    }
 
 
 @router.get("/capability-matrix", tags=["integrations"])

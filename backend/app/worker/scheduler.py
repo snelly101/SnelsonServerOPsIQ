@@ -22,6 +22,15 @@ from app.models import CollectionSchedule, IntegrationInstance, JobFailure, Syst
 log = structlog.get_logger("scheduler")
 
 
+def next_daily(at: str, after: datetime) -> datetime:
+    """The next time the clock reads ``at`` ("HH:MM") in the application's timezone - 10:00 is 10:00 local in
+    winter and in summer."""
+    from app.core.config import get_settings
+    from app.engines.reporting import next_fire
+    hh, mm = at.split(":")
+    return next_fire(f"{int(mm)} {int(hh)} * * *", get_settings().timezone, after)
+
+
 def dispatch_due_collections(now: datetime, enqueue: Callable[[str, str, bool], None]) -> int:
     n = 0
     with session_scope() as s:
@@ -36,6 +45,15 @@ def dispatch_due_collections(now: datetime, enqueue: Callable[[str, str, bool], 
                 # data arrives when a file is uploaded: re-reading the same file on a timer would make old
                 # data look freshly collected
                 sched.enabled, sched.next_run_at = False, None
+                continue
+            if sched.daily_at:
+                nxt = next_daily(sched.daily_at, now)
+                if sched.next_run_at is None:
+                    sched.next_run_at = nxt  # just given a time of day: wait for it, do not collect now
+                    continue
+                sched.next_run_at = nxt
+                enqueue(str(inst.id), sched.category, False)
+                n += 1
                 continue
             # small jitter spreads load; overlap is still prevented by the per-category lock
             sched.next_run_at = now + timedelta(minutes=sched.interval_minutes, seconds=random.uniform(0, 20))  # noqa: S311
