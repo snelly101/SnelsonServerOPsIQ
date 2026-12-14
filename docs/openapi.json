@@ -6492,6 +6492,321 @@
      }
     }
    }
+  },
+  "/api/integrations/{iid}/uploads": {
+   "post": {
+    "tags": [
+     "integrations"
+    ],
+    "summary": "Upload File",
+    "description": "Upload the file an integration without an API is read from (the asset list workbook).\n\nThe file is read, the rows the connector needs are kept and the file itself is discarded. The rows\nreplace those of the previous upload, and a collection run then applies them: assets no longer in the\nlist are flagged as gone, exactly as for a collection from an API. A file that cannot be read, or that\nholds no usable rows, changes nothing.",
+    "operationId": "upload_file_api_integrations__iid__uploads_post",
+    "parameters": [
+     {
+      "name": "iid",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "Iid"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "multipart/form-data": {
+       "schema": {
+        "$ref": "#/components/schemas/Body_upload_file_api_integrations__iid__uploads_post"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   },
+   "get": {
+    "tags": [
+     "integrations"
+    ],
+    "summary": "List Uploads",
+    "description": "The files uploaded for this integration, newest first. Details only: the rows are not returned.",
+    "operationId": "list_uploads_api_integrations__iid__uploads_get",
+    "parameters": [
+     {
+      "name": "iid",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "Iid"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/asset-register/comparison": {
+   "get": {
+    "tags": [
+     "assets"
+    ],
+    "summary": "Comparison",
+    "description": "Devices that are not in all three of the asset list, Entra ID and Intune - one row each.\n\n``in_assets`` / ``in_entra`` / ``in_intune`` are true (present), false (missing) or null (not known:\nthat source has never been read or is not connected, so nothing is asserted about it). A device found\nin all three is not listed; ``summary.in_all_three`` counts them. Assets of an excluded type (SIM,\neSIM and Server unless changed on the integration) and assets with a Location are not compared, and\nneither is what matches them in Entra ID or Intune. ``missing`` narrows to rows missing from\n``assets``, ``entra`` or ``intune`` (comma separated: any of them).",
+    "operationId": "comparison_api_asset_register_comparison_get",
+    "parameters": [
+     {
+      "name": "q",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "default": "",
+       "title": "Q"
+      }
+     },
+     {
+      "name": "missing",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "default": "",
+       "title": "Missing"
+      }
+     },
+     {
+      "name": "asset_type",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "default": "",
+       "title": "Asset Type"
+      }
+     },
+     {
+      "name": "format",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "default": "json",
+       "title": "Format"
+      }
+     },
+     {
+      "name": "page",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "minimum": 1,
+       "default": 1,
+       "title": "Page"
+      }
+     },
+     {
+      "name": "page_size",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "maximum": 500,
+       "minimum": 1,
+       "default": 50,
+       "title": "Page Size"
+      }
+     },
+     {
+      "name": "sort",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "maxLength": 256,
+       "default": "",
+       "title": "Sort"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/asset-register/stock": {
+   "get": {
+    "tags": [
+     "assets"
+    ],
+    "summary": "Stock",
+    "description": "Assets in store or in transit, counted by type and sub type against where they are, with totals.",
+    "operationId": "stock_api_asset_register_stock_get",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/asset-register/stock/items": {
+   "get": {
+    "tags": [
+     "assets"
+    ],
+    "summary": "Stock Items",
+    "description": "The assets behind a number in the stock table. An empty ``asset_type`` or ``sub_type`` means \"not\nset in the list\"; leave the parameter out for \"any\".",
+    "operationId": "stock_items_api_asset_register_stock_items_get",
+    "parameters": [
+     {
+      "name": "column",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "maxLength": 300,
+       "default": "",
+       "title": "Column"
+      }
+     },
+     {
+      "name": "state",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "default": "",
+       "title": "State"
+      }
+     },
+     {
+      "name": "asset_type",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string",
+         "maxLength": 200
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Asset Type"
+      }
+     },
+     {
+      "name": "sub_type",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string",
+         "maxLength": 200
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Sub Type"
+      }
+     },
+     {
+      "name": "format",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "default": "json",
+       "title": "Format"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
   }
  },
  "components": {
@@ -6526,6 +6841,25 @@
     },
     "type": "object",
     "title": "AssetPatch"
+   },
+   "Body_upload_file_api_integrations__iid__uploads_post": {
+    "properties": {
+     "file": {
+      "type": "string",
+      "contentMediaType": "application/octet-stream",
+      "title": "File"
+     },
+     "category": {
+      "type": "string",
+      "title": "Category",
+      "default": ""
+     }
+    },
+    "type": "object",
+    "required": [
+     "file"
+    ],
+    "title": "Body_upload_file_api_integrations__iid__uploads_post"
    },
    "BulkAction": {
     "properties": {

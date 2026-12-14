@@ -19,3 +19,5 @@ structlog==26.1.0
 python-multipart==0.0.34
 pyvmomi==9.1.2.0
 packaging==26.4  # required by kombu's Redis transport
+openpyxl==3.1.5  # reads the uploaded asset list workbook
+defusedxml==0.7.1  # openpyxl parses untrusted XML with it when installed

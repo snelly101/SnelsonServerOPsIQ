@@ -3,6 +3,8 @@
  * backend/app/integrations/connectors/*.py - keep them in step when a connector changes.
  */
 import { Link } from "react-router-dom";
+import { AssetsMatch } from "./AssetsMatch";
+import { AssetsStock } from "./AssetsStock";
 import { BackupPriorityPivot } from "./BackupPriorityPivot";
 import { TintriReplicaSchedules } from "./TintriReplicaSchedules";
 import { TrendAgentCurrency } from "./TrendAgentCurrency";
@@ -505,6 +507,26 @@ export const M365: DomainConfig = {
         { attr: "next_lifecycle_at", header: "Next lifecycle date", type: "rel" }, { attr: "created_at", header: "Created", type: "date", hidden: true }] },
   ],
   tiles: [{ label: "Active incidents / advisories", tab: "incidents", field: "is_resolved", values: ["false"], tone: "warn" }],
+};
+
+export const ASSET_LIST: DomainConfig = {
+  id: "asset-list", title: "Asset List", types: ["asset_register"],
+  description: "The organisation's asset list, read from the workbook an administrator uploads: compared with Microsoft Entra ID and Intune, and summarised for what is in store or in transit.",
+  notice: "The asset system has no API, so this is only as current as the latest upload - its age is shown on each tab. Upload a new export on the Assets integration's page (Administration → Integrations).",
+  leadTabs: [
+    { id: "match", label: "Entra ID & Intune match", render: () => <AssetsMatch /> },
+    { id: "stock", label: "In store & in transit", render: () => <AssetsStock /> },
+  ],
+  tabs: [
+    { id: "assets", label: "All assets", types: "asset_register", kinds: "asset", category: "assets", nameHeader: "Name",
+      columns: [{ attr: "type", header: "Type" }, { attr: "sub_type", header: "Sub type" }, { attr: "location", header: "Location", width: 280 },
+        { attr: "stock_state", header: "In store / in transit", type: "enum" }, { attr: "status", header: "Status" }, { attr: "compliance", header: "Compliance" },
+        { attr: "assigned", header: "With someone", type: "bool" }, { attr: "location_group", header: "Location (top level)", hidden: true }],
+      filters: [sel("f.stock_state", "In store / in transit", [["in_store", "In store"], ["in_transit", "In transit"]]), yesNo("f.assigned", "With someone")],
+      quickFilters: [{ id: "store", label: "In store", filters: { "f.stock_state": "in_store" } }, { id: "transit", label: "In transit", filters: { "f.stock_state": "in_transit" } },
+        { id: "unassigned", label: "With no one", filters: { "f.assigned": "false" } }],
+      note: "Every row of the uploaded asset list, as of the latest upload. Who an asset is with is not kept unless that is switched on in the integration's settings." },
+  ],
 };
 
 export const NINJAONE: DomainConfig = {

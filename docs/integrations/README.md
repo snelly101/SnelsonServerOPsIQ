@@ -17,6 +17,7 @@ relying on the results. Capability detail: [../capability-matrix.md](../capabili
 | Tintri Global Center | `tintri_tgc` | [tintri.md](tintri.md) |
 | WatchGuard Cloud | `watchguard_cloud` | [watchguard.md](watchguard.md) |
 | Fortinet FortiGate | `fortinet_fortigate` | [fortinet.md](fortinet.md) |
+| Assets (uploaded asset list - no API) | `asset_register` | [assets.md](assets.md) |
 
 Each guide lists the exact least-privilege account, role or API permissions required, the
 instance settings, limitations and what could not be verified. The Microsoft collection app

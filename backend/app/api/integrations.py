@@ -18,7 +18,7 @@ from app.core.crypto import decrypt_secrets, encrypt_secrets
 from app.core.db import get_db, utcnow
 from app.core.security import actor, require
 from app.engines import bootstrap, reporting
-from app.integrations.base import all_connector_classes, get_connector_class
+from app.integrations.base import all_connector_classes, get_connector_class, is_uploaded
 from app.models import (
     AssuranceResult,
     CollectionError,
@@ -123,10 +123,13 @@ def get_instance(iid: uuid.UUID, user: User = Depends(read), db: Session = Depen
     counts = dict(db.execute(select(SourceRecord.category, func.count()).where(SourceRecord.instance_id == iid, SourceRecord.missing_since.is_(None)).group_by(SourceRecord.category)).all())
     caps = db.execute(select(IntegrationCapability).where(IntegrationCapability.instance_id == iid).order_by(IntegrationCapability.key)).scalars().all()
     labels = {c.key: c.label for c in cls.categories} if cls else {}
+    by_upload = {c.key for c in cls.categories if c.uploaded} if cls else set()
     return _inst(
         i, display_name=cls.display_name if cls else i.type_key,
+        uploaded=bool(cls) and bool(cls.categories) and all(c.uploaded for c in cls.categories),
         schedules=[row(s, "id", "category", "interval_minutes", "full_every_hours", "enabled", "next_run_at", "last_full_at",
                        label=labels.get(s.category, s.category), records=counts.get(s.category, 0),
+                       uploaded=s.category in by_upload,
                        assurance_status=latest[s.category].status if s.category in latest else "not_collected",
                        last_success_at=latest[s.category].last_success_at.isoformat() if s.category in latest and latest[s.category].last_success_at else None)
                    for s in scheds],
@@ -215,6 +218,11 @@ def collect_now(iid: uuid.UUID, body: CollectIn, user: User = Depends(require("c
     cats = [c.key for c in cls.categories if body.category in (None, c.key)]
     if not cats:
         raise HTTPException(400, "unknown category")
+    if body.category and all(c.uploaded for c in cls.categories if c.key == body.category):
+        raise HTTPException(400, "this category is filled by uploading a file, not by a collection")
+    cats = [c.key for c in cls.categories if c.key in cats and not c.uploaded]
+    if not cats:
+        raise HTTPException(400, "this integration is filled by uploading a file, not by a collection")
     from app.worker.tasks import collect
     for c in cats:
         collect.apply_async(args=[str(iid), c], kwargs={"force_full": body.full, "trigger": "manual"})
@@ -231,6 +239,9 @@ class SchedulePatch(BaseModel):
 @router.patch("/schedules/{sid}", tags=["integrations"])
 def patch_schedule(sid: uuid.UUID, body: SchedulePatch, user: User = Depends(admin), db: Session = Depends(get_db)):
     s = get_or_404(db, CollectionSchedule, sid, "schedule")
+    inst = db.get(IntegrationInstance, s.instance_id)
+    if inst is not None and is_uploaded(inst.type_key, s.category):
+        raise HTTPException(400, "this category is filled by uploading a file; it has no schedule to change")
     before = row(s, "interval_minutes", "full_every_hours", "enabled")
     for k, v in body.model_dump(exclude_unset=True).items():
         setattr(s, k, v)

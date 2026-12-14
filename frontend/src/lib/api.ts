@@ -43,11 +43,12 @@ function messageFrom(detail: unknown, status: number): string {
 export async function request<T = any>(method: string, path: string, opts: { params?: Record<string, unknown>; body?: unknown; raw?: boolean } = {}): Promise<T> {
   const url = `/api${path}${opts.params ? toQuery(opts.params) : ""}`;
   const headers: Record<string, string> = { Accept: "application/json" };
-  if (opts.body !== undefined) headers["Content-Type"] = "application/json";
+  const form = typeof FormData !== "undefined" && opts.body instanceof FormData;  // the browser sets the multipart boundary itself
+  if (opts.body !== undefined && !form) headers["Content-Type"] = "application/json";
   if (!["GET", "HEAD"].includes(method) && csrfToken) headers["X-CSRF-Token"] = csrfToken;
   let resp: Response;
   try {
-    resp = await fetch(url, { method, headers, credentials: "same-origin", body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined });
+    resp = await fetch(url, { method, headers, credentials: "same-origin", body: opts.body === undefined ? undefined : form ? (opts.body as FormData) : JSON.stringify(opts.body) });
   } catch {
     throw new ApiError(0, "Cannot reach the OpsIQ server. Check your network connection.");
   }
@@ -76,6 +77,13 @@ export const api = {
   put: <T = any>(path: string, body?: unknown) => request<T>("PUT", path, { body: body ?? {} }),
   patch: <T = any>(path: string, body?: unknown) => request<T>("PATCH", path, { body: body ?? {} }),
   del: <T = any>(path: string) => request<T>("DELETE", path),
+  /** Send a file (multipart form). */
+  upload: <T = any>(path: string, file: File, fields: Record<string, string> = {}) => {
+    const body = new FormData();
+    body.append("file", file, file.name);
+    for (const [k, v] of Object.entries(fields)) body.append(k, v);
+    return request<T>("POST", path, { body });
+  },
 };
 
 /** Download a server-generated file (CSV/PDF) through the authenticated session. */

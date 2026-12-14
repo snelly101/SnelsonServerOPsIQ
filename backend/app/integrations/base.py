@@ -87,6 +87,12 @@ class DestinationNotAllowed(IntegrationError):
     error_class = "destination_not_allowed"
 
 
+class NoUpload(IntegrationError):
+    """An uploaded category was asked for before any file had been uploaded."""
+
+    error_class = "no_upload"
+
+
 class CapabilityUnsupported(IntegrationError):
     """Requested category cannot be collected from this product version / licence."""
 
@@ -126,6 +132,10 @@ class CategorySpec:
     # and when). The cursor is then progress, not an "everything since" marker: it is handed back on every
     # run - including the first after a restart and a manual "Collect now" - and no run is a full collection.
     works_in_rounds: bool = False
+    # The source has no API: an administrator uploads a file and the connector reads the rows kept from
+    # it. Such a category is never collected on a schedule or by "Collect now" - only when a file arrives -
+    # so a run always means new data, and its age is the age of the file.
+    uploaded: bool = False
 
 
 @dataclass
@@ -184,6 +194,31 @@ class CategoryResult:
     is_full: bool = True  # False = incremental delta; missing-record detection is skipped
     cursor: dict[str, Any] | None = None  # new incremental state, stored only if the run commits
     warnings: list[str] = field(default_factory=list)
+
+
+class UploadRejected(Exception):
+    """The uploaded file cannot be used. The message is shown to the person who uploaded it."""
+
+
+@dataclass
+class ParsedUpload:
+    """What a connector read from an uploaded file. Only these rows are kept - never the file."""
+
+    rows: list[dict[str, Any]]
+    columns: list[str]  # the columns found in the file, as written there
+    data_rows: int  # rows in the file that held anything at all
+    warnings: list[str] = field(default_factory=list)
+
+
+@dataclass
+class UploadedData:
+    """The latest upload for a category, handed to the connector by the collection engine."""
+
+    rows: list[dict[str, Any]]
+    data_rows: int
+    filename: str
+    uploaded_at: datetime
+    uploaded_by: str = ""
 
 
 @dataclass
@@ -295,12 +330,15 @@ class Connector(abc.ABC):
     default_checks: ClassVar[tuple[dict, ...]] = ()
     docs_verified: ClassVar[str] = ""  # which vendor docs/version the implementation was checked against
     live_validated: ClassVar[bool] = False  # only True once exercised against a real system
+    # Settings every connector inherits that mean nothing for this one (a file has no TLS to verify).
+    hidden_config_fields: ClassVar[tuple[str, ...]] = ()
 
     def __init__(self, config: BaseConfig, secrets: dict[str, str], http: Any, instance_name: str = ""):
         self.config = config
         self.secrets = secrets
         self.http = http  # app.integrations.http.GuardedClient
         self.instance_name = instance_name
+        self.upload: UploadedData | None = None  # set by the collection engine for an uploaded category
 
     # -- required ------------------------------------------------------------
     def allowed_hosts(self) -> list[str]:
@@ -322,6 +360,17 @@ class Connector(abc.ABC):
     # -- optional ------------------------------------------------------------
     async def discover_capabilities(self) -> list[Capability]:
         return list(self.capability_matrix)
+
+    @classmethod
+    def parse_upload(cls, category: str, filename: str, content: bytes, config: BaseConfig) -> ParsedUpload:
+        """Read an uploaded file for an ``uploaded`` category. Raise UploadRejected with a message for
+        the person uploading when the file cannot be used. Keep only what the product needs."""
+        raise UploadRejected("This integration does not take file uploads.")
+
+    @classmethod
+    def upload_stale_after_minutes(cls, category: str, config: dict[str, Any]) -> int | None:
+        """How old the latest file of an ``uploaded`` category may be before its data counts as stale."""
+        return None
 
     async def close(self) -> None:  # release sessions (e.g. vSphere logout)
         return None
@@ -348,6 +397,19 @@ def get_connector_class(type_key: str) -> type[Connector]:
 def all_connector_classes() -> dict[str, type[Connector]]:
     load_connectors()
     return dict(_REGISTRY)
+
+
+def is_uploaded(type_key: str, category: str) -> bool:
+    """Is this category fed by a file upload instead of a collection from the source's API?"""
+    cls = all_connector_classes().get(type_key)
+    return bool(cls) and any(c.key == category and c.uploaded for c in cls.categories)
+
+
+def upload_stale_minutes(type_key: str, category: str, config: dict[str, Any] | None) -> int | None:
+    """For an uploaded category: how old its latest file may be before the data counts as stale."""
+    if not is_uploaded(type_key, category):
+        return None
+    return all_connector_classes()[type_key].upload_stale_after_minutes(category, config or {})
 
 
 _loaded = False

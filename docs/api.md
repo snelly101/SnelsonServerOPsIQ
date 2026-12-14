@@ -66,6 +66,7 @@ Other record parameters: `integration_type`, `instance_id`, `kind`, `category`, 
 | Reports | `/reports`, `/reports/generate`, `/reports/{id}`, `/reports/{id}/pdf`, `/reports/{id}/csv`, `/reports/{id}/corrections`, `/report-schedules` |
 | Assets and correlation | `/assets`, `/assets/coverage`, `/assets/duplicates`, `/assets/{id}`, `/assets/{id}/merge`, `/records/{id}/link`, `/split`, `/match-exclusion`, `/correlation/decisions` (+ `confirm`, `reject`, `revert`), `/correlation/rules`, `/correlation/dry-run`, `/correlation/apply`, `/correlation/precedence`, `/inventory/changes` |
 | Security screens | `/security/trend-agents`, `/security/trend-components`, `/security/trend-vulnerabilities/by-device` (one row per device with a high-risk CVE, for a device class), `/security/trend-vulnerabilities` (one row per CVE), `/security/trend-vulnerabilities/devices` (one row per device and CVE; `record_id=` for one device, `cve_id=` for one CVE) |
+| Asset list | `/integrations/{id}/uploads` (POST a workbook for an integration with no API; GET its upload history), `/asset-register/comparison` (devices not in all three of the asset list, Entra ID and Intune), `/asset-register/stock` (in store and in transit, by type against place), `/asset-register/stock/items` |
 | Notifications | `/notifications/channels` (+ `/test`), `/notifications/rules`, `/notifications/deliveries` |
 | Maintenance and exclusions | `/maintenance-windows`, `/exclusions` |
 | Administration | `/users`, `/role-mappings`, `/retention`, `/settings`, `/app-health` |

@@ -194,9 +194,15 @@ def freshness_sweep(s: Session, now: datetime | None = None) -> int:
             continue
         ref = last_ok or latest.evaluated_at
         from app.engines.checks import freshness_limit
-        limit = freshness_limit(sched.interval_minutes, inst.stale_after_minutes)  # relative to the schedule
+        from app.integrations.base import upload_stale_minutes
+        by_upload = upload_stale_minutes(inst.type_key, sched.category, inst.config)
+        # an uploaded category is as old as its latest file; anything else is relative to its schedule
+        limit = by_upload or freshness_limit(sched.interval_minutes, inst.stale_after_minutes)
         if now - ref > timedelta(minutes=limit):
             age = int((now - ref).total_seconds() // 60)
+            why = (f"the latest file was uploaded {age // 1440} days ago (a new one is expected every {limit // 1440} days)"
+                   if by_upload else f"last usable collection was {age} minutes ago "
+                                     f"(threshold {limit}; collected every {sched.interval_minutes} minutes)")
             _store(s, AssuranceResult(
                 run_id=latest.run_id, instance_id=inst.id, category=sched.category, evaluated_at=now, status="stale",
                 expected_count=latest.expected_count, expected_basis=latest.expected_basis,
@@ -204,9 +210,7 @@ def freshness_sweep(s: Session, now: datetime | None = None) -> int:
                 processed_count=latest.processed_count, persisted_count=latest.persisted_count,
                 evaluated_count=latest.evaluated_count, excluded_count=latest.excluded_count,
                 previous_count=latest.previous_count, pct_change=latest.pct_change, last_success_at=last_ok,
-                exceptions=[{"code": "stale", "message": f"last usable collection was {age} minutes ago "
-                             f"(threshold {limit}; collected every {sched.interval_minutes} minutes)"
-                             f"{'' if inst.enabled else '; integration is disabled'}"}],
+                exceptions=[{"code": "stale", "message": f"{why}{'' if inst.enabled else '; integration is disabled'}"}],
                 evidence={"previous_status": latest.status, "previous_result_id": latest.id}))
             if inst.enabled:
                 from app.engines import notifications

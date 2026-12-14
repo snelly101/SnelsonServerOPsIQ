@@ -8,7 +8,7 @@ import { Route, Routes } from "react-router-dom";
 import { ALL_NAV_ITEMS } from "./nav";
 import { AssetDetail, Correlation, Duplicates, Inventory, InventoryChanges, Unmatched } from "./pages/assets";
 import {
-  BackupPage, EndpointProtectionPage, EntraPage, FirewallsPage, IntunePage, IosDevices, M365Page, NetworkPage, NinjaOnePage, RecordDetail, SecurityCoverage,
+  AssetListPage, BackupPage, EndpointProtectionPage, EntraPage, FirewallsPage, IntunePage, IosDevices, M365Page, NetworkPage, NinjaOnePage, RecordDetail, SecurityCoverage,
   SecurityOverview, StoragePage, TintriPage, TrendPage, VmwarePage, VulnerabilitiesPage, WindowsDevices,
 } from "./pages/domain";
 import { DailyAssurance } from "./pages/DailyAssurance";
@@ -41,6 +41,7 @@ export const PAGES: Record<string, ReactNode> = {
   "/security/coverage": <SecurityCoverage />,
   "/workplace/intune": <IntunePage />,
   "/workplace/entra": <EntraPage />,
+  "/workplace/asset-list": <AssetListPage />,
   "/workplace/microsoft-365": <M365Page />,
   "/workplace/ninjaone": <NinjaOnePage />,
   "/workplace/windows-devices": <WindowsDevices />,

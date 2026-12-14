@@ -4,7 +4,7 @@
  * `permission` hides the item for roles that cannot use it (the backend still enforces access).
  */
 import {
-  Activity, AppWindow, BadgeCheck, BellRing, Boxes, Building2, CalendarClock, ClipboardCheck, Cloud, Combine, Copy, Database, FileBarChart, FileClock,
+  Activity, AppWindow, BadgeCheck, BellRing, Boxes, Building2, CalendarClock, ClipboardCheck, ClipboardList, Cloud, Combine, Copy, Database, FileBarChart, FileClock,
   Fingerprint, Flame, GitCompare, HardDrive, HeartPulse, History, Laptop, LayoutDashboard, LibraryBig, ListChecks, MonitorSmartphone, Network, Plug,
   Radar, ScrollText, Server, Settings, Shield, ShieldCheck, SlidersHorizontal, Smartphone, TrendingUp, TriangleAlert, Unlink, Users, Wrench, type LucideIcon,
 } from "lucide-react";
@@ -45,6 +45,7 @@ export const NAV: NavGroup[] = [
   { id: "workplace", label: "Modern Workplace", items: [
     { id: "intune", label: "Microsoft Intune", path: "/workplace/intune", icon: MonitorSmartphone },
     { id: "entra", label: "Microsoft Entra ID", path: "/workplace/entra", icon: Building2 },
+    { id: "asset-list", label: "Asset List", path: "/workplace/asset-list", icon: ClipboardList, keywords: "assets register spreadsheet upload entra intune in store in transit stock" },
     { id: "m365", label: "Microsoft 365", path: "/workplace/microsoft-365", icon: Cloud },
     { id: "ninjaone", label: "NinjaOne", path: "/workplace/ninjaone", icon: AppWindow },
     { id: "windows", label: "Windows Devices", path: "/workplace/windows-devices", icon: Laptop },

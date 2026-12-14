@@ -60,14 +60,20 @@ read = require("read")
 def meta(user: User = Depends(read)):
     types = []
     for key, cls in sorted(all_connector_classes().items()):
+        schema = cls.config_model.model_json_schema()
+        if cls.hidden_config_fields:  # inherited settings that mean nothing for this connector
+            schema = {**schema, "properties": {k: v for k, v in schema.get("properties", {}).items()
+                                               if k not in cls.hidden_config_fields}}
         types.append({
             "type_key": key, "display_name": cls.display_name, "vendor": cls.vendor, "description": cls.description,
-            "nav_group": cls.nav_group, "config_schema": cls.config_model.model_json_schema(),
+            "nav_group": cls.nav_group, "config_schema": schema,
             "secret_fields": list(cls.secret_fields), "docs_verified": cls.docs_verified,
             "live_validated": cls.live_validated,
+            # filled by uploading a file: nothing to connect to, test or schedule
+            "uploaded": bool(cls.categories) and all(c.uploaded for c in cls.categories),
             "categories": [{"key": c.key, "label": c.label, "kinds": list(c.kinds), "is_inventory": c.is_inventory,
                             "default_interval_minutes": c.default_interval_minutes,
-                            "supports_incremental": c.supports_incremental} for c in cls.categories],
+                            "supports_incremental": c.supports_incremental, "uploaded": c.uploaded} for c in cls.categories],
             "capabilities": [{"key": c.key, "label": c.label, "status": c.status.value, "note": c.note}
                              for c in cls.capability_matrix],
         })

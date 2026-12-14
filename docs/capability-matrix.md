@@ -30,6 +30,7 @@ was (or could not be) checked against.
 
 | Integration | Type key | Categories | Capabilities | Default checks | Live validated |
 |---|---|---|---|---|---|
+| Assets | `asset_register` | 1 | 2 | 0 | yes |
 | Fortinet FortiGate | `fortinet_fortigate` | 9 | 15 | 12 | no |
 | Microsoft 365 | `microsoft_365` | 4 | 6 | 7 | no |
 | Microsoft Entra ID | `microsoft_entra` | 8 | 10 | 8 | no |
@@ -40,6 +41,26 @@ was (or could not be) checked against.
 | Veeam Backup & Replication | `veeam_vbr` | 8 | 12 | 13 | no |
 | VMware vCenter | `vmware_vcenter` | 7 | 10 | 36 | no |
 | WatchGuard Cloud | `watchguard_cloud` | 1 | 11 | 2 | no |
+
+## Assets (`asset_register`)
+
+- **Vendor:** Asset list (file upload)
+- **Documentation checked:** Built against the asset system's Excel export (sheet 'Assets': Name, Type, Sub type, With, Job title, Location, Status, Compliance).
+- **Live validated:** yes
+- **Default checks shipped:** 0
+
+### Data categories
+
+| Category | Label | Record kinds | Inventory | Incremental | Default interval (min) |
+|---|---|---|---|---|---|
+| `assets` | Asset list | `asset` | no | no | by file upload |
+
+### Capabilities
+
+| Capability | Status | Note |
+|---|---|---|
+| Asset list from an uploaded workbook (`assets.list`) | `supported` | Read from the .xlsx file an administrator uploads. The list is only as current as the latest upload; its age is shown wherever it is used. |
+| Automatic collection from the asset system (`assets.api`) | `unsupported` | The asset system offers no API. |
 
 ## Fortinet FortiGate (`fortinet_fortigate`)
 

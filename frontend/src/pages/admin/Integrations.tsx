@@ -110,8 +110,8 @@ function AddWizard({ types, onClose, onCreated }: { types: any[]; onClose: () =>
             </p>
           )}
           <Field label="Instance name" required hint="Shown throughout OpsIQ, e.g. “vCenter – Production”" error={errors.name}>{(id) => <Input id={id} value={name} onChange={(e) => setName(e.target.value)} autoFocus />}</Field>
-          <section><h3 className="label mb-2">Connection settings</h3><SchemaForm schema={type.config_schema} value={config} onChange={setConfig} errors={errors} /></section>
-          <section>
+          <section><h3 className="label mb-2">{type.uploaded ? "Settings" : "Connection settings"}</h3><SchemaForm schema={type.config_schema} value={config} onChange={setConfig} errors={errors} /></section>
+          {type.uploaded ? <p className="rounded border border-border bg-muted/40 px-3 py-2 text-xs text-fg-muted">This source has no API: there is nothing to connect to and no credentials. After adding it, upload its exported file on the next screen.</p> : <section>
             <h3 className="label mb-2">Credentials (write-only)</h3>
             {type.secret_fields.length === 0 ? <p className="text-sm text-fg-muted">This integration needs no credentials.</p> : (
               <div className="space-y-3">
@@ -121,8 +121,8 @@ function AddWizard({ types, onClose, onCreated }: { types: any[]; onClose: () =>
                 ))}
               </div>
             )}
-          </section>
-          <Toggle label="Enable scheduled collection immediately" checked={enabled} onChange={setEnabled} hint="Default frequency is every 15 minutes per data category; adjust on the next screen." />
+          </section>}
+          {!type.uploaded && <Toggle label="Enable scheduled collection immediately" checked={enabled} onChange={setEnabled} hint="Default frequency is every 15 minutes per data category; adjust on the next screen." />}
           {error && <p role="alert" className="rounded border border-crit/30 bg-crit-soft px-2.5 py-1.5 text-xs text-crit">{error}</p>}
         </div>
       )}

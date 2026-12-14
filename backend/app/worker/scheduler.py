@@ -16,6 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.core.db import session_scope, utcnow
+from app.integrations.base import is_uploaded
 from app.models import CollectionSchedule, IntegrationInstance, JobFailure, SystemSetting
 
 log = structlog.get_logger("scheduler")
@@ -31,6 +32,11 @@ def dispatch_due_collections(now: datetime, enqueue: Callable[[str, str, bool], 
                     (CollectionSchedule.next_run_at.is_(None)) | (CollectionSchedule.next_run_at <= now))
              .with_for_update(of=CollectionSchedule, skip_locked=True))
         for sched, inst in s.execute(q):
+            if is_uploaded(inst.type_key, sched.category):
+                # data arrives when a file is uploaded: re-reading the same file on a timer would make old
+                # data look freshly collected
+                sched.enabled, sched.next_run_at = False, None
+                continue
             # small jitter spreads load; overlap is still prevented by the per-category lock
             sched.next_run_at = now + timedelta(minutes=sched.interval_minutes, seconds=random.uniform(0, 20))  # noqa: S311
             enqueue(str(inst.id), sched.category, False)

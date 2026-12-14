@@ -39,6 +39,7 @@ from app.integrations.base import (
     Connector,
     IntegrationError,
     Record,
+    UploadedData,
     get_connector_class,
     vmware_bios_uuid_from_serial,
 )
@@ -48,6 +49,7 @@ from app.models import (
     CollectionRun,
     CollectionSchedule,
     IntegrationInstance,
+    IntegrationUpload,
     MetricObservation,
     RecordRelationship,
     SourceRecord,
@@ -84,6 +86,18 @@ def build_connector(inst: IntegrationInstance, transport: Any = None) -> tuple[C
     )
     conn.http = client
     return conn, client
+
+
+def latest_upload(s: Session, instance_id: uuid.UUID, category: str) -> UploadedData | None:
+    """The rows of the newest file uploaded for this category, or None when nothing has been uploaded."""
+    up = s.execute(select(IntegrationUpload).where(
+        IntegrationUpload.instance_id == instance_id, IntegrationUpload.category == category,
+        IntegrationUpload.superseded_at.is_(None), IntegrationUpload.rows.is_not(None))
+        .order_by(IntegrationUpload.uploaded_at.desc()).limit(1)).scalar_one_or_none()
+    if up is None:
+        return None
+    return UploadedData(rows=list(up.rows or []), data_rows=up.data_rows, filename=up.filename,
+                        uploaded_at=up.uploaded_at, uploaded_by=up.uploaded_by_name)
 
 
 def _category(cls: type[Connector], key: str) -> CategorySpec:
@@ -307,6 +321,8 @@ def _run_locked(instance_id, category, trigger, force_full, transport, postproce
         timeout = float(inst.timeout_seconds)
         try:
             conn, client = build_connector(inst, transport)
+            if spec.uploaded:
+                conn.upload = latest_upload(s, instance_id, category)
         except Exception as e:  # noqa: BLE001 - config/credential problems are a failed run, not a crash
             run.status, run.stage = "failed", "configure"
             run.error_class, run.error_message = "configuration_error", _safe_msg(e)

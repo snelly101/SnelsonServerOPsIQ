@@ -397,10 +397,14 @@ def data_condition(s: Session, instance: IntegrationInstance, category: str, fre
         if last is not None and last.status == "failed":
             why = f"collection is failing: {last.error_class}: {last.error_message}"
         return "never", None, last, why
-    limit = freshness_limit(schedule_interval(s, instance.id, category), freshness_minutes)
+    from app.integrations.base import upload_stale_minutes
+    by_upload = upload_stale_minutes(instance.type_key, category, instance.config)
+    # an uploaded category is as old as its latest file, whatever limit the caller works to
+    limit = by_upload or freshness_limit(schedule_interval(s, instance.id, category), freshness_minutes)
     age = (now - (usable.finished_at or usable.started_at)).total_seconds() / 60
     if age > limit:
-        why = f"last successful collection was {int(age)} minutes ago (limit {limit})"
+        why = (f"the latest file was uploaded {int(age // 1440)} days ago (a new one is expected every {limit // 1440} days)"
+               if by_upload else f"last successful collection was {int(age)} minutes ago (limit {limit})")
         if last is not None and last.status == "failed":
             why += f"; latest attempt failed: {last.error_class}"
         return "stale", usable, last, why

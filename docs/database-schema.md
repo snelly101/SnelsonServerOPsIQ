@@ -22,6 +22,7 @@ not a table.
 | `integration_instances` | One configured connection (many per type) | `type_key` (indexed), `name` (unique), `config` (non-secret), `secrets_encrypted`, `secrets_fields` (names only), `timeout_seconds`, `stale_after_minutes`, `expected_counts`, `count_change_tolerance_pct`, `deleted_at` (soft delete) |
 | `integration_capabilities` | Per-instance discovered capability status | unique (`instance_id`, `key`) |
 | `collection_schedules` | Interval, next run, incremental cursor per instance + category | unique (`instance_id`, `category`); `next_run_at` indexed |
+| `integration_uploads` | A file uploaded for an integration with no API: who, when, file name and hash, the columns found, and the rows read from it (`rows`, cleared when a newer upload replaces it). The file itself is never stored | `instance_id` indexed; migration `0003` |
 | `collection_runs` | One row per attempt with every statistic used by assurance | index (`instance_id`, `category`, `started_at`), `status` |
 | `collection_errors` | Run failures and each rejected / skipped / duplicate record | `run_id`, `instance_id` indexed |
 

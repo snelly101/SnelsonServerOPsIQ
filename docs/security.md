@@ -120,6 +120,21 @@ The allowlist check resolves DNS before the request; the HTTP library resolves a
 connecting. A hostile DNS server for an allowlisted name could exploit that gap (DNS
 rebinding). Use trusted internal DNS.
 
+## Uploaded files
+
+One integration (Assets) has no API and is fed by an Excel workbook an administrator uploads
+(`POST /api/integrations/{id}/uploads`, `integrations.write`, CSRF-protected like every other
+change, audited as `integration.upload` with the file name, size and SHA-256).
+
+* The file is read in memory and discarded: only the rows the product needs are kept, and who an
+  asset is with is not kept unless an administrator switches that on. Job titles are never kept.
+* Size is limited twice (nginx 26 MB on that one path, the API 25 MB); a workbook that unpacks to
+  more than 300 MB, has more than 200,000 rows or is not a readable `.xlsx` is refused and
+  changes nothing. XML is parsed with `defusedxml`; formulas are never evaluated (cached values
+  only); the file name is never used as a path.
+* Values from the workbook that later appear in a CSV export go through the same formula-injection
+  guard as every other export.
+
 ## Credential handling
 
 * Encrypted with Fernet under keys from `OPSIQ_CREDENTIAL_KEYS` (Docker secret file), never

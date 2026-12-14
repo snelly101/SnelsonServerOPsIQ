@@ -122,6 +122,31 @@ class IntegrationInstance(Base):
     deleted_at: Mapped[datetime | None] = mapped_column(TS)
 
 
+class IntegrationUpload(Base):
+    """A file an administrator uploaded for a source that has no API. The file itself is never kept:
+    only the rows the connector read from it, and only for the latest upload of each category - the
+    rows of an older upload are cleared when a newer one arrives, leaving its details as history."""
+
+    __tablename__ = "integration_uploads"
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    instance_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("integration_instances.id", ondelete="CASCADE"), index=True
+    )
+    category: Mapped[str] = mapped_column(String(64))
+    filename: Mapped[str] = mapped_column(String(255))
+    sha256: Mapped[str] = mapped_column(String(64))
+    size_bytes: Mapped[int] = mapped_column(Integer)
+    uploaded_at: Mapped[datetime] = _now()
+    uploaded_by_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    uploaded_by_name: Mapped[str] = mapped_column(String(255), default="")
+    data_rows: Mapped[int] = mapped_column(Integer, default=0)  # rows in the file that held anything
+    row_count: Mapped[int] = mapped_column(Integer, default=0)  # rows kept
+    columns: Mapped[list] = _json("[]")
+    warnings: Mapped[list] = _json("[]")
+    rows: Mapped[Any] = mapped_column(JSONB, nullable=True)  # null once a newer upload has replaced this one
+    superseded_at: Mapped[datetime | None] = mapped_column(TS)
+
+
 class IntegrationCapability(Base):
     __tablename__ = "integration_capabilities"
     id: Mapped[uuid.UUID] = _uuid_pk()

@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { KeyRound, Play, PlugZap, Power, RefreshCw, Trash2, TriangleAlert } from "lucide-react";
-import { useEffect, useState } from "react";
+import { KeyRound, Play, PlugZap, Power, RefreshCw, Trash2, TriangleAlert, Upload } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { DataTable } from "@/components/table/DataTable";
 import { Button } from "@/components/ui/button";
@@ -40,11 +40,11 @@ export function IntegrationDetail() {
   return (
     <>
       <PageHeader title={i.name}
-        description={<>{i.display_name} · {i.enabled ? "collection enabled" : <span className="text-warn font-medium">collection disabled — existing issues are kept and its data will become stale</span>} · <Link className="text-accent hover:underline" to="/admin/integrations">All integrations</Link></>}
+        description={<>{i.display_name} · {i.enabled ? (i.uploaded ? "filled by file upload" : "collection enabled") : <span className="text-warn font-medium">{i.uploaded ? "disabled — its data is not used and will be reported as not collected" : "collection disabled — existing issues are kept and its data will become stale"}</span>} · <Link className="text-accent hover:underline" to="/admin/integrations">All integrations</Link></>}
         actions={<>
-          {admin && <Button onClick={test} loading={act.busy}><PlugZap />Test connection</Button>}
-          {can("collect.trigger") && <Button onClick={() => collect(null)} disabled={act.busy}><Play />Collect now</Button>}
-          {admin && <Button onClick={() => setRotate(true)}><KeyRound />Rotate credentials</Button>}
+          {admin && !i.uploaded && <Button onClick={test} loading={act.busy}><PlugZap />Test connection</Button>}
+          {can("collect.trigger") && !i.uploaded && <Button onClick={() => collect(null)} disabled={act.busy}><Play />Collect now</Button>}
+          {admin && (type?.secret_fields?.length ?? 1) > 0 && <Button onClick={() => setRotate(true)}><KeyRound />Rotate credentials</Button>}
           {admin && <Button onClick={() => act.run(() => api.patch(`/integrations/${id}`, { enabled: !i.enabled }), i.enabled ? "Integration disabled" : "Integration enabled", inv)}><Power />{i.enabled ? "Disable" : "Enable"}</Button>}
           {admin && <Button variant="ghost" aria-label="Delete integration" onClick={() => setDel(true)}><Trash2 /></Button>}
         </>} />
@@ -57,22 +57,24 @@ export function IntegrationDetail() {
       )}
       {i.config?.verify_tls === false && <p role="status" className="mb-3 rounded-md border border-warn/40 bg-warn-soft px-3.5 py-2 text-xs text-warn">Warning: TLS certificate verification is switched off for this instance, so OpsIQ does not check that it is talking to the genuine server. Collection and data assurance results are not affected. To remove this warning, add the server’s certificate or your enterprise CA to the CA bundle and switch verification back on.</p>}
 
+      {i.uploaded && <UploadCard id={id!} admin={admin} schedules={i.schedules} expectDays={i.config?.expect_new_file_every_days} />}
+
       <Tabs defaultValue="collection">
         <TabsList><TabsTrigger value="collection">Collection</TabsTrigger><TabsTrigger value="settings">Settings</TabsTrigger><TabsTrigger value="capabilities">Capabilities</TabsTrigger><TabsTrigger value="runs">Recent runs</TabsTrigger></TabsList>
         <TabsContent value="collection">
           <Card>
-            <CardHeader title="Data categories and schedules" description="Each category is collected independently; a slow or failing category does not affect the others. Overlapping runs of the same category are prevented." />
+            <CardHeader title="Data categories and schedules" description={i.uploaded ? "This integration has no schedule: its data arrives when a file is uploaded, and each upload is recorded as a run under Recent runs." : "Each category is collected independently; a slow or failing category does not affect the others. Overlapping runs of the same category are prevented."} />
             <SimpleTable<any> rows={i.schedules} rowKey={(s) => s.id} empty="This connector declares no data categories."
               cols={[
                 { header: "Category", cell: (s) => <><span className="font-medium">{s.label}</span><span className="block text-xs text-fg-subtle font-mono">{s.category}</span></> },
                 { header: "Records", align: "right", cell: (s) => formatNumber(s.records) },
                 { header: "Data assurance", cell: (s) => <AssuranceBadge status={s.assurance_status} short /> },
                 { header: "Last success", cell: (s) => <RelativeTime value={s.last_success_at} /> },
-                { header: "Every (min)", cell: (s) => <NumCell disabled={!admin} value={s.interval_minutes} min={1} max={10080} label={`Interval for ${s.label}`} onSave={(v) => act.run(() => api.patch(`/schedules/${s.id}`, { interval_minutes: v }), "Schedule updated", ["/integrations"])} /> },
-                { header: "Full reconcile (h)", cell: (s) => <NumCell disabled={!admin} value={s.full_every_hours} min={1} max={720} label={`Full reconciliation interval for ${s.label}`} onSave={(v) => act.run(() => api.patch(`/schedules/${s.id}`, { full_every_hours: v }), "Schedule updated", ["/integrations"])} /> },
-                { header: "Scheduled", cell: (s) => <Toggle label={s.enabled ? "On" : "Off"} disabled={!admin} checked={s.enabled} onChange={(v) => act.run(() => api.patch(`/schedules/${s.id}`, { enabled: v }), "Schedule updated", ["/integrations"])} /> },
-                { header: "Next run", cell: (s) => s.enabled && i.enabled ? <RelativeTime value={s.next_run_at} empty="pending" /> : <span className="text-fg-subtle">—</span> },
-                { header: "", align: "right", cell: (s) => can("collect.trigger") && <Button size="sm" disabled={act.busy} onClick={() => collect(s.category)}><RefreshCw />Collect</Button> },
+                { header: "Every (min)", cell: (s) => s.uploaded ? <span className="text-xs text-fg-subtle">by upload</span> : <NumCell disabled={!admin} value={s.interval_minutes} min={1} max={10080} label={`Interval for ${s.label}`} onSave={(v) => act.run(() => api.patch(`/schedules/${s.id}`, { interval_minutes: v }), "Schedule updated", ["/integrations"])} /> },
+                { header: "Full reconcile (h)", cell: (s) => s.uploaded ? <span className="text-fg-subtle">—</span> : <NumCell disabled={!admin} value={s.full_every_hours} min={1} max={720} label={`Full reconciliation interval for ${s.label}`} onSave={(v) => act.run(() => api.patch(`/schedules/${s.id}`, { full_every_hours: v }), "Schedule updated", ["/integrations"])} /> },
+                { header: "Scheduled", cell: (s) => s.uploaded ? <span className="text-fg-subtle">—</span> : <Toggle label={s.enabled ? "On" : "Off"} disabled={!admin} checked={s.enabled} onChange={(v) => act.run(() => api.patch(`/schedules/${s.id}`, { enabled: v }), "Schedule updated", ["/integrations"])} /> },
+                { header: "Next run", cell: (s) => s.uploaded ? <span className="text-fg-subtle">—</span> : s.enabled && i.enabled ? <RelativeTime value={s.next_run_at} empty="pending" /> : <span className="text-fg-subtle">—</span> },
+                { header: "", align: "right", cell: (s) => can("collect.trigger") && !s.uploaded && <Button size="sm" disabled={act.busy} onClick={() => collect(s.category)}><RefreshCw />Collect</Button> },
               ]} />
           </Card>
         </TabsContent>
@@ -93,7 +95,7 @@ export function IntegrationDetail() {
           <DataTable tableId="integration-runs" endpoint="/runs" baseParams={{ instance_id: id }} rowKey={(r: any) => r.id} columns={runColumns.filter((c) => c.id !== "instance")}
             defaultSort="-started_at" exportName={false} onRowClick={(r: any) => nav(`/admin/integrations/runs/${r.id}`)} refetchInterval={20_000}
             quickFilters={[{ id: "failed", label: "Failed attempts", filters: { status: "failed,abandoned" } }, { id: "partial", label: "Incomplete", filters: { status: "partial" } }]}
-            emptyTitle="No collection has run for this instance yet" emptyBody="Use “Collect now”, or wait for the scheduler. Until a collection succeeds, its checks are unknown — never healthy." />
+            emptyTitle={i.uploaded ? "No file has been uploaded yet" : "No collection has run for this instance yet"} emptyBody={i.uploaded ? "Upload the file above. Each upload appears here as a run, with the rows that were read and any that could not be used." : "Use “Collect now”, or wait for the scheduler. Until a collection succeeds, its checks are unknown — never healthy."} />
         </TabsContent>
       </Tabs>
 
@@ -104,6 +106,71 @@ export function IntegrationDetail() {
         <p>Collection stops and the stored credentials are destroyed. Collected history and issues are retained — open issues are <strong>not</strong> resolved by removing an integration.</p>
       </ConfirmDialog>
     </>
+  );
+}
+
+interface UploadInfo { id: string; category: string; filename: string; size_bytes: number; uploaded_at: string; uploaded_by_name: string; data_rows: number; row_count: number; columns: string[]; warnings: string[]; current: boolean }
+
+/** For an integration with no API: choose the exported file, upload it, and see what was read from it. */
+function UploadCard({ id, admin, schedules, expectDays }: { id: string; admin: boolean; schedules: any[]; expectDays?: number }) {
+  const qc = useQueryClient();
+  const input = useRef<HTMLInputElement>(null);
+  const [file, setFile] = useState<File | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [done, setDone] = useState<{ upload: UploadInfo; rows_with_a_problem: number } | null>(null);
+  const q = useQuery<UploadInfo[]>({ queryKey: ["/integrations", id, "uploads"], queryFn: () => api.get(`/integrations/${id}/uploads`), refetchInterval: 30_000 });
+  const latest = q.data?.find((u) => u.current);
+  const records = schedules.reduce((a: number, s: any) => a + (s.uploaded ? s.records : 0), 0);
+  const send = async () => {
+    if (!file) return;
+    setBusy(true); setError(""); setDone(null);
+    try {
+      const r = await api.upload<{ upload: UploadInfo; rows_with_a_problem: number }>(`/integrations/${id}/uploads`, file);
+      setDone(r); setFile(null);
+      if (input.current) input.current.value = "";
+      await Promise.all(["/integrations", "/runs", "/asset-register/comparison", "/asset-register/stock"].map((k) => qc.invalidateQueries({ queryKey: [k] })));
+    } catch (e) {
+      setError(e instanceof ApiError && e.status === 413 ? "The file is too large to upload. Nothing was changed." : (e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Card className="mb-3">
+      <CardHeader title="Upload the latest file" description={`This source has no API. Export its list as an Excel workbook (.xlsx) and upload it here whenever you want OpsIQ to work from up-to-date information${expectDays ? `; it is reported as stale when the latest file is more than ${expectDays} day${expectDays === 1 ? "" : "s"} old` : ""}. The file itself is not kept - only the rows read from it.`} />
+      <div className="space-y-3 p-3.5">
+        {admin ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <input ref={input} type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" aria-label="File to upload" className="text-sm file:mr-3 file:rounded file:border file:border-border file:bg-muted file:px-2.5 file:py-1.5 file:text-sm"
+              onChange={(e) => { setFile(e.target.files?.[0] ?? null); setError(""); setDone(null); }} />
+            <Button variant="primary" onClick={send} loading={busy} disabled={!file}><Upload />Upload and apply</Button>
+          </div>
+        ) : <p className="text-sm text-fg-muted">Uploading a file needs the integrations.write permission.</p>}
+        {error && <p role="alert" className="rounded border border-crit/30 bg-crit-soft px-2.5 py-1.5 text-xs text-crit">{error}</p>}
+        {done && (
+          <div role="status" className="rounded border border-ok/30 bg-ok-soft px-2.5 py-2 text-xs">
+            <p><span className="font-semibold text-ok">Uploaded.</span> {formatNumber(done.upload.row_count)} row{done.upload.row_count === 1 ? "" : "s"} read from {done.upload.filename}{done.rows_with_a_problem > 0 ? <>; <span className="font-medium text-warn">{formatNumber(done.rows_with_a_problem)} could not be used</span> (listed on the run under Recent runs)</> : ""}. A worker is applying them now; the screens update when it has finished.</p>
+          </div>
+        )}
+        {q.isLoading ? <Skeleton className="h-12" /> : latest ? (
+          <>
+            <KeyValue items={[
+              ["Current file", latest.filename],
+              ["Uploaded", <>{formatDateTime(latest.uploaded_at)} (<RelativeTime value={latest.uploaded_at} />){latest.uploaded_by_name ? ` by ${latest.uploaded_by_name}` : ""}</>],
+              ["Rows read", <>{formatNumber(latest.row_count)} of {formatNumber(latest.data_rows)} in the file · {formatNumber(records)} stored</>],
+              ["Columns found", latest.columns.join(", ")],
+            ]} />
+            {latest.warnings.length > 0 && <ul className="list-disc space-y-0.5 pl-5 text-xs text-fg-muted">{latest.warnings.map((w) => <li key={w}>{w}</li>)}</ul>}
+            {(q.data?.length ?? 0) > 1 && (
+              <details className="text-xs text-fg-muted"><summary className="cursor-pointer">Earlier uploads ({q.data!.length - 1})</summary>
+                <ul className="mt-1 space-y-0.5 pl-4">{q.data!.filter((u) => !u.current).map((u) => <li key={u.id}>{formatDateTime(u.uploaded_at)} · {u.filename} · {formatNumber(u.row_count)} rows{u.uploaded_by_name ? ` · ${u.uploaded_by_name}` : ""}</li>)}</ul>
+              </details>
+            )}
+          </>
+        ) : <p className="rounded border border-warn/40 bg-warn-soft px-2.5 py-1.5 text-xs text-warn">No file has been uploaded yet. Until one is, everything built on this integration shows “nothing to compare” - never a clean result.</p>}
+      </div>
+    </Card>
   );
 }
 
@@ -142,7 +209,7 @@ function SettingsForm({ inst, schema, admin }: { inst: any; schema: any; admin: 
   return (
     <div className="grid gap-3 xl:grid-cols-2">
       <Card>
-        <CardHeader title="Connection settings" description="Non-secret settings only. Credentials are managed with “Rotate credentials”." />
+        <CardHeader title={inst.uploaded ? "Settings" : "Connection settings"} description={inst.uploaded ? "How the uploaded file is used. A change applies from the next upload, or at once where it only affects what is compared." : "Non-secret settings only. Credentials are managed with “Rotate credentials”."} />
         <div className="p-3.5 space-y-3">
           <Field label="Instance name" required error={errors.name}>{(id) => <Input id={id} disabled={!admin} value={name} onChange={(e) => setName(e.target.value)} />}</Field>
           {schema ? <SchemaForm schema={schema} value={config} onChange={setConfig} disabled={!admin} errors={errors} /> : <p className="text-sm text-fg-muted">The connector for this integration type is not installed, so its settings cannot be edited.</p>}
@@ -152,9 +219,11 @@ function SettingsForm({ inst, schema, admin }: { inst: any; schema: any; admin: 
         <Card>
           <CardHeader title="Collection behaviour" />
           <div className="grid grid-cols-2 gap-3 p-3.5">
-            <Field label="Timeout (seconds)" hint="A collection exceeding this is recorded as failed">{(id) => <Input id={id} type="number" min={10} max={3600} disabled={!admin} value={timeout} onChange={(e) => setTimeoutS(e.target.value)} />}</Field>
-            <Field label="Stale after (minutes)" hint="Data older than this is flagged stale in Daily Assurance">{(id) => <Input id={id} type="number" min={5} max={10080} disabled={!admin} value={stale} onChange={(e) => setStale(e.target.value)} />}</Field>
-            <Field label="Max concurrent API requests">{(id) => <Input id={id} type="number" min={1} max={32} disabled={!admin} value={conc} onChange={(e) => setConc(e.target.value)} />}</Field>
+            {!inst.uploaded && <>
+              <Field label="Timeout (seconds)" hint="A collection exceeding this is recorded as failed">{(id) => <Input id={id} type="number" min={10} max={3600} disabled={!admin} value={timeout} onChange={(e) => setTimeoutS(e.target.value)} />}</Field>
+              <Field label="Stale after (minutes)" hint="Data older than this is flagged stale in Daily Assurance">{(id) => <Input id={id} type="number" min={5} max={10080} disabled={!admin} value={stale} onChange={(e) => setStale(e.target.value)} />}</Field>
+              <Field label="Max concurrent API requests">{(id) => <Input id={id} type="number" min={1} max={32} disabled={!admin} value={conc} onChange={(e) => setConc(e.target.value)} />}</Field>
+            </>}
             <Field label="Record-count change tolerance (%)" hint="Larger changes between collections raise an assurance exception">{(id) => <Input id={id} type="number" min={0} max={100} disabled={!admin} value={tol} onChange={(e) => setTol(e.target.value)} />}</Field>
           </div>
         </Card>
@@ -166,7 +235,7 @@ function SettingsForm({ inst, schema, admin }: { inst: any; schema: any; admin: 
             ))}
           </div>
         </Card>
-        <Card>
+        {!inst.uploaded && <Card>
           <CardHeader title="Credentials" />
           <div className="p-3.5">
             <KeyValue items={[
@@ -175,7 +244,7 @@ function SettingsForm({ inst, schema, admin }: { inst: any; schema: any; admin: 
             ]} />
             <p className="mt-2 text-xs text-fg-subtle">Values are encrypted at rest and are never returned to the browser.</p>
           </div>
-        </Card>
+        </Card>}
         {err && <p role="alert" className="rounded border border-crit/30 bg-crit-soft px-2.5 py-1.5 text-xs text-crit">{err}</p>}
         {admin && <div className="flex justify-end"><Button variant="primary" onClick={save} disabled={!name.trim()}>Save settings</Button></div>}
       </div>

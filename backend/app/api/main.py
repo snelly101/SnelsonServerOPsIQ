@@ -94,8 +94,8 @@ def create_app() -> FastAPI:
         return JSONResponse({"status": "ok" if not problems else "degraded", "problems": problems},
                             status_code=200 if not problems else 503)
 
-    from app.api import assets, auth, integrations, operations, platform
-    for mod in (auth, platform, integrations, operations, assets):
+    from app.api import asset_register, assets, auth, integrations, operations, platform
+    for mod in (auth, platform, integrations, operations, assets, asset_register):
         app.include_router(mod.router, prefix="/api")
     return app
 

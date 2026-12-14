@@ -35,5 +35,7 @@ def sync_schedules(s: Session, inst: IntegrationInstance) -> None:
     have = {c.category: c for c in s.execute(select(CollectionSchedule).where(CollectionSchedule.instance_id == inst.id)).scalars()}
     for cat in cls.categories:
         if cat.key not in have:
+            # an uploaded category has a row like any other (its records, assurance and runs hang off it)
+            # but is never scheduled: its data arrives when a file is uploaded
             s.add(CollectionSchedule(instance_id=inst.id, category=cat.key, interval_minutes=cat.default_interval_minutes,
-                                     next_run_at=utcnow()))
+                                     enabled=not cat.uploaded, next_run_at=None if cat.uploaded else utcnow()))

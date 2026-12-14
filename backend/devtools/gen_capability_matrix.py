@@ -61,7 +61,7 @@ def main() -> None:
         for c in cls.categories:
             out.append(f"| `{c.key}` | {esc(c.label)} | {', '.join(f'`{k}`' for k in c.kinds)} | "
                        f"{'yes' if c.is_inventory else 'no'} | {'yes' if c.supports_incremental else 'no'} | "
-                       f"{c.default_interval_minutes} |")
+                       f"{'by file upload' if c.uploaded else c.default_interval_minutes} |")
         out.append("\n### Capabilities\n")
         out.append("| Capability | Status | Note |")
         out.append("|---|---|---|")

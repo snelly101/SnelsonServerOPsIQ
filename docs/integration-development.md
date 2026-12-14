@@ -119,6 +119,14 @@ defined centrally in `app/engines/coverage_defaults.py`, not in connectors.
 Thresholds shipped are *starting examples*; keep them conservative and do not equate
 "an update is available" with a fault.
 
+**Categories filled by a file upload.** For a source with no API, declare the category with
+`uploaded=True` and implement `parse_upload` (file bytes -> the rows to keep; raise `UploadRejected`
+with a message for the person uploading). `collect` then builds its records from `self.upload`, which
+the engine sets to the latest upload. Such a category is never scheduled and "Collect now" does not
+apply: a run happens only when a file arrives (`POST /api/integrations/{id}/uploads`), so the age of
+its data is the age of the file - return the allowed age from `upload_stale_after_minutes`. Keep only
+what the product needs: the file itself is never stored. See `connectors/asset_register.py`.
+
 **Categories read in rounds.** A category that costs one request per object and cannot finish in one
 run (Trend's *Component versions*) reads a part each time and keeps its place in the cursor. Declare it
 with `works_in_rounds=True` on its `CategorySpec`: the cursor is then handed back on every run and no

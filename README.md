@@ -33,6 +33,9 @@ It does not replace the monitoring, security or management platforms. It never w
    vCenter · Veeam · NinjaOne · Microsoft Graph · Trend Vision One · WatchGuard Cloud · FortiGate
 ```
 
+One source has no API: the organisation's asset list is uploaded as an Excel workbook
+([docs/integrations/assets.md](docs/integrations/assets.md)) and compared with Entra ID and Intune.
+
 * The browser only ever talks to the API. The API never talks to infrastructure; all
   collection (including "test connection") runs on workers.
 * A slow or failing integration only affects its own collection runs.
