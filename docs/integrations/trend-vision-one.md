@@ -38,7 +38,7 @@ Create a dedicated custom role with view-only permissions and bind the API key t
 | `vulnerabilities` | `GET /v3.0/asrm/internalAssetVulnerabilities`, `/v3.0/asrm/vulnerableDevices`, `/v3.0/asrm/attackSurfaceDevices` | Dashboards & Reports - Reports: View, Configure and download (as Trend's API reference lists them). The tenant also needs credits allocated to **Cyber Risk Exposure Management** |
 
 No response/remediation permissions are needed. The connector declares no POST endpoints at all, so
-OpsIQ's HTTP guard blocks any write or response action.
+S.A.M.'s HTTP guard blocks any write or response action.
 
 ## Capability matrix
 
@@ -76,7 +76,7 @@ Any value Trend reports as `unknown` / `unknownVersions`, or a value outside the
 is shown as **unknown**, not healthy.
 
 Coverage findings ("in NinjaOne but not in Trend", "VMware server without protection") are computed
-centrally by OpsIQ's coverage checks from the correlated inventory, with configurable protection
+centrally by S.A.M.'s coverage checks from the correlated inventory, with configurable protection
 eligibility - not by this connector.
 
 ## Data minimisation
@@ -90,7 +90,7 @@ software are not stored (a path can name a user's profile); the name of the affe
 ## Known behaviours
 
 * Alerts are a window snapshot. An alert still open when it ages past `alert_lookback_days` leaves the
-  query; OpsIQ will then show its issue as *unknown* (not resolved).
+  query; S.A.M. will then show its issue as *unknown* (not resolved).
 * Identifiers: `trend_endpoint_id` (agent GUID), `hostname`, `fqdn` when the name is fully qualified,
   `serial_number` for Windows devices (Trend returns it for Windows only). Trend returns no MAC address.
 * An alert counts as open when `status` is `Open` or `In Progress`. Where only the deprecated
@@ -106,7 +106,7 @@ update that fixes it. *List by: Vulnerability* turns the list round (one row per
 for the devices), and *Export every device and vulnerability* gives one row per device and vulnerability.
 
 **What "70 and above" is.** Trend scores each vulnerability from 0 to 100 (its console calls this the
-vulnerability impact score) and bands the scores high (70-100), medium (31-69) and low (0-30). OpsIQ
+vulnerability impact score) and bands the scores high (70-100), medium (31-69) and low (0-30). S.A.M.
 collects the high band only.
 
 | Read from | Gives | Asked for |
@@ -157,8 +157,8 @@ date, and is its **spyware / grayware pattern** up to date? The two are decided 
 
 | | Out of date when | Allowance before it is raised | Counted from |
 |---|---|---|---|
-| Agent | Trend reports update recommended, update failed, OS version not supported or end of life | 7 days | when OpsIQ first collected it out of date (Trend provides no date) |
-| Spyware / grayware pattern | its version is more than 2 versions behind the latest | 48 hours | when OpsIQ first read the device as not being on the newest version |
+| Agent | Trend reports update recommended, update failed, OS version not supported or end of life | 7 days | when S.A.M. first collected it out of date (Trend provides no date) |
+| Spyware / grayware pattern | its version is more than 2 versions behind the latest | 48 hours | when S.A.M. first read the device as not being on the newest version |
 
 A device is only reported if it has been **online in that same period** - last connection in Trend
 or last check-in in NinjaOne, whichever is later. A machine that has been switched off could not
@@ -216,7 +216,7 @@ column, for information. An empty `monitored_components` list means every compon
 * **Out of date.** The device's version is more versions behind the latest than the class allows
   (*versions behind allowed (N-x)*, default 2), counted in the distinct versions seen on the estate.
 * **Reported** once that has lasted longer than the time allowance (default 48 hours), counted from
-  when OpsIQ first read the device as not being on the newest version, and only if the device has
+  when S.A.M. first read the device as not being on the newest version, and only if the device has
   been online. A reading taken before that time was recorded counts from the reading itself.
 * **Not known is never up to date.** A device whose versions have not been read, whose pattern has no
   version, whose reading is more than three days old, or for which Trend returned no components at

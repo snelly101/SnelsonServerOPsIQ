@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 FILE="${1:?usage: restore.sh <dump file>}"
 [ -f "$FILE.sha256" ] && sha256sum -c "$FILE.sha256"
-read -r -p "This replaces ALL OpsIQ data in the running database. Type 'restore' to continue: " ok
+read -r -p "This replaces ALL S.A.M. data in the running database. Type 'restore' to continue: " ok
 [ "$ok" = "restore" ] || exit 1
 docker compose stop api worker scheduler
 docker compose exec -T postgres psql -U opsiq -d postgres -c "drop database if exists opsiq with (force)" -c "create database opsiq owner opsiq"

@@ -104,7 +104,7 @@ export function Exemptions() {
       <PageHeader title="Exemptions" description="Every device that has been individually exempted from a check or list, whichever screen it was added on: what it is exempt from, why, by whom, and until when. An exemption with an end date stops by itself on that date and the device is checked again." />
       <p className="mb-2 text-sm text-fg-muted">{summary ? exemptionSummaryLine(summary) : " "}</p>
       <DataTable<ExemptionRow> tableId="exemptions" endpoint="/exemptions" columns={columns} rowKey={(r) => r.id} filters={filters} quickFilters={quickFilters}
-        defaultFilters={DEFAULTS.filters} defaultSort={DEFAULTS.sort} searchable="Search device, check, reason or person" exportName="opsiq-exemptions"
+        defaultFilters={DEFAULTS.filters} defaultSort={DEFAULTS.sort} searchable="Search device, check, reason or person" exportName="sam-exemptions"
         emptyVariant="no-records" emptyTitle="No exemptions" emptyBody="Nothing matches. Exemptions are added from a list - tick a device on an Endpoint Protection tab or on the Asset List and choose “Exempt until…” - from an issue (“Exclude from check”), or under Thresholds & Policies." />
       <p className="mt-2 text-2xs text-fg-subtle">
         Narrow the list with “Exempt from” - it offers each check or list the exemptions shown are for, with how many - or select an entry in the “Exempt from” column to show only those. Add a time-limited exemption where the device is listed: Endpoint Protection (agent and spyware / grayware tabs) and Asset List → Entra ID &amp; Intune match. Exemptions made from an issue or under <Link className="underline" to="/admin/policies?tab=exclusions">Thresholds &amp; Policies</Link> for a single device are listed here too.

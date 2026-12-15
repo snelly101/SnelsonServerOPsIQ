@@ -3,7 +3,7 @@
 ## Integration credentials (API keys, service account passwords)
 
 1. Create the new secret in the vendor platform.
-2. OpsIQ: Administration → Integrations → instance → **Rotate credentials**
+2. S.A.M.: Administration → Integrations → instance → **Rotate credentials**
    (`POST /api/integrations/{id}/credentials`, Administrator only). Supplied fields replace the
    stored ones; fields left out are kept (`merge: true`).
 3. Run **Test connection**, confirm the next collection succeeds, then revoke the old secret at
@@ -50,7 +50,7 @@ docker compose exec redis sh -c 'redis-cli -a "$(cat /run/secrets/redis_password
 
 Create a second client secret on the SSO app registration, write its value to
 `secrets/entra_client_secret`, `docker compose up -d --force-recreate api`, test a sign-in,
-then delete the old secret in Entra. Diarise the expiry - OpsIQ does not monitor its own SSO
+then delete the old secret in Entra. Diarise the expiry - S.A.M. does not monitor its own SSO
 secret unless the Entra integration's app-credential check covers that application.
 
 ## PostgreSQL password

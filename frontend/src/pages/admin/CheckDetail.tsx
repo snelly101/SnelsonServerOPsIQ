@@ -223,7 +223,7 @@ export function PolicyDialog({ checkId, check, initial, onClose }: { checkId: st
         <div className="grid grid-cols-2 gap-3">
           <Field label="Scope" required>{(i) => <Select id={i} disabled={!!initial.id} value={p.scope_type} onChange={(e) => setP({ ...p, scope_type: e.target.value, scope_ref: "" })}>{(meta.data?.policy_scopes ?? []).map((s: string) => <option key={s} value={s}>{SCOPE_LABELS[s] ?? s}</option>)}</Select>}</Field>
           {p.scope_type !== "organisation" && (
-            <Field label="Applies to" required hint={p.scope_type === "asset" ? "OpsIQ asset ID (from the asset page URL)" : p.scope_type === "asset_group" ? "Asset group label" : undefined}>{(i) => refOptions
+            <Field label="Applies to" required hint={p.scope_type === "asset" ? "S.A.M. asset ID (from the asset page URL)" : p.scope_type === "asset_group" ? "Asset group label" : undefined}>{(i) => refOptions
               ? <Select id={i} disabled={!!initial.id} value={p.scope_ref} onChange={(e) => setP({ ...p, scope_ref: e.target.value })}><option value="">Select…</option>{refOptions.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}</Select>
               : <Input id={i} disabled={!!initial.id} className="font-mono" value={p.scope_ref} onChange={(e) => setP({ ...p, scope_ref: e.target.value })} />}</Field>
           )}

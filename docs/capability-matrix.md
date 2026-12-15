@@ -99,7 +99,7 @@ was (or could not be) checked against.
 | Licence status, subscription expiry, signature versions, FortiGuard connectivity (`licences`) | `supported` | Fields vary by FortiOS version; absent fields stay unknown. |
 | Local certificate expiry (`certificates`) | `supported` |  |
 | Installed and available firmware versions (`firmware.available`) | `supported` | Requires FortiGuard connectivity on the device. |
-| Firmware upgrade recommendation (`firmware.recommendation`) | `limited` | requires Fortinet upgrade path tool; not automated. OpsIQ lists available versions only and never recommends the highest version. |
+| Firmware upgrade recommendation (`firmware.recommendation`) | `limited` | requires Fortinet upgrade path tool; not automated. S.A.M. lists available versions only and never recommends the highest version. |
 | Security advisory (PSIRT) exposure (`security.advisories`) | `unsupported` | Not reliably identifiable from the device API; no verified machine-readable source integrated. |
 | Relevant security events (`security.events`) | `secondary_method` | Requires SNMPv3/syslog supplementary collector - not yet implemented (Phase 5). |
 
@@ -124,7 +124,7 @@ was (or could not be) checked against.
 | Capability | Status | Note |
 |---|---|---|
 | Per-service health (Exchange, SharePoint, Teams, OneDrive, ...) (`service_health.overview`) | `supported` | Requires ServiceHealth.Read.All. |
-| Service incidents and advisories (active, resolved, historical) (`service_health.issues`) | `supported` | Requires ServiceHealth.Read.All. History is limited to what Microsoft retains in the service health API; OpsIQ keeps its own history beyond that. |
+| Service incidents and advisories (active, resolved, historical) (`service_health.issues`) | `supported` | Requires ServiceHealth.Read.All. History is limited to what Microsoft retains in the service health API; S.A.M. keeps its own history beyond that. |
 | Available and consumed licences per SKU (`licences.capacity`) | `supported` | Requires Organization.Read.All (or LicenseAssignment.Read.All for this category alone). |
 | Subscription status and next lifecycle date (`subscriptions.lifecycle`) | `limited` | Requires Organization.Read.All. nextLifecycleDateTime is the next state change (renewal or expiry); Graph does not say which, so it is a prompt to check, not proof of expiry. |
 | Message centre announcements (`message_center`) | `unsupported` | Not collected; service advisories are covered by service_health.issues. |
@@ -160,7 +160,7 @@ was (or could not be) checked against.
 | Risky sign-ins / risk detections (`identity_protection.risk_detections`) | `licence_required` | Requires Microsoft Entra ID P1 (limited detail) or P2 and IdentityRiskEvent.Read.All. |
 | MFA registration coverage incl. privileged accounts (`mfa.registration`) | `licence_required` | Requires Microsoft Entra ID P1 or P2 and AuditLog.Read.All. 'Privileged' = Graph isAdmin flag. |
 | App registration secret / certificate and enterprise application (SAML) certificate expiry (`applications.credentials`) | `supported` | Requires Application.Read.All. Metadata only - secret values are never returned by Graph or stored. |
-| Conditional Access policy inventory and changes (`conditional_access.policies`) | `supported` | Requires Policy.Read.All. Name, state and modified time only; changes are detected by OpsIQ. |
+| Conditional Access policy inventory and changes (`conditional_access.policies`) | `supported` | Requires Policy.Read.All. Name, state and modified time only; changes are detected by S.A.M. |
 | Guest users and when they last signed in (`users.guests`) | `licence_required` | Requires User.Read.All and AuditLog.Read.All, and Microsoft Entra ID P1 or P2 (sign-in activity is a premium property). 'Last sign-in' is the latest of interactive, non-interactive and successful sign-in to this tenant; Microsoft updates it with a delay of up to a day. |
 | Service principal health indicators (`service_principals.health`) | `limited` | Covered only as credential expiry and accountEnabled; sign-in failure analytics are not collected. |
 | Directory security alerts (`directory.security_alerts`) | `limited` | Covered through Identity Protection risky users / risk detections only. |
@@ -256,7 +256,7 @@ was (or could not be) checked against.
 | Replication links: VMs in error, lagging or paused (`replication`) | `supported` | Links from GET /v310/replTopology; VM counts per link are built from each VM's own replication settings (GET /v310/vm) because Global Center 5.0 reports zero for its link counters. Working states seen: UP_TO_DATE, RUNNING; any other state counts as an error. |
 | Per-VM space, latest snapshot, replication state, policy errors (`virtual_machines`) | `supported` | GET /v310/vm. VMs are matched to vCenter VMs by VMware instance UUID. |
 | Licence expiry (`licences`) | `unsupported` | Only licence counts are exposed in the summary; not collected. |
-| Historic performance statistics (`performance_history`) | `unsupported` | Deliberately not collected; OpsIQ stores the latest sample only. |
+| Historic performance statistics (`performance_history`) | `unsupported` | Deliberately not collected; S.A.M. stores the latest sample only. |
 
 ## Trend Vision One (`trend_vision_one`)
 

@@ -15,7 +15,7 @@ function Themed({ children }: { children: React.ReactNode }) {
 export function App() {
   const me = useMe();
   if (me.isLoading) {
-    return <div className="h-screen flex items-center justify-center text-sm text-fg-muted" role="status">Loading OpsIQ…</div>;
+    return <div className="h-screen flex items-center justify-center text-sm text-fg-muted" role="status">Loading S.A.M.…</div>;
   }
   if (me.isError) {
     return <div className="h-screen flex items-center justify-center"><ErrorState error={me.error} retry={() => me.refetch()} /></div>;

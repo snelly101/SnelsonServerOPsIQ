@@ -42,7 +42,7 @@ Categories you do not need can simply be left without their permission and disab
 | Privileged account coverage | Licence required (P1/P2) | Accounts with Graph `isAdmin`; MFA state only |
 | App registration secret / certificate expiry | Supported | Metadata only |
 | Enterprise application certificate expiry | Supported | SAML SSO service principals (configurable) |
-| Conditional Access inventory and changes | Supported | Name, state, grant controls, modified time; OpsIQ change tracking detects edits |
+| Conditional Access inventory and changes | Supported | Name, state, grant controls, modified time; S.A.M. change tracking detects edits |
 | Service principal health | Limited | Credential expiry only |
 | Directory security alerts | Limited | Identity Protection only |
 

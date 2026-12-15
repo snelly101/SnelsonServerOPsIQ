@@ -110,7 +110,7 @@ const ALARM_TAB: DomainTab = {
   columns: [{ attr: "entity_name", header: "Object" }, { attr: "entity_type", header: "Object type", type: "enum" }, { attr: "severity", header: "Severity", type: "enum" },
     { attr: "status", header: "Status", type: "enum" }, { attr: "acknowledged", header: "Acknowledged in vCenter", type: "bool" }, { attr: "triggered_at", header: "Triggered", type: "rel" }],
   filters: [sel("f.severity", "Severity", ["critical", "warning"]), yesNo("f.acknowledged", "Acknowledged in vCenter")],
-  note: "These are vCenter's own triggered alarms (vendor-native). Acknowledging an alarm in vCenter does not change its severity in OpsIQ.",
+  note: "These are vCenter's own triggered alarms (vendor-native). Acknowledging an alarm in vCenter does not change its severity in S.A.M.",
 };
 const VSAN_TABS: DomainTab[] = [
   { id: "vsan", label: "vSAN clusters", types: "vmware_vcenter", kinds: "vsan_cluster", category: "vsan",
@@ -280,7 +280,7 @@ export const NETWORK: DomainConfig = {
 const FW = "watchguard_cloud,fortinet_fortigate";
 export const FIREWALLS: DomainConfig = {
   id: "firewalls", title: "Firewalls", types: ["watchguard_cloud", "fortinet_fortigate"],
-  description: "WatchGuard Fireboxes (via WatchGuard Cloud) and the Fortinet FortiGate. OpsIQ is read-only: it never changes firewall configuration or firmware.",
+  description: "WatchGuard Fireboxes (via WatchGuard Cloud) and the Fortinet FortiGate. S.A.M. is read-only: it never changes firewall configuration or firmware.",
   tabs: [
     { id: "firewalls", label: "Firewalls", types: FW, kinds: "firewall", category: undefined,
       columns: [{ attr: "model", header: "Model" }, { attr: "serial_number", header: "Serial" }, { attr: "status", header: "Status (WatchGuard)", type: "enum" }, { attr: "connected", header: "Connected", type: "bool" },
@@ -310,7 +310,7 @@ export const FIREWALLS: DomainConfig = {
       columns: [{ attr: "type", header: "Type", type: "enum" }, { attr: "status", header: "Status", type: "enum" }, { attr: "expires_at", header: "Expires", type: "rel" }, { attr: "version", header: "Signature version" },
         { attr: "last_update_at", header: "Last update", type: "rel" }, { attr: "current_version", header: "Installed firmware" },
         { attr: "available_count", header: "Newer firmware listed", type: "num" }, { attr: "role", header: "HA role", hidden: true }, { attr: "config_in_sync", header: "HA config in sync", type: "bool", hidden: true }],
-      note: "Listed firmware versions are information only. OpsIQ does not recommend a target version: upgrades must follow the vendor's supported upgrade path. WatchGuard feature-key and subscription expiry are not yet collected - see Capabilities & limitations." },
+      note: "Listed firmware versions are information only. S.A.M. does not recommend a target version: upgrades must follow the vendor's supported upgrade path. WatchGuard feature-key and subscription expiry are not yet collected - see Capabilities & limitations." },
     { id: "certificates", label: "Certificates", types: "fortinet_fortigate", kinds: "certificate", category: "certificates", defaultSort: "attr.valid_to_at",
       columns: [{ attr: "type", header: "Type", type: "enum" }, { attr: "source", header: "Source", type: "enum" }, { attr: "status", header: "Status", type: "enum" }, { attr: "valid_from_at", header: "Valid from", type: "date" }, { attr: "valid_to_at", header: "Expires", type: "rel" }] },
   ],
@@ -532,7 +532,7 @@ export const ASSET_LIST: DomainConfig = {
 export const NINJAONE: DomainConfig = {
   id: "ninjaone", title: "NinjaOne", types: ["ninjaone"],
   description: "Devices managed by NinjaOne: agent contact, native alerts, patching, disk capacity, failed automations and imported custom fields.",
-  notice: "NinjaOne's own alerts are shown as vendor-native and kept separate from checks that OpsIQ calculates itself (offline thresholds, disk capacity, patch age).",
+  notice: "NinjaOne's own alerts are shown as vendor-native and kept separate from checks that S.A.M. calculates itself (offline thresholds, disk capacity, patch age).",
   tabs: [
     { id: "devices", label: "Devices", types: "ninjaone", kinds: "device", category: "devices",
       columns: [{ attr: "node_class", header: "Class", type: "enum" }, { attr: "offline", header: "Offline", type: "bool" }, { attr: "last_contact_at", header: "Last contact", type: "rel" }, { attr: "os_name", header: "OS", width: 200 },

@@ -7,7 +7,7 @@ export function Logo({ collapsed }: { collapsed?: boolean }) {
       </svg>
       {!collapsed && (
         <div className="min-w-0 leading-tight">
-          <div className="text-sm font-semibold text-white truncate">SnelsonServer <span className="text-[#7fb0ff]">OpsIQ</span></div>
+          <div className="text-sm font-semibold text-white truncate">SnelsonServer <span className="text-[#7fb0ff]">S.A.M.</span></div>
           <div className="text-2xs text-sidebar-muted truncate">IT Operations &amp; Infrastructure Assurance</div>
         </div>
       )}

@@ -268,7 +268,7 @@ export function TrendVulnerabilities({ instanceId, endpointClass }: { instanceId
   const exportPairs = async () => {
     setExporting(true);
     try {
-      await download("/security/trend-vulnerabilities/devices", { ...baseParams, ...state.filters, q: state.q || undefined, format: "csv" }, `opsiq-trend-${what}-and-vulnerabilities.csv`);
+      await download("/security/trend-vulnerabilities/devices", { ...baseParams, ...state.filters, q: state.q || undefined, format: "csv" }, `sam-trend-${what}-and-vulnerabilities.csv`);
     } finally {
       setExporting(false);
     }
@@ -344,10 +344,10 @@ export function TrendVulnerabilities({ instanceId, endpointClass }: { instanceId
       </div>
       {byCve
         ? <DataTable<CveRow> key="cve" tableId={`trend-vulnerabilities-${endpointClass}`} endpoint={endpoint} columns={cveColumns} rowKey={(r) => r.id} {...shared}
-            defaultSort="-risk_score" searchable="Search CVE, software or device" exportName={`opsiq-trend-vulnerabilities-${what}`}
+            defaultSort="-risk_score" searchable="Search CVE, software or device" exportName={`sam-trend-vulnerabilities-${what}`}
             renderExpanded={(r) => <Devices cve={r} endpointClass={endpointClass} instanceId={instanceId} filters={state.filters} />} />
         : <DataTable<DeviceRow> key="device" tableId={`trend-vulnerable-devices-${endpointClass}`} endpoint={endpoint} columns={deviceColumns} rowKey={(r) => r.id} {...shared}
-            defaultSort="-vulnerabilities" searchable="Search device, CVE or software" exportName={`opsiq-trend-vulnerable-${what}`}
+            defaultSort="-vulnerabilities" searchable="Search device, CVE or software" exportName={`sam-trend-vulnerable-${what}`}
             renderExpanded={(r) => <DeviceVulnerabilities device={r} endpointClass={endpointClass} instanceId={instanceId} filters={state.filters} />} />}
       <p className="mt-2 text-2xs text-fg-subtle">
         A {what.slice(0, -1)} is listed when Trend Vision One rates at least one vulnerability on it high risk; open a row for the detail. The score is Trend’s own (0–100; 70 and above is its high band) and is given per vulnerability -

@@ -425,7 +425,7 @@ async def test_only_the_monitored_components_are_read_into_opsiq_per_recently_co
 
 
 async def test_a_device_not_on_the_newest_spyware_pattern_is_timed_from_when_that_was_first_seen():
-    """The allowance (48 hours by default) is counted from when OpsIQ first read a device as not being on the
+    """The allowance (48 hours by default) is counted from when S.A.M. first read a device as not being on the
     newest version seen on the estate. The collector marks that; the time itself is filled in when stored."""
     routes = {EP: {"items": [_recent_endpoint(n) for n in (1, 2, 3, 4)]},
               EP + "/" + _guid(1): _components("2.601.00"), EP + "/" + _guid(2): _components("2.593.00"),

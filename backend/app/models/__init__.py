@@ -1,4 +1,4 @@
-"""OpsIQ data model.
+"""S.A.M. data model.
 
 Conventions
 -----------
@@ -63,9 +63,10 @@ class User(Base):
     email: Mapped[str] = mapped_column(String(320), index=True)
     display_name: Mapped[str] = mapped_column(String(256))
     role: Mapped[str] = mapped_column(String(32))
-    role_source: Mapped[str] = mapped_column(String(32), default="entra")  # entra | override
+    # entra = follows the mapping (Entra claims, or AD groups for an AD account) | override = set by an administrator
+    role_source: Mapped[str] = mapped_column(String(32), default="entra")
     # Local accounts (opt-in, OPSIQ_LOCAL_AUTH_ENABLED). Entra users never have a password hash.
-    auth_source: Mapped[str] = mapped_column(String(8), default="entra", server_default="entra")  # entra | local
+    auth_source: Mapped[str] = mapped_column(String(8), default="entra", server_default="entra")  # entra | local | ad
     password_hash: Mapped[str | None] = mapped_column(Text)
     password_changed_at: Mapped[datetime | None] = mapped_column(TS)
     must_change_password: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
@@ -78,12 +79,13 @@ class User(Base):
 
 
 class RoleMapping(Base):
-    """Maps an Entra app role value or security group object id to an OpsIQ role."""
+    """Maps an Entra app role value or security group object id - or, for Active Directory sign-in, an AD
+    group given by name or distinguished name - to an S.A.M. role."""
 
     __tablename__ = "role_mappings"
     id: Mapped[uuid.UUID] = _uuid_pk()
-    claim_type: Mapped[str] = mapped_column(String(16))  # app_role | group
-    claim_value: Mapped[str] = mapped_column(String(128))
+    claim_type: Mapped[str] = mapped_column(String(16))  # app_role | group | ad_group
+    claim_value: Mapped[str] = mapped_column(String(512))
     role: Mapped[str] = mapped_column(String(32))
     description: Mapped[str] = mapped_column(String(256), default="")
     created_at: Mapped[datetime] = _now()
@@ -310,7 +312,7 @@ ASSET_TYPES = (
 
 class Asset(Base):
     __tablename__ = "assets"
-    id: Mapped[uuid.UUID] = _uuid_pk()  # immutable OpsIQ asset identifier
+    id: Mapped[uuid.UUID] = _uuid_pk()  # immutable S.A.M. asset identifier
     ref: Mapped[int] = mapped_column(BigInteger, unique=True, server_default=text("nextval('asset_ref_seq')"))
     asset_type: Mapped[str] = mapped_column(String(32), index=True)
     display_name: Mapped[str] = mapped_column(String(512), default="")

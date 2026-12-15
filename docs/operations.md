@@ -4,7 +4,7 @@
 
 | Question | Place |
 |---|---|
-| Is OpsIQ itself healthy? | Administration → Application Health (`GET /api/app-health`) |
+| Is S.A.M. itself healthy? | Administration → Application Health (`GET /api/app-health`) |
 | Did a collection work? | Administration → Integrations → instance → runs (`GET /api/runs`, `/api/runs/{id}` with itemised errors) |
 | Can I trust the data? | Daily Assurance (`GET /api/assurance`, drill-down `/api/assurance/{id}`) |
 | Who changed what? | Reporting → Audit History |
@@ -56,7 +56,7 @@ run is `partial`. If the source really is now empty, the state clears only when 
 confirms a zero total; otherwise disable the category's schedule.
 
 **Issues in state Unknown.** The affected object is no longer returned by the source (or lost
-the evaluated attribute). OpsIQ will not assume it is fixed. Either it returns and is
+the evaluated attribute). S.A.M. will not assume it is fixed. Either it returns and is
 re-evaluated, or an IT Manager/Administrator resolves it administratively with a
 justification, or an exclusion is recorded.
 
@@ -89,9 +89,9 @@ and outbound access to `login.microsoftonline.com`.
 **Monthly partition missing** (insert errors mentioning "no partition of relation"): run
 `docker compose exec api python -m app.cli seed`.
 
-## External monitoring of OpsIQ
+## External monitoring of S.A.M.
 
-OpsIQ monitors itself on the Application Health page, but it cannot report its own total
+S.A.M. monitors itself on the Application Health page, but it cannot report its own total
 failure. Monitor it from an independent system (NinjaOne or equivalent):
 
 | Monitor | Check | Alert when |

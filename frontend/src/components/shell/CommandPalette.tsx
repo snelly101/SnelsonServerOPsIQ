@@ -59,7 +59,7 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
       <D.Portal>
         <D.Overlay className="fixed inset-0 z-40 bg-black/45 animate-fade-in" />
         <D.Content aria-describedby={undefined} className="fixed z-50 left-1/2 top-[14vh] -translate-x-1/2 w-[calc(100vw-2rem)] max-w-xl rounded-lg border border-border bg-raised shadow-pop animate-fade-in overflow-hidden">
-          <D.Title className="sr-only">Search OpsIQ</D.Title>
+          <D.Title className="sr-only">Search S.A.M.</D.Title>
           <div className="flex items-center gap-2 px-3 border-b">
             <Search className="size-4 text-fg-subtle" aria-hidden />
             <input autoFocus value={text} onChange={(e) => setText(e.target.value)} placeholder="Search hostnames, serial numbers, issues, checks, pages…"

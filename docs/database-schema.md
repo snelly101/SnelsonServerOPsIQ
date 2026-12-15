@@ -8,8 +8,8 @@ PostgreSQL 16. Models: `backend/app/models/__init__.py`. Migration:
 
 | Table | Purpose | Key columns / indexes |
 |---|---|---|
-| `users` | People who have signed in | `entra_oid` (unique), `email` (indexed), `role`, `role_source` (`entra`/`override`), `is_active`, `preferences` |
-| `role_mappings` | Entra app-role value or group object id → OpsIQ role | unique (`claim_type`, `claim_value`) |
+| `users` | People who have signed in | `entra_oid` (unique; the Entra object id, `local:<e-mail>` for a local account, `ad:<objectGUID>` for an Active Directory account), `auth_source` (`entra`/`local`/`ad`), `email` (indexed), `role`, `role_source` (`entra` = follows the mapping / `override`), `is_active`, `preferences`. An AD account never has a password hash. |
+| `role_mappings` | Entra app-role value or group object id (`app_role`, `group`), or an Active Directory group by name or distinguished name (`ad_group`) → S.A.M. role | unique (`claim_type`, `claim_value`); `claim_value` up to 512 characters |
 | `saved_views` | Saved table filters per user/page | `user_id` (indexed), `page`, `state`, `is_shared` |
 
 Roles are a fixed list (`administrator, it_manager, engineer, auditor, viewer`) held in code,
@@ -40,7 +40,7 @@ not a table.
 
 | Table | Purpose | Key columns / indexes |
 |---|---|---|
-| `assets` | Canonical asset. `id` (UUID) is the immutable OpsIQ identifier; `ref` is a human number (`AST-…`) | `asset_type`, `status` (`active/retired/merged`), `merged_into_id`, `group_labels`, resolved `attributes` + `attribute_sources`, `lower(display_name)` index |
+| `assets` | Canonical asset. `id` (UUID) is the immutable S.A.M. identifier; `ref` is a human number (`AST-…`) | `asset_type`, `status` (`active/retired/merged`), `merged_into_id`, `group_labels`, resolved `attributes` + `attribute_sources`, `lower(display_name)` index |
 | `asset_identifiers` | Every identifier contributed by each source record | unique (`source_record_id`, `anchor`); index (`anchor`, `lower(value)`) |
 | `asset_matching_rules` | Configurable correlation rules (versioned) | `source_type`, `target_type`, `conditions`, `filters`, `priority`, `confidence`, `auto_link` |
 | `asset_matching_decisions` | Every automatic and manual decision with reason, rule version, confidence, actor; `pending` rows are suggestions | `source_record_id`, `asset_id`, (`status`, `decision`) |

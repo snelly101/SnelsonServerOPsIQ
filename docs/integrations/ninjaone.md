@@ -29,7 +29,7 @@ application restricted to the `monitoring` scope.
 3. Scopes: tick **Monitoring** only. Leave *Management* and *Control* unticked - without them
    the credential cannot change devices, run scripts or reboot anything.
 4. Allowed grant types: **Client Credentials** only.
-5. Copy the client secret once and store it in OpsIQ.
+5. Copy the client secret once and store it in S.A.M.
 6. For each custom field you list in `custom_fields`: *Administration -> Devices -> Global
    custom fields -> field -> API permission: Read only*. Do not expose secure fields.
 
@@ -63,9 +63,9 @@ unavailable* and falls back to configured/historical expectations.
 | Custom fields | Limited | only the fields listed on the instance; needs per-field API read permission |
 | Installed software, third-party patching | Unsupported | not collected in this version |
 
-## Native vs OpsIQ-calculated
+## Native vs S.A.M.-calculated
 
-| Native (from NinjaOne) | Calculated by OpsIQ |
+| Native (from NinjaOne) | Calculated by S.A.M. |
 |---|---|
 | `ninjaone.alert.active` | `device.server_offline`, `device.workstation_checkin`, `device.pending_reboot`, `patch.*`, `volume.free_space`, `activity.failed_automation` |
 

@@ -60,7 +60,7 @@ export function DailyReports() {
         <TabsContent value="schedules"><Schedules /></TabsContent>
       </Tabs>
       <ConfirmDialog open={confirm} onOpenChange={setConfirm} title="Generate a report snapshot now?" confirmLabel="Generate" onConfirm={generate} busy={act.busy}>
-        <p>This freezes everything OpsIQ knows at this moment into a new permanent snapshot, in addition to the scheduled report. It does not change any issue or health state.</p>
+        <p>This freezes everything S.A.M. knows at this moment into a new permanent snapshot, in addition to the scheduled report. It does not change any issue or health state.</p>
       </ConfirmDialog>
     </>
   );

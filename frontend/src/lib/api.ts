@@ -1,5 +1,5 @@
 /**
- * API client. All requests go to the OpsIQ backend under /api (same origin, cookie session).
+ * API client. All requests go to the S.A.M. backend under /api (same origin, cookie session).
  * State-changing requests carry the per-session CSRF token obtained from GET /api/auth/me.
  * The frontend never talks to infrastructure APIs.
  */
@@ -50,7 +50,7 @@ export async function request<T = any>(method: string, path: string, opts: { par
   try {
     resp = await fetch(url, { method, headers, credentials: "same-origin", body: opts.body === undefined ? undefined : form ? (opts.body as FormData) : JSON.stringify(opts.body) });
   } catch {
-    throw new ApiError(0, "Cannot reach the OpsIQ server. Check your network connection.");
+    throw new ApiError(0, "Cannot reach the S.A.M. server. Check your network connection.");
   }
   if (resp.status === 401) {
     if (!path.startsWith("/auth/me")) unauthListeners.forEach((fn) => fn());

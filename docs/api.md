@@ -9,11 +9,16 @@ after API changes (see [development.md](development.md)).
 
 ## Authentication model
 
-The API is designed for the OpsIQ web application: cookie session established by Entra ID
+The API is designed for the S.A.M. web application: cookie session established by Entra ID
 sign-in. There are no API keys or bearer tokens, so unattended API clients are not supported
 at present.
 
 1. `GET /api/auth/login?next=/…` → redirect to Microsoft; callback sets the session cookie.
+   Where they are switched on, `POST /api/auth/local-login` (`email`, `password`) and
+   `POST /api/auth/ad-login` (`username`, `password` - an Active Directory account in a mapped
+   group) set the same cookie and return `csrf_token`. Both answer 404 when switched off and
+   401 with one uniform message for every refusal; `ad-login` answers 503 when no domain
+   controller could be reached and verified.
 2. `GET /api/auth/me` → user, role, permissions and `csrf_token`.
 3. Send `X-CSRF-Token: <csrf_token>` on every non-GET request.
 
@@ -53,7 +58,7 @@ Other record parameters: `integration_type`, `instance_id`, `kind`, `category`, 
 
 | Area | Endpoints |
 |---|---|
-| Auth and preferences | `/auth/config`, `/auth/login`, `/auth/callback`, `/auth/logout`, `/auth/me`, `/me/preferences`, `/views` |
+| Auth and preferences | `/auth/config`, `/auth/login`, `/auth/callback`, `/auth/local-login`, `/auth/ad-login`, `/auth/change-password`, `/auth/logout`, `/auth/me`, `/me/preferences`, `/views` |
 | Metadata | `/meta` (integration types, config schemas, categories, anchors, enumerations) |
 | Dashboard | `/dashboard/summary`, `/dashboard/trends`, `/timeline`, `/search` |
 | Integrations | `/integrations` (CRUD), `/integrations/{id}/credentials`, `/test`, `/collect`, `/integrations/test-jobs/{job}`, `/schedules/{id}`, `/capability-matrix` |
@@ -74,7 +79,7 @@ Other record parameters: `integration_type`, `instance_id`, `kind`, `category`, 
 | Audit | `/audit`, `/audit/verify` |
 
 Unauthenticated: `/healthz`, `/readyz` (outside `/api`), `/api/auth/config`, `/api/auth/login`,
-`/api/auth/callback`.
+`/api/auth/callback`, and the sign-in requests `/api/auth/local-login` and `/api/auth/ad-login`.
 
 ## Behaviours worth knowing
 

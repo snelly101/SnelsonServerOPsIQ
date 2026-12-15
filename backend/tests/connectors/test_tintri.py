@@ -164,7 +164,7 @@ def make(overrides: dict[str, Any] | None = None, *, login: Any = None, password
     cls = TintriGlobalCenterConnector
     client = GuardedClient({HOST}, transport=httpx.MockTransport(handler), skip_dns_check=True,
                            readonly_post_paths=cls.readonly_post_paths, max_retries=1)
-    conn = cls(cls.config_model(base_url=f"https://{HOST}", username="opsiq-ro", **cfg),
+    conn = cls(cls.config_model(base_url=f"https://{HOST}", username="sam-ro", **cfg),
                {"password": password} if password else {}, client, "test")
     return conn, seen, state
 
@@ -180,7 +180,7 @@ async def test_sign_in_and_rejected_credentials():
     assert "test-pass" not in str(ei.value)
     conn, seen, _ = make()
     await conn.authenticate()
-    assert seen[0].method == "POST" and b'"username":"opsiq-ro"' in seen[0].content.replace(b" ", b"")
+    assert seen[0].method == "POST" and b'"username":"sam-ro"' in seen[0].content.replace(b" ", b"")
     assert conn.allowed_hosts() == [HOST]
 
 
@@ -217,7 +217,7 @@ async def test_alerts_window_keeps_old_alerts_that_are_still_new():
     assert one.name.startswith("TEST-TT-01: POLICY-REPL-LAG-0001") and one.attributes["code"] == "POLICY-REPL-LAG-0001"
     assert one.attributes["is_open"] is True and one.attributes["severity"] == "ALERT"
     assert by["ALT-2"].attributes["is_open"] is False and by["ALT-2"].attributes["vmstore_name"] == "TEST-TT-02"
-    assert by["ALT-5"].attributes["is_open"] is None  # a state OpsIQ does not know -> unknown, not closed
+    assert by["ALT-5"].attributes["is_open"] is None  # a state S.A.M. does not know -> unknown, not closed
     assert any("Window snapshot" in w for w in res.warnings)
 
 
@@ -235,7 +235,7 @@ async def test_replication_counts_come_from_the_vms_and_never_store_the_passphra
     assert len(res.records) == 2 and len(res.rejected) == 1
     link = next(r for r in res.records if r.source_id == "RPL-1").attributes
     # TEST-APP-01 up to date, TEST-ERR-05 running but its newest snapshot has waited 3 h (> 120 min) to replicate,
-    # TEST-HV-06 in a state OpsIQ does not know (never counted as working) and paused; its disabled target is ignored
+    # TEST-HV-06 in a state S.A.M. does not know (never counted as working) and paused; its disabled target is ignored
     assert (link["vms_replicating"], link["vms_up_to_date"], link["vms_running"]) == (3, 1, 1)
     assert (link["vms_with_replication_error"], link["vms_lagging_over_threshold"], link["vms_paused"]) == (1, 1, 1)
     assert link["affected_vms"] == "TEST-ERR-05, TEST-HV-06" and link["link_status"] == "UNKNOWN"

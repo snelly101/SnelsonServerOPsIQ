@@ -26,7 +26,7 @@ function TicketsDialog({ open, onClose }: { open: boolean; onClose: () => void }
   const q = useQuery<Paged<any>>({ queryKey: ["/tickets", multiple], queryFn: () => api.get("/tickets", { multiple, page_size: 100 }), enabled: open });
   if (!open) return null;
   return (
-    <Dialog open={open} onOpenChange={(o) => !o && onClose()} title="Helpdesk ticket references" size="lg" description="Tickets recorded in OpsIQ and the issues linked to each.">
+    <Dialog open={open} onOpenChange={(o) => !o && onClose()} title="Helpdesk ticket references" size="lg" description="Tickets recorded in S.A.M. and the issues linked to each.">
       <label className="mb-2 flex items-center gap-2 text-sm"><input type="checkbox" checked={multiple} onChange={(e) => setMultiple(e.target.checked)} /> Only tickets associated with multiple issues</label>
       {q.isLoading || (!q.data && !q.isError) ? <Skeleton className="h-32" /> : q.isError ? <ErrorState error={q.error} retry={() => q.refetch()} />
         : q.data!.items.length === 0 ? <EmptyState variant={multiple ? "no-match" : "no-records"} title={multiple ? "No ticket is linked to more than one issue" : "No ticket references recorded"} >{multiple ? "Untick the filter to see every recorded ticket." : "Record a ticket against an issue to see it here."}</EmptyState>
@@ -78,7 +78,7 @@ export function Issues() {
     { key: "severity", label: "Severity", type: "select", options: [{ value: "critical", label: "Critical" }, { value: "warning", label: "Warning" }, { value: "info", label: "Info" }] },
     { key: "workflow", label: "Workflow", type: "select", options: Object.entries(WORKFLOW_LABELS).map(([value, label]) => ({ value, label })) },
     { key: "integration_type", label: "Integration", type: "select", options: Object.entries(names).map(([value, label]) => ({ value, label })) },
-    { key: "origin", label: "Source", type: "select", options: [{ value: "opsiq", label: "Calculated by OpsIQ" }, { value: "native", label: "Vendor-native alert" }] },
+    { key: "origin", label: "Source", type: "select", options: [{ value: "opsiq", label: "Calculated by S.A.M." }, { value: "native", label: "Vendor-native alert" }] },
     { key: "ticket", label: "Ticket number", type: "text", placeholder: "Ticket number" },
   ], [names]);
 
@@ -122,7 +122,7 @@ export function Issues() {
       <DataTable<Issue>
         tableId="issues" endpoint="/issues" columns={columns} rowKey={(r) => r.id} quickFilters={quick} filters={filters}
         defaultFilters={{ state: "active", acknowledged: "false" }} passthrough={{ check_id: "Filtered by check", instance_id: "Filtered by instance", asset_id: "Filtered by asset" }}
-        searchable="Search issues" exportName="opsiq-issues" selectable={canWrite} refetchInterval={60_000}
+        searchable="Search issues" exportName="sam-issues" selectable={canWrite} refetchInterval={60_000}
         onRowClick={(r) => navigate(`/issues/${r.id}`)}
         emptyTitle={sp.get("state") === "resolved" ? "No resolved issues" : "No active issues"}
         emptyBody="No issues are recorded for this view. Confirm on Daily Assurance that data collection is complete before treating this as healthy."

@@ -37,6 +37,30 @@ const PERMS: [string, string, string[]][] = [
 ];
 const ROLES = Object.keys(ROLE_LABELS);
 
+/** Where a signed-in user's role comes from when no administrator has set it by hand. */
+export function roleSource(authSource: string): { label: string; follow: string; released: string } {
+  return authSource === "ad"
+    ? { label: "Active Directory groups (updated at sign-in)", follow: "Follow AD groups", released: "Override released — the role follows the Active Directory groups from the next sign-in" }
+    : { label: "Entra ID (updated at sign-in)", follow: "Follow Entra", released: "Override released — the role follows Entra from the next sign-in" };
+}
+
+/** The line under "Users & Roles": how people sign in to this server, and where their role comes from. */
+export function usersIntro(localOn: boolean, adOn: boolean): string {
+  const ad = adOn ? " Active Directory sign-in is enabled (OPSIQ_AD_AUTH_ENABLED): only members of a mapped Active Directory group can sign in, with the role of the highest group they are in." : "";
+  return localOn
+    ? `Local S.A.M. accounts are enabled on this server (OPSIQ_LOCAL_AUTH_ENABLED). Entra ID users get their role from app roles or mapped security groups at each sign-in; local accounts have the role set here.${ad}`
+    : adOn
+    ? `Local passwords are disabled on this server.${ad} Entra ID users get their role from app roles or mapped security groups at each sign-in. A manual override pins a user's role until it is released.`
+    : "Sign-in is through Microsoft Entra ID only; local passwords are disabled on this server. Roles normally come from Entra app roles or mapped security groups at each sign-in. A manual override pins a user's role until it is released.";
+}
+
+export const CLAIM_TYPES: Record<string, { option: string; column: string; field: string; hint?: string }> = {
+  group: { option: "Entra security group (object ID)", column: "Security group (object ID)", field: "Group object ID" },
+  app_role: { option: "App role value", column: "App role value", field: "App role value" },
+  ad_group: { option: "Active Directory group", column: "Active Directory group", field: "Group name or distinguished name",
+    hint: "The group's name (SAM-Administrators) or its full distinguished name (CN=SAM-Administrators,OU=Groups,DC=corp,DC=example). Members of groups inside it count too. A name that matches more than one group grants nothing." },
+};
+
 export function Users() {
   const { me } = useAuth();
   const users = useQuery<any[]>({ queryKey: ["/users"], queryFn: () => api.get("/users") });
@@ -47,6 +71,7 @@ export function Users() {
   const [deact, setDeact] = useState<any>(null);
   const cfg = useAuthConfig();
   const localOn = !!cfg.data?.local_auth_enabled;
+  const adOn = !!cfg.data?.ad_auth_enabled;
   const [newLocal, setNewLocal] = useState<any>(null);
   const [reset, setReset] = useState<any>(null);
   const [issued, setIssued] = useState<{ email: string; password: string } | null>(null);
@@ -59,12 +84,10 @@ export function Users() {
   return (
     <>
       <PageHeader title="Users & Roles"
-        description={localOn
-          ? "Local OpsIQ accounts are enabled on this server (OPSIQ_LOCAL_AUTH_ENABLED). Entra ID users get their role from app roles or mapped security groups at each sign-in; local accounts have the role set here."
-          : "Sign-in is through Microsoft Entra ID only; local passwords are disabled on this server. Roles normally come from Entra app roles or mapped security groups at each sign-in. A manual override pins a user's role until it is released."}
+        description={usersIntro(localOn, adOn)}
         actions={localOn ? <Button onClick={() => setNewLocal({ email: "", display_name: "", role: "engineer" })}><Plus />Add local account</Button> : undefined} />
       <Tabs defaultValue="users">
-        <TabsList><TabsTrigger value="users">Users</TabsTrigger><TabsTrigger value="mappings">Entra role mappings</TabsTrigger><TabsTrigger value="roles">Roles and permissions</TabsTrigger></TabsList>
+        <TabsList><TabsTrigger value="users">Users</TabsTrigger><TabsTrigger value="mappings">Role mappings</TabsTrigger><TabsTrigger value="roles">Roles and permissions</TabsTrigger></TabsList>
         <TabsContent value="users">
           <Card>
             <QueryBody q={users}>{() => (
@@ -79,8 +102,8 @@ export function Users() {
                   { header: "Role source", cell: (u) => u.auth_source === "local"
                     ? <span className="inline-flex items-center gap-1.5"><Badge>local account</Badge>{u.locked && <Badge tone="outline" className="border-warn/40 text-warn">locked</Badge>}{u.must_change_password && <span className="text-xs text-fg-muted">temporary password</span>}</span>
                     : u.role_source === "override"
-                    ? <span className="inline-flex items-center gap-2"><Badge tone="accent">manual override</Badge><button type="button" className="text-xs text-accent hover:underline disabled:opacity-50" disabled={act.busy} onClick={() => patch(u, { role_source: "entra" }, "Override released — the role follows Entra from the next sign-in")}>Follow Entra</button></span>
-                    : <span className="text-xs text-fg-muted">Entra ID (updated at sign-in)</span> },
+                    ? <span className="inline-flex items-center gap-2"><Badge tone="accent">manual override</Badge><button type="button" className="text-xs text-accent hover:underline disabled:opacity-50" disabled={act.busy} onClick={() => patch(u, { role_source: "entra" }, roleSource(u.auth_source).released)}>{roleSource(u.auth_source).follow}</button></span>
+                    : <span className="text-xs text-fg-muted">{roleSource(u.auth_source).label}</span> },
                   { header: "Last sign-in", cell: (u) => <RelativeTime value={u.last_login_at} /> },
                   { header: "Status", cell: (u) => u.is_active ? <OpStatus status="ok" label="Active" /> : <OpStatus status="unknown" label="Deactivated" /> },
                   { header: "", align: "right", cell: (u) => u.id !== me.id && (
@@ -96,12 +119,13 @@ export function Users() {
         </TabsContent>
         <TabsContent value="mappings">
           <Card>
-            <CardHeader title="Entra app roles and security groups → OpsIQ roles" description="App roles named exactly administrator, it_manager, engineer, auditor or viewer need no mapping. When a user matches several, the highest role applies. Users matching none are denied unless a default role is configured on the server."
+            <CardHeader title="Groups and app roles → S.A.M. roles" description={"Entra app roles named exactly administrator, it_manager, engineer, auditor or viewer need no mapping. When a user matches several, the highest role applies. Entra users matching none are denied unless a default role is configured on the server."
+              + (adOn ? " With Active Directory sign-in, only members of a mapped Active Directory group can sign in at all." : "")}
               actions={<Button size="sm" onClick={() => setAdd({ claim_type: "group", claim_value: "", role: "engineer", description: "" })}><Plus />Add mapping</Button>} />
             <QueryBody q={maps}>{() => (
-              <SimpleTable<any> rows={maps.data!} rowKey={(m) => m.id} empty="No mappings are defined here. Mappings from the server's environment configuration (OPSIQ_ENTRA_ROLE_MAP), if any, still apply and are not listed."
+              <SimpleTable<any> rows={maps.data!} rowKey={(m) => m.id} empty="No mappings are defined here. Mappings from the server's environment configuration (OPSIQ_ENTRA_ROLE_MAP, OPSIQ_AD_ROLE_MAP), if any, still apply and are not listed."
                 cols={[
-                  { header: "Claim", cell: (m) => (m.claim_type === "group" ? "Security group (object ID)" : "App role value") },
+                  { header: "Claim", cell: (m) => CLAIM_TYPES[m.claim_type]?.column ?? m.claim_type },
                   { header: "Value", cell: (m) => <code className="font-mono text-xs break-all">{m.claim_value}</code> },
                   { header: "Grants role", cell: (m) => <Badge tone="accent">{ROLE_LABELS[m.role] ?? m.role}</Badge> },
                   { header: "Description", cell: (m) => m.description || <span className="text-fg-subtle">—</span> },
@@ -136,9 +160,9 @@ export function Users() {
         <Dialog open onOpenChange={() => setAdd(null)} title="Add role mapping"
           footer={<><Button onClick={() => setAdd(null)}>Cancel</Button><Button variant="primary" loading={act.busy} disabled={!add.claim_value.trim()} onClick={async () => { const ok = await act.run(() => api.post("/role-mappings", { ...add, claim_value: add.claim_value.trim() }), "Mapping added (audited). It applies at each user's next sign-in.", ["/role-mappings"]); if (ok) setAdd(null); }}>Add</Button></>}>
           <div className="space-y-3">
-            <Field label="Claim type" required>{(i) => <Select id={i} value={add.claim_type} onChange={(e) => setAdd({ ...add, claim_type: e.target.value })}><option value="group">Entra security group (object ID)</option><option value="app_role">App role value</option></Select>}</Field>
-            <Field label={add.claim_type === "group" ? "Group object ID" : "App role value"} required>{(i) => <Input id={i} className="font-mono" value={add.claim_value} onChange={(e) => setAdd({ ...add, claim_value: e.target.value })} />}</Field>
-            <Field label="OpsIQ role" required>{(i) => <Select id={i} value={add.role} onChange={(e) => setAdd({ ...add, role: e.target.value })}>{ROLES.map((r) => <option key={r} value={r}>{ROLE_LABELS[r]}</option>)}</Select>}</Field>
+            <Field label="Claim type" required>{(i) => <Select id={i} value={add.claim_type} onChange={(e) => setAdd({ ...add, claim_type: e.target.value })}>{Object.entries(CLAIM_TYPES).filter(([k]) => k !== "ad_group" || adOn).map(([k, c]) => <option key={k} value={k}>{c.option}</option>)}</Select>}</Field>
+            <Field label={CLAIM_TYPES[add.claim_type].field} hint={CLAIM_TYPES[add.claim_type].hint} required>{(i) => <Input id={i} className="font-mono" maxLength={512} value={add.claim_value} onChange={(e) => setAdd({ ...add, claim_value: e.target.value })} />}</Field>
+            <Field label="S.A.M. role" required>{(i) => <Select id={i} value={add.role} onChange={(e) => setAdd({ ...add, role: e.target.value })}>{ROLES.map((r) => <option key={r} value={r}>{ROLE_LABELS[r]}</option>)}</Select>}</Field>
             <Field label="Description">{(i) => <Input id={i} value={add.description} onChange={(e) => setAdd({ ...add, description: e.target.value })} />}</Field>
           </div>
         </Dialog>

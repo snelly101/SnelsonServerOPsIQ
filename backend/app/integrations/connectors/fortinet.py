@@ -4,7 +4,7 @@ Authentication: REST API administrator token sent as ``Authorization: Bearer <to
 (never as a URL parameter; URL tokens are disabled by default and removed in FortiOS 8.0).
 
 Only ``GET /api/v2/monitor/...`` is used. No ``/api/v2/cmdb`` (configuration) calls and no
-POST monitor actions exist in this module - OpsIQ never changes firewall configuration.
+POST monitor actions exist in this module - S.A.M. never changes firewall configuration.
 
 Verification status: the Fortinet documentation sites (docs.fortinet.com, FNDN) were not
 reachable from the build environment. Bearer-token auth and ``monitor/system/status`` were
@@ -134,7 +134,7 @@ class FortiGateConnector(Connector):
         Capability("firmware.available", "Installed and available firmware versions", CapabilityStatus.SUPPORTED,
                    "Requires FortiGuard connectivity on the device."),
         Capability("firmware.recommendation", "Firmware upgrade recommendation", CapabilityStatus.LIMITED,
-                   "requires Fortinet upgrade path tool; not automated. OpsIQ lists available versions only and "
+                   "requires Fortinet upgrade path tool; not automated. S.A.M. lists available versions only and "
                    "never recommends the highest version."),
         Capability("security.advisories", "Security advisory (PSIRT) exposure", CapabilityStatus.UNSUPPORTED,
                    "Not reliably identifiable from the device API; no verified machine-readable source integrated."),

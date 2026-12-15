@@ -61,7 +61,7 @@ measured RTO.
 
 ## RPO / RTO guidance
 
-* RPO equals the backup interval (24 h with the cron above). OpsIQ's data is largely
+* RPO equals the backup interval (24 h with the cron above). S.A.M.'s data is largely
   re-collectable - the irreplaceable parts are issue history, notes, ticket references, daily
   reviews, snapshots and the audit log. Run the script more often if a day of those matters.
 * RTO is dominated by restore time; expect minutes for a few GB. Measure it in the drill.

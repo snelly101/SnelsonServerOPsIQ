@@ -132,7 +132,7 @@ class EntraConnector(GraphConnector):
                    f"Requires {P_APP}. Metadata only - secret values are never returned by Graph or stored."),
         Capability("conditional_access.policies", "Conditional Access policy inventory and changes",
                    CapabilityStatus.SUPPORTED,
-                   f"Requires {P_POLICY}. Name, state and modified time only; changes are detected by OpsIQ."),
+                   f"Requires {P_POLICY}. Name, state and modified time only; changes are detected by S.A.M."),
         Capability("users.guests", "Guest users and when they last signed in", CapabilityStatus.LICENCE_REQUIRED,
                    f"Requires {P_USER} and {P_AUDIT}, and Microsoft Entra ID P1 or P2 (sign-in activity is a "
                    "premium property). 'Last sign-in' is the latest of interactive, non-interactive and "

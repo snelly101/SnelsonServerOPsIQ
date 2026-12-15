@@ -118,7 +118,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         collapsed ? "lg:w-[52px] w-60" : "w-60", mobileOpen ? "translate-x-0" : "-translate-x-full",
       )}>
         <div className={cn("flex items-center h-12 px-3 border-b border-sidebar-border shrink-0", collapsed && "lg:justify-center lg:px-0")}>
-          <Link to="/" aria-label="SnelsonServer OpsIQ home" className="block min-w-0 max-w-full"><Logo collapsed={collapsed && !mobileOpen} /></Link>
+          <Link to="/" aria-label="SnelsonServer S.A.M. home" className="block min-w-0 max-w-full"><Logo collapsed={collapsed && !mobileOpen} /></Link>
         </div>
         <Sidebar collapsed={collapsed && !mobileOpen} onNavigate={() => setMobileOpen(false)} />
         <div className="hidden lg:flex border-t border-sidebar-border p-2">

@@ -186,7 +186,7 @@ def send_email(recipients: list[str], subject: str, body: dict, attachments: lis
     for item in body.get("items", []):
         text.append(f" - {item}")
     if body.get("url"):
-        text += ["", f"Open in OpsIQ: {body['url']}"]
+        text += ["", f"Open in S.A.M.: {body['url']}"]
     msg.set_content("\n".join(text))
     for name, data, mime in attachments or []:
         main, sub = mime.split("/", 1)
@@ -214,13 +214,13 @@ def send_teams(url: str, subject: str, body: dict, transport: httpx.BaseTranspor
             "content": {
                 "$schema": "http://adaptivecards.io/schemas/adaptive-card.json", "type": "AdaptiveCard", "version": "1.4",
                 "body": [
-                    {"type": "TextBlock", "text": "SnelsonServer OpsIQ", "size": "Small", "isSubtle": True},
+                    {"type": "TextBlock", "text": "SnelsonServer S.A.M.", "size": "Small", "isSubtle": True},
                     {"type": "TextBlock", "text": subject, "weight": "Bolder", "wrap": True},
                     {"type": "FactSet", "facts": [{"title": k, "value": v} for k, v in _lines(body)][:12]},
                     *([{"type": "TextBlock", "wrap": True, "text": "\n".join(f"- {i}" for i in body["items"][:15])}]
                       if body.get("items") else []),
                 ],
-                "actions": [{"type": "Action.OpenUrl", "title": "Open in OpsIQ", "url": body["url"]}] if body.get("url") else [],
+                "actions": [{"type": "Action.OpenUrl", "title": "Open in S.A.M.", "url": body["url"]}] if body.get("url") else [],
             },
         }],
     }
@@ -245,7 +245,7 @@ def _send(ch: NotificationChannel, subject: str, body: dict) -> None:
             with session_scope() as s:
                 snap = s.get(DailySnapshot, _uuid.UUID(body["snapshot_id"]))
                 if snap is not None:
-                    attachments = [(f"opsiq-daily-report-{snap.operational_date}.pdf", reporting.snapshot_pdf(snap), "application/pdf")]
+                    attachments = [(f"sam-daily-report-{snap.operational_date}.pdf", reporting.snapshot_pdf(snap), "application/pdf")]
         send_email(list(ch.config.get("recipients", [])), subject, body, attachments)
     elif ch.type == "teams":
         send_teams(decrypt_secrets(ch.secret_encrypted).get("url", ""), subject, body)
@@ -306,7 +306,7 @@ def digest_sweep(s: Session, now: datetime | None = None) -> int:
                 d.last_error = "included in digest"
             s.add(NotificationDelivery(
                 rule_id=rule.id, channel_id=cid, channel_name=items[0].channel_name, event_type="digest",
-                dedupe_key=f"digest:{rule.id}:{now.isoformat()}", subject=f"OpsIQ digest: {len(items)} notification(s) - {rule.name}",
+                dedupe_key=f"digest:{rule.id}:{now.isoformat()}", subject=f"S.A.M. digest: {len(items)} notification(s) - {rule.name}",
                 body={"count": len(items), "items": [d.subject for d in items][:50],
                       "url": get_settings().public_url + "/issues"}, status="pending", next_attempt_at=now, created_at=now))
             n += 1

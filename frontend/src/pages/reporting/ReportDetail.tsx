@@ -52,9 +52,9 @@ export function ReportDetail() {
       <PageHeader title={`Daily report — ${formatDate(r.operational_date)}`}
         description={<>Frozen at {formatDateTime(r.cutoff_at)} by {r.generated_by}. <Link className="text-accent hover:underline" to="/reports/daily">All reports</Link></>}
         actions={<>
-          <Button onClick={() => dl(`/reports/${id}/pdf`, {}, `opsiq-daily-report-${r.operational_date}.pdf`)}><FileText />PDF</Button>
+          <Button onClick={() => dl(`/reports/${id}/pdf`, {}, `sam-daily-report-${r.operational_date}.pdf`)}><FileText />PDF</Button>
           {(["checks", "issues", "assurance", "collection_exceptions"] as const).map((s) => (
-            <Button key={s} onClick={() => dl(`/reports/${id}/csv`, { section: s }, `opsiq-${s}-${r.operational_date}.csv`)}><Download />{titleCase(s)} CSV</Button>
+            <Button key={s} onClick={() => dl(`/reports/${id}/csv`, { section: s }, `sam-${s}-${r.operational_date}.csv`)}><Download />{titleCase(s)} CSV</Button>
           ))}
         </>} />
 

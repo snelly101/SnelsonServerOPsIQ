@@ -159,7 +159,7 @@ export function AssetDetail() {
     <>
       <PageHeader title={a.display_name || a.ref}
         description={<span className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          <span>{assetTypeLabel(a.asset_type)}</span><span className="text-fg-subtle">·</span><span className="tabular" title={`Immutable OpsIQ asset identifier: ${a.id}`}>{a.ref}</span>
+          <span>{assetTypeLabel(a.asset_type)}</span><span className="text-fg-subtle">·</span><span className="tabular" title={`Immutable S.A.M. asset identifier: ${a.id}`}>{a.ref}</span>
           {a.status !== "active" && <Badge className="bg-unknown-soft text-unknown">{titleCase(a.status)}</Badge>}
           {a.group_labels.map((g) => <Badge key={g} tone="outline">{g}</Badge>)}
           <span className="text-fg-subtle">·</span><span>Match confidence {confidenceLabel(a.match_confidence)}</span>

@@ -1,4 +1,4 @@
-# SnelsonServer OpsIQ - production deployment (single Ubuntu host).
+# SnelsonServer S.A.M. - production deployment (single Ubuntu host).
 #   cd deploy && cp .env.example .env && ./scripts/init-secrets.sh && docker compose up -d
 name: opsiq
 
@@ -76,7 +76,7 @@ services:
     depends_on:
       migrate: { condition: service_completed_successfully }
       redis: { condition: service_healthy }
-    networks: [data, edge, egress]   # egress: Entra ID token endpoint / JWKS during sign-in
+    networks: [data, edge, egress]   # egress: Entra ID token endpoint / JWKS, or the domain controllers (LDAPS), during sign-in
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/readyz', timeout=4).status == 200 else 1)"]
       interval: 15s

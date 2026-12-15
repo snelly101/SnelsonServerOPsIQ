@@ -106,7 +106,7 @@ def verdict(out_of_date: Any, since: datetime | None, last_live: datetime | None
         return "unknown"
     if out_of_date is False:
         return "current"
-    # ``since`` is when OpsIQ first *saw* it out of date, which can be long after it went out of date.
+    # ``since`` is when S.A.M. first *saw* it out of date, which can be long after it went out of date.
     # Hard evidence that it has been out of date for a long time (many releases behind) overrides it.
     if not long_out_of_date and since is not None and (now - since).total_seconds() < grace_days * 86400:
         return "recent"
@@ -233,7 +233,7 @@ def behind(installed: Any, latest: Any) -> bool | None:
 #   * Out of date = a monitored component is more versions behind the latest than the class allows.
 #     The latest is the version an administrator entered, else the newest seen on any device.
 #   * It is reported once it has been behind for longer than the time allowance, counted from when
-#     OpsIQ first read the device as not being on the newest version - and only if the device has been
+#     S.A.M. first read the device as not being on the newest version - and only if the device has been
 #     online in that time.
 #   * Versions come from readings taken per device every few hours. No reading, a reading with no
 #     version, or one too old to speak for the device now, is *unknown* - never up to date.

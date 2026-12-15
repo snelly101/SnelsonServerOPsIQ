@@ -57,7 +57,7 @@ Then:
    (`chmod 0444 certs/server.key` on a host directory only root can enter, or adjust
    ownership to the container user).
 4. Append your enterprise CA certificates to `certs/ca-bundle.pem`. This bundle is used for all
-   outbound TLS from OpsIQ (integrations, SMTP).
+   outbound TLS from S.A.M. (integrations, SMTP, Active Directory sign-in).
 5. Copy `secrets/credential_keys` to a safe place **separate from database backups**.
 
 ## 3. Start
@@ -76,7 +76,9 @@ example missing Entra settings, short session secret, non-HTTPS public URL).
 ## 4. First sign-in
 
 If the Entra app registration is not ready yet, you can start with local accounts instead:
-see [local-accounts.md](local-accounts.md) and switch to Entra later.
+see [local-accounts.md](local-accounts.md) and switch to Entra later. To let people sign in
+with their Active Directory user name and password instead - members of AD groups you choose -
+see [active-directory-sign-in.md](active-directory-sign-in.md).
 
 1. Assign yourself the `administrator` app role in Entra (or map a group) - access is
    **denied by default** for tenant users with no role.
@@ -96,8 +98,8 @@ install are correct.
 | `docker compose ps` | all services `healthy`; `migrate` exited 0 |
 | Administration → Application Health | scheduler heartbeat, at least one worker, queue depth, disk |
 
-Set up external monitoring as described in [operations.md](operations.md) - OpsIQ must not be
-the only thing watching OpsIQ.
+Set up external monitoring as described in [operations.md](operations.md) - S.A.M. must not be
+the only thing watching S.A.M.
 
 Schedule backups: [backup-restore.md](backup-restore.md).
 
@@ -120,9 +122,9 @@ Outbound from the host (the `worker`, `scheduler` and `api` containers):
 | E-mail notifications | SMTP relay | 587 (default) | scheduler |
 | Teams notifications | your Workflows URL host (`*.logic.azure.com`, `*.api.powerplatform.com`) | 443 | scheduler |
 
-OpsIQ also enforces its own outbound policy: an integration can only reach the host(s)
+S.A.M. also enforces its own outbound policy: an integration can only reach the host(s)
 configured on that instance plus the connector's fixed vendor cloud hosts, and internal
 addresses must fall inside `OPSIQ_OUTBOUND_ALLOW_CIDRS`. Narrow that setting to your management
 networks. Only HTTPS destinations are permitted.
 
-There is no proxy configuration option in OpsIQ itself; direct outbound HTTPS is assumed.
+There is no proxy configuration option in S.A.M. itself; direct outbound HTTPS is assumed.

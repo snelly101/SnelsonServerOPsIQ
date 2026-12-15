@@ -42,7 +42,7 @@ export function confidenceLabel(c: number | null | undefined): ReactNode {
   return <span className="tabular" title="Lowest confidence among the matches that make up this asset">{Math.round(c * 100)}%</span>;
 }
 
-export function AssetTable({ tableId, baseParams, quickFilters, typeOptions, emptyTitle, emptyBody, exportName = "opsiq-assets" }: {
+export function AssetTable({ tableId, baseParams, quickFilters, typeOptions, emptyTitle, emptyBody, exportName = "sam-assets" }: {
   tableId: string; baseParams?: Record<string, unknown>; quickFilters?: QuickFilter[]; typeOptions?: string[]; emptyTitle?: string; emptyBody?: ReactNode; exportName?: string;
 }) {
   const names = useIntegrationNames();
@@ -51,7 +51,7 @@ export function AssetTable({ tableId, baseParams, quickFilters, typeOptions, emp
     { id: "name", header: "Asset", sortKey: "display_name", pinned: true, minWidth: 220, cell: (r) => (
       <span className="flex items-center gap-1.5 min-w-0"><Link to={`/assets/${r.id}`} className="font-medium hover:underline truncate" onClick={(e) => e.stopPropagation()}>{r.display_name || r.ref}</Link>
         {r.status !== "active" && <Badge tone="outline">{r.status === "absent" ? "no longer in any source" : r.status}</Badge>}</span>) },
-    { id: "ref", header: "OpsIQ ID", sortKey: "ref", width: 100, defaultHidden: true, cell: (r) => <span className="tabular text-xs text-fg-muted">{r.ref}</span> },
+    { id: "ref", header: "S.A.M. ID", sortKey: "ref", width: 100, defaultHidden: true, cell: (r) => <span className="tabular text-xs text-fg-muted">{r.ref}</span> },
     { id: "type", header: "Type", sortKey: "asset_type", width: 140, cell: (r) => assetTypeLabel(r.asset_type) },
     { id: "sources", header: "Sources", width: 240, cell: (r) => <SourceBadges sources={r.sources} names={names} /> },
     { id: "issues", header: "Open issues", width: 100, align: "right", cell: (r) => (r.open_issues ? <Link to={`/issues?state=active&asset_id=${r.id}`} onClick={(e) => e.stopPropagation()}><StateCount state="warning" count={r.open_issues} /></Link> : <span className="text-fg-subtle tabular">0</span>) },

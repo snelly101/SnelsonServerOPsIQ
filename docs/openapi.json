@@ -1,7 +1,7 @@
 {
  "openapi": "3.1.0",
  "info": {
-  "title": "SnelsonServer OpsIQ",
+  "title": "SnelsonServer S.A.M.",
   "description": "IT Operations & Infrastructure Assurance API",
   "version": "0.1.0"
  },
@@ -180,6 +180,46 @@
       "application/json": {
        "schema": {
         "$ref": "#/components/schemas/LocalLogin"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/auth/ad-login": {
+   "post": {
+    "tags": [
+     "auth"
+    ],
+    "summary": "Ad Login",
+    "description": "Sign in with an Active Directory user name and password. 404 unless OPSIQ_AD_AUTH_ENABLED=true.\n\nThe user name may be ``jsmith``, ``jsmith@corp.example`` or ``CORP\\jsmith``. Only members of an AD\ngroup that is mapped to a role are let in. The password is used for one LDAPS bind and is neither\nstored nor logged.",
+    "operationId": "ad_login_api_auth_ad_login_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/AdLogin"
        }
       }
      },
@@ -7037,6 +7077,28 @@
  },
  "components": {
   "schemas": {
+   "AdLogin": {
+    "properties": {
+     "username": {
+      "type": "string",
+      "maxLength": 256,
+      "minLength": 1,
+      "title": "Username"
+     },
+     "password": {
+      "type": "string",
+      "maxLength": 256,
+      "minLength": 1,
+      "title": "Password"
+     }
+    },
+    "type": "object",
+    "required": [
+     "username",
+     "password"
+    ],
+    "title": "AdLogin"
+   },
    "AssetPatch": {
     "properties": {
      "group_labels": {
@@ -8219,13 +8281,14 @@
       "type": "string",
       "enum": [
        "app_role",
-       "group"
+       "group",
+       "ad_group"
       ],
       "title": "Claim Type"
      },
      "claim_value": {
       "type": "string",
-      "maxLength": 128,
+      "maxLength": 512,
       "minLength": 1,
       "title": "Claim Value"
      },

@@ -538,7 +538,7 @@ def test_trend_agent_currency_screen_data(client):
     assert (three["agent_releases_behind"], three["agent_behind_entered"]) == (3, True)
     assert by["CURRENT"]["agent_releases_behind"] == 0 and by["CURRENT"]["agent_behind_entered"] is False
 
-    # Seen live: an agent 17 releases behind shown as "within allowance" because OpsIQ had only first seen it
+    # Seen live: an agent 17 releases behind shown as "within allowance" because S.A.M. had only first seen it
     # out of date six days earlier. The version gap is evidence in itself and overrides the first-seen date.
     with session_scope() as s:
         for r in s.query(SourceRecord).filter(SourceRecord.kind == "endpoint", SourceRecord.name == "AGENT-RECENT"):

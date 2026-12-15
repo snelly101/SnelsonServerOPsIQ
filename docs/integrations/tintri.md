@@ -1,6 +1,6 @@
 # Tintri Global Center integration (`tintri_tgc`)
 
-Read-only. One Tintri Global Center (TGC) reports every VMstore it manages, so a single OpsIQ
+Read-only. One Tintri Global Center (TGC) reports every VMstore it manages, so a single S.A.M.
 integration covers the whole Tintri estate.
 
 > **Verification status.** Field names and response shapes were taken from real read-only output of
@@ -33,7 +33,7 @@ integration covers the whole Tintri estate.
 | Virtual machines | `GET /api/v310/vm` (paged) |
 | Sign out | `GET /api/v310/session/logout` |
 
-Tintri's API includes many write operations (reboot, failover, snapshot delete, …). OpsIQ's HTTP
+Tintri's API includes many write operations (reboot, failover, snapshot delete, …). S.A.M.'s HTTP
 guard only permits POST to the sign-in path declared by the connector, so none of them can be
 called, and a Read Only account could not perform them anyway.
 
@@ -84,7 +84,7 @@ Tintri shows it, can contain the destination address and is kept.
 ## How replication is judged
 
 Global Center 5.0 returns status `UNKNOWN` and zero counters for every replication link, even while
-VMs replicate over it. OpsIQ therefore counts from the VMs: each VM lists its outgoing replications
+VMs replicate over it. S.A.M. therefore counts from the VMs: each VM lists its outgoing replications
 with a destination, a state, an alert threshold and the time of the last replicated snapshot.
 
 * **VMs replicating** - VMs with an enabled outgoing replication over the link.

@@ -13,3 +13,4 @@
 - [0011 Assurance "verified" requires an independent source count](0011-verified-requires-independent-count.md)
 - [0012 Demonstration data lives in a development-only tool outside the application](0012-demo-data-isolated-in-devtools.md)
 - [0013 Opt-in local accounts](0013-opt-in-local-accounts.md)
+- [0014 Active Directory sign-in binds as the person, over verified LDAPS, with no service account](0014-ad-sign-in-binds-as-the-person.md)

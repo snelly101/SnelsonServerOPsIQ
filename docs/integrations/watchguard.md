@@ -25,10 +25,10 @@ only POST permitted by the HTTP guard is the token request.
 1. In WatchGuard Cloud sign in as an operator with the Owner or Administrator role and open
    **Administration > Managed Access**; enable **API Access**.
 2. Note the **API URL** (region specific, e.g. `https://api.usa.cloud.watchguard.com`), the
-   **API Key**, and the **Access ID (Read-only)** with its password. **Do not give OpsIQ the
+   **API Key**, and the **Access ID (Read-only)** with its password. **Do not give S.A.M. the
    read-write access ID.**
 3. Note the account ID from **My Account** (`WGC-…` / `ACC-…`).
-4. In OpsIQ add an instance of *WatchGuard Cloud*:
+4. In S.A.M. add an instance of *WatchGuard Cloud*:
 
 | Setting | Value |
 |---|---|
@@ -40,7 +40,7 @@ only POST permitted by the HTTP guard is the token request.
 | secret `access_password` | read-only password |
 | secret `api_key` | API key |
 
-Outbound HTTPS to the API URL host must be allowed from the OpsIQ workers. Rotate credentials
+Outbound HTTPS to the API URL host must be allowed from the S.A.M. workers. Rotate credentials
 by regenerating them under Managed Access and using *Rotate credentials* on the instance.
 
 ## Validating the field mapping

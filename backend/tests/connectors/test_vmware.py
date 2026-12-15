@@ -161,7 +161,7 @@ def conn(monkeypatch):
     FakeSession.alarm_states, FakeSession.vsan, FakeSession.missing = [], None, []
     monkeypatch.setattr(VMwareVCenterConnector, "session_factory", FakeSession)
     monkeypatch.setattr(VMwareVCenterConnector, "_guard", lambda self: None)
-    cfg = VMwareVCenterConnector.config_model(host="vc01.corp.example", username="svc-opsiq-test@vsphere.local")
+    cfg = VMwareVCenterConnector.config_model(host="vc01.corp.example", username="svc-sam-test@vsphere.local")
     return VMwareVCenterConnector(cfg, {"password": "x"}, http=None)
 
 

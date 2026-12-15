@@ -97,7 +97,7 @@ function EvidencePanel({ item, onClose, live }: { item: CheckItem | null; onClos
           <StatusBadge state={item.state} />
           {item.in_maintenance && <MaintenanceBadge />}
           {item.origin === "native" && <Badge tone="outline" title="Reported by the source platform's own alerting">Vendor-native alert</Badge>}
-          {item.origin === "opsiq" && <Badge tone="outline" title="Calculated by OpsIQ from collected data">Calculated by OpsIQ</Badge>}
+          {item.origin === "opsiq" && <Badge tone="outline" title="Calculated by S.A.M. from collected data">Calculated by S.A.M.</Badge>}
         </div>
         {item.description && <p className="text-sm text-fg-muted">{item.description}</p>}
         {ev.explanation && (
@@ -297,7 +297,7 @@ export function DailyChecks() {
               </EmptyState></Card>
             ) : data.items.length === 0 ? (
               <Card><EmptyState variant="no-records" title="No checks have been evaluated yet">
-                Checks appear after an integration has been configured and its first collection has run. Until then OpsIQ makes no statement about health.
+                Checks appear after an integration has been configured and its first collection has run. Until then S.A.M. makes no statement about health.
               </EmptyState></Card>
             ) : items.length === 0 ? (
               <Card><EmptyState variant="no-match" /></Card>

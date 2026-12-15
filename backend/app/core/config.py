@@ -13,7 +13,7 @@ from pathlib import Path
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-APP_NAME = "SnelsonServer OpsIQ"
+APP_NAME = "SnelsonServer S.A.M."
 APP_VERSION = "0.1.0"
 
 
@@ -55,6 +55,23 @@ class Settings(BaseSettings):
     local_auth_max_failures: int = 5
     local_auth_lockout_minutes: int = 15
     local_auth_min_password_length: int = 12
+
+    # --- Active Directory sign-in: a domain user name and password, for members of mapped AD groups ---
+    # Off by default. The person's own credentials are used for one LDAPS bind and never stored.
+    ad_auth_enabled: bool = False
+    # Domain controllers, tried in order: comma separated ldaps:// addresses by DNS name (the name must be
+    # on the controller's certificate, and the certificate must chain to OPSIQ_CA_BUNDLE).
+    ad_servers: str = ""
+    ad_domain: str = ""  # DNS name of the domain: completes a bare user name (jsmith -> jsmith@corp.example)
+    ad_base_dn: str = ""  # where users and groups are looked up; empty = the domain itself (DC=corp,DC=example)
+    # JSON object: {"<AD group name or distinguished name>": "administrator", ...}. Membership counts through
+    # nested groups. More can be added under Administration -> Users; nobody outside a mapped group can sign in.
+    ad_role_map: dict[str, str] = Field(default_factory=dict)
+    # Refused attempts allowed per user name within the window before AD is no longer asked. Keep this below
+    # the domain's own lockout threshold: every refused attempt here also counts against the account in AD.
+    ad_max_failures: int = Field(3, ge=1, le=50)
+    ad_lockout_minutes: int = Field(30, ge=1, le=1440)
+    ad_timeout_seconds: int = Field(10, ge=2, le=60)
 
     # Development-only sign in without Entra. Refused when environment == production.
     dev_auth_enabled: bool = False
@@ -102,6 +119,10 @@ class Settings(BaseSettings):
     def is_production(self) -> bool:
         return self.environment == "production"
 
+    @property
+    def ad_server_list(self) -> list[str]:
+        return [s.strip() for s in self.ad_servers.split(",") if s.strip()]
+
     def validate_for_runtime(self) -> None:
         """Fail closed on insecure configuration."""
         problems: list[str] = []
@@ -113,13 +134,24 @@ class Settings(BaseSettings):
             if self.dev_auth_enabled:
                 problems.append("OPSIQ_DEV_AUTH_ENABLED is not permitted in production")
             entra = self.entra_tenant_id and self.entra_client_id and self.entra_client_secret
-            if not entra and not self.local_auth_enabled:
-                problems.append("Configure Entra ID SSO (tenant id, client id, client secret) or set "
-                                "OPSIQ_LOCAL_AUTH_ENABLED=true to use local accounts")
+            if not entra and not self.local_auth_enabled and not self.ad_auth_enabled:
+                problems.append("Configure Entra ID SSO (tenant id, client id, client secret), Active Directory sign-in "
+                                "(OPSIQ_AD_AUTH_ENABLED=true) or set OPSIQ_LOCAL_AUTH_ENABLED=true to use local accounts")
             if (self.entra_tenant_id or self.entra_client_id) and not entra:
                 problems.append("Entra ID SSO is partially configured: tenant id, client id and client secret are all required")
             if not self.public_url.startswith("https://"):
                 problems.append("OPSIQ_PUBLIC_URL must be https in production")
+        if self.ad_auth_enabled:
+            if not self.ad_server_list:
+                problems.append("OPSIQ_AD_SERVERS must name at least one domain controller (ldaps://dc01.corp.example)")
+            for s in self.ad_server_list:
+                if "://" in s and not s.lower().startswith("ldaps://"):
+                    problems.append(f"OPSIQ_AD_SERVERS: '{s}' is not an ldaps:// address - passwords are only sent over LDAPS")
+            if "." not in self.ad_domain.strip("."):
+                problems.append("OPSIQ_AD_DOMAIN must be the DNS name of the Active Directory domain (corp.example)")
+            for group, role in self.ad_role_map.items():
+                if role not in ("administrator", "it_manager", "engineer", "auditor", "viewer"):
+                    problems.append(f"OPSIQ_AD_ROLE_MAP: '{role}' (for {group}) is not a role")
         if problems:
             raise RuntimeError("Invalid configuration: " + "; ".join(problems))
 

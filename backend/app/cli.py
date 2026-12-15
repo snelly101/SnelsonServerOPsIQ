@@ -21,6 +21,10 @@ def main() -> None:
     lu.add_argument("--name", default="")
     rp = sub.add_parser("reset-local-password", help="issue a new one-time password for a local account and unlock it")
     rp.add_argument("--email", required=True)
+    ad = sub.add_parser("test-ad-login", help="check Active Directory sign-in for one user: asks for the password (not shown), "
+                                              "then says which domain controller answered, which mapped groups the user is in "
+                                              "and the role that gives - or exactly why not. Changes nothing.")
+    ad.add_argument("username", help="jsmith, jsmith@corp.example or CORP\\jsmith")
     args = p.parse_args()
 
     from app.core.config import get_settings
@@ -57,6 +61,35 @@ def main() -> None:
                 print("It must be changed at first sign-in and is not stored or shown again.")
         except HTTPException as e:
             sys.exit(f"error: {e.detail}")
+    elif args.cmd == "test-ad-login":
+        import getpass
+
+        from app.core import ad, security
+        cfg = get_settings()
+        if not cfg.ad_auth_enabled:
+            sys.exit("Active Directory sign-in is switched off (OPSIQ_AD_AUTH_ENABLED=true turns it on)")
+        with session_scope() as s:
+            mapping = security.ad_group_roles(s)
+        print(f"domain: {cfg.ad_domain}   look-ups under: {ad.base_dn(cfg)}")
+        print(f"domain controllers: {', '.join(cfg.ad_server_list) or '(none)'}")
+        print(f"groups that grant a role: {len(mapping)}")
+        for group, role in sorted(mapping.items(), key=lambda kv: kv[1]):
+            print(f"  {role:14s} {group}")
+        if not mapping:
+            print("  none - nobody can sign in until a group is mapped (OPSIQ_AD_ROLE_MAP, or Administration -> Users)")
+        try:
+            found = ad.authenticate(args.username, getpass.getpass(f"password for {args.username}: "), list(mapping), cfg)
+        except ad.AdError as e:
+            hint = {"credentials": "Active Directory refused the sign-in", "unavailable": "no domain controller could be reached and verified",
+                    "lookup": "signed in, but the look-up did not work"}[e.kind]
+            sys.exit(f"FAILED - {hint}: {e.detail}")
+        print(f"signed in through {found.server} as {found.username} ({found.display_name or 'no display name'}, {found.email or found.upn or 'no e-mail'})")
+        if found.groups:
+            role = max((mapping[g] for g in found.groups), key=lambda r: security.ROLE_RANK[r])
+            print(f"member of: {', '.join(found.groups)}")
+            print(f"OK - this user can sign in, with the role: {role}")
+        else:
+            sys.exit("NOT ALLOWED - the password is right, but the user is in none of the mapped groups")
     elif args.cmd == "seed":
         from app.engines import bootstrap
         with session_scope() as s:

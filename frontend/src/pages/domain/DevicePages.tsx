@@ -25,7 +25,7 @@ function DeviceTypePage({ id, title, description, types, sources, quick, checkTe
             info="Presence in the platform. Whether presence is required is decided by coverage checks and exclusions." />;
         })}
       </div>
-      <AssetTable tableId={`devices-${id}`} baseParams={{ asset_type: at }} typeOptions={types} quickFilters={quick} exportName={`opsiq-${id}`}
+      <AssetTable tableId={`devices-${id}`} baseParams={{ asset_type: at }} typeOptions={types} quickFilters={quick} exportName={`sam-${id}`}
         emptyTitle={`No ${title.toLowerCase()} in the inventory`} emptyBody="Devices appear once Intune, NinjaOne, Entra ID or Trend Vision One has collected device inventory." />
       <div className="mt-4"><ChecksPanel title="Related checks" filter={(ck) => checkTest(ck.check_key, ck.integration_type)} /></div>
     </>

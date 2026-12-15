@@ -115,7 +115,7 @@ function Matrix({ rows }: { rows: MatrixRow[] }) {
       {rows.length === 0 ? (
         <EmptyState variant="no-records" title="No integrations configured"
           action={can("integrations.write") ? <Link to="/admin/integrations" className="inline-flex items-center gap-1.5 text-xs font-medium text-accent hover:underline"><Plug className="size-3.5" /> Configure an integration</Link> : undefined}>
-          OpsIQ only shows information collected from connected platforms. Nothing is displayed until an integration has been configured and collected.
+          S.A.M. only shows information collected from connected platforms. Nothing is displayed until an integration has been configured and collected.
         </EmptyState>
       ) : (
         <div className="overflow-x-auto">

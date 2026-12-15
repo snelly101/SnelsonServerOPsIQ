@@ -13,7 +13,7 @@ export type EmptyVariant = "no-records" | "no-match" | "collection-failed" | "no
 const variants: Record<EmptyVariant, { icon: LucideIcon; title: string; body: string; tone: string }> = {
   "no-records": { icon: Inbox, title: "No records", body: "Nothing has been recorded here yet.", tone: "text-fg-subtle" },
   "no-match": { icon: FileSearch, title: "No results match the current filters", body: "Records exist, but none match. Adjust or clear the filters.", tone: "text-fg-subtle" },
-  "collection-failed": { icon: CloudOff, title: "Data collection has failed", body: "OpsIQ could not retrieve this information from the source. An empty list here does not mean there is nothing to report.", tone: "text-crit" },
+  "collection-failed": { icon: CloudOff, title: "Data collection has failed", body: "S.A.M. could not retrieve this information from the source. An empty list here does not mean there is nothing to report.", tone: "text-crit" },
   "no-permission": { icon: Lock, title: "You do not have access", body: "Your role does not permit viewing this information.", tone: "text-fg-subtle" },
   unsupported: { icon: Ban, title: "Not supported by the source", body: "The connected platform, its version or licence does not expose this information.", tone: "text-unknown" },
   error: { icon: CircleAlert, title: "Something went wrong", body: "The request could not be completed.", tone: "text-crit" },

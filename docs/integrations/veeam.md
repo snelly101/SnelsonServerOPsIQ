@@ -31,7 +31,7 @@ sign-in.
   role (read-only). Do not grant Backup Operator/Administrator.
 * If MFA is enforced for console users, mark the account as a **service account** so that
   non-interactive sign-in works.
-* Network: OpsIQ worker -> VBR server TCP 9419.
+* Network: S.A.M. worker -> VBR server TCP 9419.
 
 *Test connection* signs in, reads `/api/v1/serverInfo` and probes `/api/v1/jobs`.
 

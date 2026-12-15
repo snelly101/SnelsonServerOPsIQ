@@ -40,7 +40,7 @@ Read-only. *Test connection* verifies the three privileges at the root folder an
 any that are missing. Host licensing (needs `Global.Licenses`) is deliberately not collected.
 
 The connector never calls a method that changes state. vSAN health is read with
-`fetchFromCache=True`, so OpsIQ does not trigger health test runs.
+`fetchFromCache=True`, so S.A.M. does not trigger health test runs.
 
 ## Categories and capability matrix
 
@@ -92,7 +92,7 @@ vCenter custom attributes on virtual machines are collected on every VM collecti
 (`customValue` / `availableField`). All of them are kept, by their vCenter name, in the VM record's
 `custom_attributes`. Three are surfaced as first-class attributes (matched by name, ignoring case):
 
-| vCenter custom attribute | OpsIQ attribute | Shown |
+| vCenter custom attribute | S.A.M. attribute | Shown |
 |---|---|---|
 | Backup Priority | `backup_priority` | VM list column and filter, asset card, *Backup & Replication → Backup priority* count table |
 | Trend Required | `trend_required` | VM list (optional column) and filter, asset card |

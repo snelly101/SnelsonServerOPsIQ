@@ -153,7 +153,7 @@ export function DailyAssurance() {
 
   return (
     <>
-      <PageHeader title="Daily Assurance" description={d?.statement ?? "Whether OpsIQ collected, stored and evaluated its information completely. Independent of infrastructure health."} />
+      <PageHeader title="Daily Assurance" description={d?.statement ?? "Whether S.A.M. collected, stored and evaluated its information completely. Independent of infrastructure health."} />
       {q.isLoading ? <div className="space-y-3"><Skeleton className="h-20" /><Skeleton className="h-72" /></div>
         : q.isError || !d ? <Card><ErrorState error={q.error} retry={() => q.refetch()} /></Card>
         : (
@@ -184,7 +184,7 @@ export function DailyAssurance() {
                 {(status.length > 0 || type.length > 0 || text) && <Button variant="ghost" size="sm" onClick={() => setSp(new URLSearchParams(), { replace: true })}>Clear</Button>}
               </div>
               {d.items.length === 0 ? (
-                <EmptyState variant="no-records" title="No data categories are scheduled yet">Assurance results appear once an integration has been configured. Until data has been collected and validated, OpsIQ does not report anything as verified.</EmptyState>
+                <EmptyState variant="no-records" title="No data categories are scheduled yet">Assurance results appear once an integration has been configured. Until data has been collected and validated, S.A.M. does not report anything as verified.</EmptyState>
               ) : rows.length === 0 ? <EmptyState variant="no-match" /> : (
                 <div className="overflow-x-auto">
                   <table className="w-full text-sm">

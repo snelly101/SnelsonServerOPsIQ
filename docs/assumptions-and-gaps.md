@@ -161,7 +161,7 @@ route presence; SSL VPN is a session count; licence status values are partly gue
 * **Relevant Microsoft 365 services** are configured on the Microsoft 365 integration instance,
   not in System Settings.
 * **Entra groups overage** is not handled at sign-in; users disabled in Entra keep an existing
-  OpsIQ session until it expires.
+  S.A.M. session until it expires.
 * **Single organisation, single host.** No multi-tenancy, no high-availability topology.
 
 ## Frontend
@@ -200,7 +200,7 @@ application. Known limitations:
 5. Review of every default threshold, coverage eligibility, exclusions and matching rules.
 6. SMTP relay and/or a Teams Workflows webhook for notifications.
 7. Off-host backup target and separate custody of the credential encryption key.
-8. External monitoring of OpsIQ itself.
+8. External monitoring of S.A.M. itself.
 9. Decision on SNMPv3/syslog and the Veeam PowerShell collector (not built).
 
 ## Asset matching across platforms

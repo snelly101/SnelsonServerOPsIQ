@@ -56,7 +56,7 @@ function RecordsTab({ cfg, tab, instanceId, hasInstances, assurance }: { cfg: Do
         baseParams={{ integration_type: tab.types, kind: tab.kinds, asset_type: tab.assetTypes, instance_id: instanceId || undefined, ...tab.extraBaseParams }}
         filters={[...(tab.filters ?? []), { key: "presence", label: "Presence", type: "select", options: [{ value: "present", label: "Present in source" }, { value: "missing", label: "Missing from source" }, { value: "all", label: "All" }] }]}
         quickFilters={tab.quickFilters} passthrough={tab.passthrough} defaultSort={tab.defaultSort ?? "name"}
-        searchable={`Search ${tab.label.toLowerCase()}`} exportName={`opsiq-${cfg.id}-${tab.id}`}
+        searchable={`Search ${tab.label.toLowerCase()}`} exportName={`sam-${cfg.id}-${tab.id}`}
         onRowClick={(r) => navigate(`/records/${r.id}`)} emptyVariant={variant} emptyTitle={title} emptyBody={body} />
     </>
   );

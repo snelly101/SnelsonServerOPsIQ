@@ -10,12 +10,13 @@ export interface Me {
   preferences: Record<string, any>;
   permissions: string[];
   csrf_token: string;
-  auth_source: "entra" | "local";
+  auth_source: "entra" | "local" | "ad";
   must_change_password: boolean;
 }
 export interface AuthConfig {
   sso_enabled: boolean;
   local_auth_enabled: boolean;
+  ad_auth_enabled: boolean;
   min_password_length: number;
   dev_auth_enabled: boolean;
   version: string;

@@ -9,12 +9,12 @@ Status: implemented against the Graph v1.0 reference (checked 2026-11-27 via the
 | Setting | Meaning |
 |---|---|
 | `tenant_id` | Tenant GUID (not a domain name) |
-| `client_id` | Application (client) ID of the OpsIQ collector app registration |
+| `client_id` | Application (client) ID of the S.A.M. collector app registration |
 | `client_secret` (secret) | Client secret; stored encrypted, never returned |
 | `page_size` | Graph `$top` (default 500) |
 | `windows_default_asset_type` | `windows_laptop` (default) or `windows_desktop` when nothing better is known |
 | `desktop_model_patterns` | Case-insensitive substrings of `model` that mean desktop, e.g. `["OptiPlex","ProDesk"]` |
-| `category_asset_type_map` | Intune device category -> OpsIQ asset type, e.g. `{"Desktop":"windows_desktop"}` |
+| `category_asset_type_map` | Intune device category -> S.A.M. asset type, e.g. `{"Desktop":"windows_desktop"}` |
 | `collect_primary_user` | Store the primary user UPN on device records (default on) |
 | `reconcile_with_overview` | Use `managedDeviceOverview.enrolledDeviceCount` as the independent source total (default on). Turn off if the overview lags in your tenant and produces false "partial" collections |
 | `enable_beta_dep_tokens` | Collect ADE/DEP token expiry from the Graph **beta** endpoint (default off) |
@@ -59,4 +59,4 @@ category and lists any missing permission by name.
   equals the `managedDevices` list length (e.g. dual-enrolled devices) needs confirming on the live tenant.
 * Android and macOS devices are collected as asset type `other`; no checks are shipped for them.
 * Shared / specialist devices: map their Intune device category with `category_asset_type_map`, or scope
-  thresholds per asset / asset group in OpsIQ.
+  thresholds per asset / asset group in S.A.M.

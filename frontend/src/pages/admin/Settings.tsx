@@ -63,7 +63,7 @@ export function Settings() {
       <QueryBody q={q}>{() => (
         <div className="grid gap-3 xl:grid-cols-2">
           <Card>
-            <CardHeader title="Helpdesk ticket references" description="OpsIQ records references to tickets engineers log in the existing helpdesk. It never creates tickets, and a ticket reference never resolves an issue." />
+            <CardHeader title="Helpdesk ticket references" description="S.A.M. records references to tickets engineers log in the existing helpdesk. It never creates tickets, and a ticket reference never resolves an issue." />
             <div className="p-3.5 space-y-3">
               <Field label="Ticket number format (regular expression)" hint={`Leave blank for the default: ${DEFAULT_PATTERN}`} error={reErr ? `Invalid expression: ${reErr}` : undefined}>{(i) =>
                 <Input id={i} className="font-mono" disabled={!edit} placeholder={DEFAULT_PATTERN} value={hd.number_pattern} onChange={(e) => setHd({ ...hd, number_pattern: e.target.value })} />}</Field>
@@ -124,7 +124,7 @@ export function Settings() {
                       <div className="text-sm font-medium">{c === "server" ? "Servers" : "Workstations"}</div>
                       <Field label="Agent out of date for more than (days)" hint="0 reports it as soon as it is seen out of date." error={curBad(cur[`${c}_agent`], 365) ? "Whole number, 0 to 365" : undefined}>{(i) =>
                         <Input id={i} type="number" min={0} max={365} className="w-28" disabled={!edit} value={cur[`${c}_agent`]} onChange={(e) => setCur({ ...cur, [`${c}_agent`]: e.target.value })} />}</Field>
-                      <Field label="Spyware / grayware pattern behind for more than (hours)" hint="48 = two days. Counted from when OpsIQ first read the device as not being on the newest version." error={curBad(cur[`${c}_comp`], 8760) ? "Whole number, 0 to 8760" : undefined}>{(i) =>
+                      <Field label="Spyware / grayware pattern behind for more than (hours)" hint="48 = two days. Counted from when S.A.M. first read the device as not being on the newest version." error={curBad(cur[`${c}_comp`], 8760) ? "Whole number, 0 to 8760" : undefined}>{(i) =>
                         <Input id={i} type="number" min={0} max={8760} className="w-28" disabled={!edit} value={cur[`${c}_comp`]} onChange={(e) => setCur({ ...cur, [`${c}_comp`]: e.target.value })} />}</Field>
                       <Field label="Agent: counts as online if seen within (days)" hint="A device not seen by Trend or NinjaOne within this many days is treated as offline for the agent: it could not have updated, so it is not reported. Used by “Hide devices not online” on the agent tabs." error={curBad(cur[`${c}_online`], 365) || Number(cur[`${c}_online`]) < 1 ? "Whole number, 1 to 365" : undefined}>{(i) =>
                         <Input id={i} type="number" min={1} max={365} className="w-28" disabled={!edit} value={cur[`${c}_online`]} onChange={(e) => setCur({ ...cur, [`${c}_online`]: e.target.value })} />}</Field>
@@ -144,7 +144,7 @@ export function Settings() {
             </Card>
             <Card>
               <CardHeader title="Endpoint protection: latest versions"
-                description="Trend does not publish a “latest version”, so OpsIQ works it out. For the agent it is the version run by the devices Trend itself reports as up to date. For the spyware / grayware pattern it is the newest version seen on any device. The Endpoint Protection screens show each device’s installed version next to it. Enter a version here only to override what was worked out - for example to hold the latest at a version you have approved." />
+                description="Trend does not publish a “latest version”, so S.A.M. works it out. For the agent it is the version run by the devices Trend itself reports as up to date. For the spyware / grayware pattern it is the newest version seen on any device. The Endpoint Protection screens show each device’s installed version next to it. Enter a version here only to override what was worked out - for example to hold the latest at a version you have approved." />
               <div className="p-3.5 space-y-3">
                 <div className="grid gap-3 sm:grid-cols-2">
                   <Field label="Latest agent version – servers" hint={`Worked out: ${comps.data?.agent?.server?.derived ?? "not known yet"}`}>{(i) => <Input id={i} disabled={!edit} placeholder={comps.data?.agent?.server?.derived ?? ""} value={refAgent.server} onChange={(e) => setRefAgent({ ...refAgent, server: e.target.value })} />}</Field>

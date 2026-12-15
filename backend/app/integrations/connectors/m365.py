@@ -73,7 +73,7 @@ class M365Connector(GraphConnector):
         Capability("service_health.issues", "Service incidents and advisories (active, resolved, historical)",
                    CapabilityStatus.SUPPORTED,
                    f"Requires {P_HEALTH}. History is limited to what Microsoft retains in the service "
-                   "health API; OpsIQ keeps its own history beyond that."),
+                   "health API; S.A.M. keeps its own history beyond that."),
         Capability("licences.capacity", "Available and consumed licences per SKU", CapabilityStatus.SUPPORTED,
                    f"Requires {P_ORG} (or LicenseAssignment.Read.All for this category alone)."),
         Capability("subscriptions.lifecycle", "Subscription status and next lifecycle date",

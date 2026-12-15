@@ -42,7 +42,7 @@ export function Unmatched() {
         To investigate: open the asset to see its identifiers, compare with the candidates under Asset Correlation, then link its record to the right asset or adjust the matching rules.
         Use <span className="font-medium text-fg">Present in</span> / <span className="font-medium text-fg">Missing from</span> to focus on one platform. Records are never merged on weak identifiers such as an IP address or user name.
       </div>
-      <AssetTable tableId="assets-unmatched" baseParams={{ sources_max: 1 }} exportName="opsiq-unmatched-assets"
+      <AssetTable tableId="assets-unmatched" baseParams={{ sources_max: 1 }} exportName="sam-unmatched-assets"
         emptyTitle="No single-source assets" emptyBody="Every asset is backed by at least two integrations, or no inventory has been collected yet." />
     </>
   );

@@ -205,5 +205,5 @@ def test_every_individually_set_exemption_is_listed_in_one_place_whatever_it_was
     assert [(i["device"], i["status"]) for i in past] == [("ZT0001", "ended"), ("ZT0002", "expired")]
     assert client.get("/api/exemptions", params={"status": "nonsense"}).status_code == 400
     assert client.get("/api/exemptions", params={"format": "csv", "status": ""}).text.splitlines()[0].startswith("device,covers,source,exempt_from_text")
-    login(client, role="viewer")  # anyone who can read OpsIQ can see what is exempt
+    login(client, role="viewer")  # anyone who can read S.A.M. can see what is exempt
     assert client.get("/api/exemptions").status_code == 200

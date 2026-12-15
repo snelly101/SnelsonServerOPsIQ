@@ -37,7 +37,7 @@ export function Integrations() {
           <Card>
             <QueryBody q={q}>{() => (
               <SimpleTable<any> rows={q.data!} rowKey={(r) => r.id} onRowClick={(r) => nav(`/admin/integrations/${r.id}`)}
-                empty="No integrations are configured. OpsIQ shows no infrastructure data until a platform is connected — nothing is simulated."
+                empty="No integrations are configured. S.A.M. shows no infrastructure data until a platform is connected — nothing is simulated."
                 cols={[
                   { header: "Instance", cell: (r) => <><Link to={`/admin/integrations/${r.id}`} className="font-medium hover:underline" onClick={(e) => e.stopPropagation()}>{r.name}</Link><span className="block text-xs text-fg-subtle">{names[r.type_key] ?? r.type_key}</span></> },
                   { header: "State", cell: (r) => r.enabled ? <OpStatus status="ok" label="Enabled" /> : <OpStatus status="unknown" label="Disabled" /> },
@@ -109,7 +109,7 @@ function AddWizard({ types, onClose, onCreated }: { types: any[]; onClose: () =>
               {type.docs_verified && <span className="block mt-1 text-fg-muted">Documentation basis: {type.docs_verified}</span>}
             </p>
           )}
-          <Field label="Instance name" required hint="Shown throughout OpsIQ, e.g. “vCenter – Production”" error={errors.name}>{(id) => <Input id={id} value={name} onChange={(e) => setName(e.target.value)} autoFocus />}</Field>
+          <Field label="Instance name" required hint="Shown throughout S.A.M., e.g. “vCenter – Production”" error={errors.name}>{(id) => <Input id={id} value={name} onChange={(e) => setName(e.target.value)} autoFocus />}</Field>
           <section><h3 className="label mb-2">{type.uploaded ? "Settings" : "Connection settings"}</h3><SchemaForm schema={type.config_schema} value={config} onChange={setConfig} errors={errors} /></section>
           {type.uploaded ? <p className="rounded border border-border bg-muted/40 px-3 py-2 text-xs text-fg-muted">This source has no API: there is nothing to connect to and no credentials. After adding it, upload its exported file on the next screen.</p> : <section>
             <h3 className="label mb-2">Credentials (write-only)</h3>

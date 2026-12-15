@@ -55,7 +55,7 @@ export function IntegrationDetail() {
           <span><span className="font-semibold text-warn">Connector not validated against a live system.</span> It was implemented from vendor documentation with mocked tests. Treat early results with care and compare with the source platform.{i.docs_verified && <span className="block text-fg-muted mt-0.5">Documentation basis: {i.docs_verified}</span>}</span>
         </p>
       )}
-      {i.config?.verify_tls === false && <p role="status" className="mb-3 rounded-md border border-warn/40 bg-warn-soft px-3.5 py-2 text-xs text-warn">Warning: TLS certificate verification is switched off for this instance, so OpsIQ does not check that it is talking to the genuine server. Collection and data assurance results are not affected. To remove this warning, add the server’s certificate or your enterprise CA to the CA bundle and switch verification back on.</p>}
+      {i.config?.verify_tls === false && <p role="status" className="mb-3 rounded-md border border-warn/40 bg-warn-soft px-3.5 py-2 text-xs text-warn">Warning: TLS certificate verification is switched off for this instance, so S.A.M. does not check that it is talking to the genuine server. Collection and data assurance results are not affected. To remove this warning, add the server’s certificate or your enterprise CA to the CA bundle and switch verification back on.</p>}
 
       {i.uploaded && <UploadCard id={id!} admin={admin} schedules={i.schedules} expectDays={i.config?.expect_new_file_every_days} />}
 
@@ -140,7 +140,7 @@ function UploadCard({ id, admin, schedules, expectDays }: { id: string; admin: b
   };
   return (
     <Card className="mb-3">
-      <CardHeader title="Upload the latest file" description={`This source has no API. Export its list as an Excel workbook (.xlsx) and upload it here whenever you want OpsIQ to work from up-to-date information${expectDays ? `; it is reported as stale when the latest file is more than ${expectDays} day${expectDays === 1 ? "" : "s"} old` : ""}. The file itself is not kept - only the rows read from it.`} />
+      <CardHeader title="Upload the latest file" description={`This source has no API. Export its list as an Excel workbook (.xlsx) and upload it here whenever you want S.A.M. to work from up-to-date information${expectDays ? `; it is reported as stale when the latest file is more than ${expectDays} day${expectDays === 1 ? "" : "s"} old` : ""}. The file itself is not kept - only the rows read from it.`} />
       <div className="space-y-3 p-3.5">
         {admin ? (
           <div className="flex flex-wrap items-center gap-2">

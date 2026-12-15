@@ -42,7 +42,7 @@ function Items({ sel, onClose }: { sel: StockSelection; onClose: () => void }) {
     <Card className="mt-3">
       <CardHeader title={sel.label} description={q.data ? `${formatNumber(q.data.total)} asset${q.data.total === 1 ? "" : "s"}` : "Loading…"}
         actions={<>
-          <Button size="sm" variant="ghost" onClick={() => download("/asset-register/stock/items", { ...params, format: "csv" }, "opsiq-assets-in-store-and-transit.csv")}><Download /> Export</Button>
+          <Button size="sm" variant="ghost" onClick={() => download("/asset-register/stock/items", { ...params, format: "csv" }, "sam-assets-in-store-and-transit.csv")}><Download /> Export</Button>
           <Button size="sm" onClick={onClose}>Close</Button>
         </>} />
       {q.isLoading ? <Skeleton className="m-3 h-24" /> : q.error ? <ErrorState error={q.error} retry={() => q.refetch()} /> : (
@@ -94,7 +94,7 @@ export function AssetsStock() {
       {stale && <p role="status" className="mb-2 rounded border border-warn/40 bg-warn-soft px-3 py-2 text-xs text-warn">The asset list is out of date: {src.explanation.replace(/^[^:]*: /, "")}. These counts are as of that file. Upload a new one on the Assets integration.</p>}
       <Card>
         <CardHeader title="In store and in transit" description={<>Count of assets by type against where they are. Select a type to see its sub types, or a number to list the assets.{p.states.map((s) => ` ${s.label}: ${formatNumber(s.total)}.`).join("")}</>}
-          actions={<Button size="sm" variant="ghost" onClick={() => download("/asset-register/stock/items", { format: "csv" }, "opsiq-assets-in-store-and-transit.csv")}><Download /> Export all</Button>} />
+          actions={<Button size="sm" variant="ghost" onClick={() => download("/asset-register/stock/items", { format: "csv" }, "sam-assets-in-store-and-transit.csv")}><Download /> Export all</Button>} />
         {p.grand_total === 0 ? <EmptyState variant="no-records" title="Nothing is in store or in transit">No asset in the list has a location that says “In Store” or “In Transit”, or that status.</EmptyState> : (
           <div className="overflow-x-auto">
             <table className="w-full text-sm">

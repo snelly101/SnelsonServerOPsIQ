@@ -359,7 +359,7 @@ def generate_daily_report(s: Session, now: datetime | None = None, schedule: Rep
     record_daily_stats(s, summary, now)
     h = summary["health"]
     notifications.emit(
-        s, "daily_report", f"OpsIQ daily report {snap.operational_date}: health {h['state']}, assurance {summary['assurance']['label']}",
+        s, "daily_report", f"S.A.M. daily report {snap.operational_date}: health {h['state']}, assurance {summary['assurance']['label']}",
         {"critical_issues": summary["issues"]["critical"], "warning_issues": summary["issues"]["warning"],
          "new_today": summary["issues"]["new_today"], "without_ticket": summary["issues"]["without_ticket"],
          "data_exceptions": len(missing), "url": f"{get_settings().public_url}/reports/daily/{snap.id}",
@@ -465,7 +465,7 @@ def snapshot_pdf(snap: DailySnapshot, review: dict | None = None) -> bytes:
     small = styles["BodyText"].clone("small", fontSize=8, leading=10)
     buf = io.BytesIO()
     doc = SimpleDocTemplate(buf, pagesize=landscape(A4), leftMargin=12 * mm, rightMargin=12 * mm,
-                            topMargin=12 * mm, bottomMargin=12 * mm, title=p.get("title", "OpsIQ report"))
+                            topMargin=12 * mm, bottomMargin=12 * mm, title=p.get("title", "S.A.M. report"))
     grid = TableStyle([("FONTSIZE", (0, 0), (-1, -1), 8), ("GRID", (0, 0), (-1, -1), 0.25, colors.HexColor("#c9ced6")),
                        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#0f1b2d")), ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
                        ("VALIGN", (0, 0), (-1, -1), "TOP")])

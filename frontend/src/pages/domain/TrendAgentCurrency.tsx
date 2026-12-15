@@ -161,13 +161,13 @@ export function TrendAgentCurrency({ instanceId, endpointClass, view }: { instan
     { id: "components", header: "Spyware / grayware", sortKey: "components_verdict", width: 210, cell: (r) => <ComponentVerdictBadge r={r} allowance={hours(r.components_allowance_hours)} /> },
     { id: "component_versions", header: "Version", sortKey: "components_behind", width: 210, cell: (r) => <ComponentVersions r={r} /> },
     { id: "components_since", header: "First read as behind", sortKey: "components_behind_since", width: 160, cell: (r) => r.components_behind_since
-      ? <Tooltip content="When OpsIQ first read this device as not being on the newest version. The allowance is counted from here."><span><RelativeTime value={r.components_behind_since} /></span></Tooltip>
+      ? <Tooltip content="When S.A.M. first read this device as not being on the newest version. The allowance is counted from here."><span><RelativeTime value={r.components_behind_since} /></span></Tooltip>
       : <span className="text-fg-subtle">—</span> },
     { id: "components_updated", header: "Pattern last updated", sortKey: "components_updated_at", width: 160, cell: (r) => r.components_updated_at
       ? <Tooltip content="When this device last updated its spyware / grayware pattern, as Trend reports it."><span><RelativeTime value={r.components_updated_at} /></span></Tooltip>
       : <span className="text-fg-subtle">—</span> },
     { id: "components_read", header: "Version read", sortKey: "components_read_at", width: 130, cell: (r) => r.components_read_at
-      ? <Tooltip content="When OpsIQ last read this device’s versions from Trend. Versions are read device by device every few hours; a reading more than three days old is treated as not known."><span><RelativeTime value={r.components_read_at} /></span></Tooltip>
+      ? <Tooltip content="When S.A.M. last read this device’s versions from Trend. Versions are read device by device every few hours; a reading more than three days old is treated as not known."><span><RelativeTime value={r.components_read_at} /></span></Tooltip>
       : <span className="text-fg-subtle">—</span> },
 
     // detail, off by default (Columns button)
@@ -211,7 +211,7 @@ export function TrendAgentCurrency({ instanceId, endpointClass, view }: { instan
         refresh={["/security/trend-agents", "/security/trend-components", "/assurance"]} />}
       <DataTable<Row> tableId={`trend-${view}-currency-${endpointClass}`} endpoint="/security/trend-agents" columns={columns} rowKey={(r) => r.id}
         baseParams={{ instance_id: instanceId || undefined, endpoint_class: endpointClass, focus: view }} filters={filters} defaultFilters={DEFAULTS}
-        defaultSort="name" searchable="Search endpoint name" exportName={`opsiq-trend-${view}-${what}`}
+        defaultSort="name" searchable="Search endpoint name" exportName={`sam-trend-${view}-${what}`}
         selectable={canExempt && !exemptView}
         bulkActions={(rows, clear) => <Button size="sm" onClick={() => setExempting({ rows, clear })}><CalendarClock />Exempt until…</Button>}
         emptyVariant={exemptView ? "no-records" : empty.variant} emptyTitle={exemptView ? "No endpoint is exempt" : empty.title}

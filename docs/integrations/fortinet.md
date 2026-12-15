@@ -44,13 +44,13 @@ no POST paths, so the HTTP guard rejects any.
    end
    ```
 2. **REST API administrator** (*System > Administrators > Create New > REST API Admin*):
-   profile `opsiq_readonly`, **Trusted Hosts** restricted to the OpsIQ server address, PKI
+   profile `opsiq_readonly`, **Trusted Hosts** restricted to the S.A.M. server address, PKI
    group off. Copy the generated token once. On a multi-VDOM unit the certificate, licence,
    firmware and HA requests use `scope=global`, which needs a global-scope profile.
-3. Ensure HTTPS administrative access is enabled on the interface OpsIQ reaches and that the
-   management certificate chains to a CA in the OpsIQ CA bundle (`ca_bundle_path` on the
+3. Ensure HTTPS administrative access is enabled on the interface S.A.M. reaches and that the
+   management certificate chains to a CA in the S.A.M. CA bundle (`ca_bundle_path` on the
    instance, or the global bundle). Do not leave `verify_tls` disabled.
-4. In OpsIQ add an instance of *Fortinet FortiGate*:
+4. In S.A.M. add an instance of *Fortinet FortiGate*:
 
 | Setting | Value |
 |---|---|
@@ -83,7 +83,7 @@ removed in FortiOS 8.0). Rotate by regenerating the token on the FortiGate and u
 | Licence status, subscription expiry, signature versions, FortiGuard connectivity | Supported | fields vary by version; absent = unknown |
 | Certificate expiry | Supported | default check assesses `source = user` certificates |
 | Installed / available firmware versions | Supported | needs FortiGuard connectivity on the device |
-| Firmware upgrade recommendation | Limited | requires Fortinet upgrade path tool; not automated. OpsIQ lists available versions and never recommends the highest one |
+| Firmware upgrade recommendation | Limited | requires Fortinet upgrade path tool; not automated. S.A.M. lists available versions and never recommends the highest one |
 | Security advisory (PSIRT) exposure | Unsupported | not reliably identifiable from the device API |
 | Relevant security events | Secondary method | syslog collector not yet implemented (Phase 5) |
 

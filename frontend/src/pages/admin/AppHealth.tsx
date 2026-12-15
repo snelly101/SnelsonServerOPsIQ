@@ -23,7 +23,7 @@ export function AppHealth() {
   const pct = (free: number, total: number) => (total ? `${Math.round((free / total) * 100)}% free` : "");
   return (
     <>
-      <PageHeader title="Application Health" description="OpsIQ's own services. This page cannot report OpsIQ's complete failure — monitor /healthz and /readyz from an external system as well (see docs/operations.md)."
+      <PageHeader title="Application Health" description="S.A.M.'s own services. This page cannot report S.A.M.'s complete failure — monitor /healthz and /readyz from an external system as well (see docs/operations.md)."
         actions={<><span className="text-xs text-fg-muted" aria-live="polite">{q.data ? <>Checked <RelativeTime value={q.data.checked_at} /> · refreshes every 30 s</> : null}</span><Button onClick={() => q.refetch()} loading={q.isFetching}><RotateCw />Refresh</Button></>} />
       {q.isLoading ? <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">{Array.from({ length: 9 }).map((_, i) => <Skeleton key={i} className="h-32" />)}</div>
         : q.isError ? <Card><ErrorState error={q.error} retry={() => q.refetch()} /></Card>

@@ -148,7 +148,7 @@ export function AssetsMatch() {
         {assets?.upload && <p className="text-xs text-fg-subtle">Asset list: {assets.upload.filename}, uploaded <RelativeTime value={assets.upload.uploaded_at} />{assets.upload.uploaded_by ? ` by ${assets.upload.uploaded_by}` : ""}</p>}
       </div>
       <DataTable<MatchRow> tableId="assets-entra-intune" endpoint="/asset-register/comparison" columns={shown} rowKey={(r) => r.id} filters={filters} quickFilters={quickFilters}
-        defaultSort="name" searchable="Search name, type, model or serial number" exportName="opsiq-assets-entra-intune"
+        defaultSort="name" searchable="Search name, type, model or serial number" exportName="sam-assets-entra-intune"
         selectable={canExempt && !exemptView}
         bulkActions={(rows, clear) => <Button size="sm" onClick={() => setExempting({ rows, clear })}><CalendarClock />Exempt until…</Button>}
         emptyVariant="no-records"

@@ -28,6 +28,8 @@ def auth_config():
     cfg = get_settings()
     return {"sso_enabled": bool(cfg.entra_tenant_id and cfg.entra_client_id),
             "local_auth_enabled": cfg.local_auth_enabled,
+            # sign in with a domain user name and password (the domain's name is not given out before sign-in)
+            "ad_auth_enabled": cfg.ad_auth_enabled,
             "min_password_length": cfg.local_auth_min_password_length,
             "dev_auth_enabled": cfg.dev_auth_enabled and not cfg.is_production, "version": APP_VERSION,
             "environment": cfg.environment}
@@ -95,6 +97,26 @@ def local_login(body: LocalLogin, response: Response, db: Session = Depends(get_
     return {"csrf_token": csrf, "must_change_password": user.must_change_password}
 
 
+class AdLogin(BaseModel):
+    username: str = Field(min_length=1, max_length=256)
+    password: str = Field(min_length=1, max_length=256)
+
+
+@router.post("/auth/ad-login")
+def ad_login(body: AdLogin, request: Request, response: Response, db: Session = Depends(get_db)):
+    """Sign in with an Active Directory user name and password. 404 unless OPSIQ_AD_AUTH_ENABLED=true.
+
+    The user name may be ``jsmith``, ``jsmith@corp.example`` or ``CORP\\jsmith``. Only members of an AD
+    group that is mapped to a role are let in. The password is used for one LDAPS bind and is neither
+    stored nor logged."""
+    address = request.headers.get("x-real-ip") or (request.client.host if request.client else "")
+    user = security.ad_login(db, body.username, body.password, address)
+    db.commit()
+    sid, csrf = security.create_session(user)
+    _set_cookie(response, sid)
+    return {"csrf_token": csrf, "must_change_password": False}
+
+
 class ChangePassword(BaseModel):
     current_password: str = Field(max_length=256)
     new_password: str = Field(max_length=256)
@@ -104,7 +126,8 @@ class ChangePassword(BaseModel):
 def change_password(body: ChangePassword, request: Request, response: Response,
                     user: User = Depends(security.current_user), db: Session = Depends(get_db)):
     if user.auth_source != "local":
-        raise HTTPException(400, "This account signs in with Microsoft Entra ID; change the password there")
+        where = "Active Directory" if user.auth_source == "ad" else "Microsoft Entra ID"
+        raise HTTPException(400, f"This account signs in with {where}; change the password there")
     if not security.verify_password(body.current_password, user.password_hash):
         audit.record(db, security.actor(user), "auth.password_change_failed", "user", user.id)
         db.commit()

@@ -50,7 +50,7 @@ export function Trends() {
   const empty = q.data && Object.keys(s).length === 0;
   return (
     <>
-      <PageHeader title="Operational Trends" description="Daily statistics recorded by OpsIQ. Every series has a stated method; days with no recorded value are left blank rather than interpolated."
+      <PageHeader title="Operational Trends" description="Daily statistics recorded by S.A.M. Every series has a stated method; days with no recorded value are left blank rather than interpolated."
         actions={
           <div className="flex rounded border border-border overflow-hidden" role="group" aria-label="Period">
             {RANGES.map((d) => (

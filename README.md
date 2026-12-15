@@ -1,8 +1,8 @@
-# SnelsonServer OpsIQ
+# SnelsonServer S.A.M.
 
 **Intelligent IT Operations. Complete Infrastructure Assurance.**
 
-OpsIQ consolidates the daily infrastructure, backup, security and endpoint checks that
+S.A.M. consolidates the daily infrastructure, backup, security and endpoint checks that
 engineers otherwise perform by logging in to many separate platforms. It collects from those
 platforms (read-only), normalises and correlates the data, evaluates configurable health
 checks, tracks issues, and - separately - proves whether the data it holds is complete and
@@ -140,6 +140,7 @@ Per-capability detail: [docs/capability-matrix.md](docs/capability-matrix.md).
 | Installation | [docs/installation.md](docs/installation.md) |
 | Entra ID SSO app registration | [docs/entra-app-registration.md](docs/entra-app-registration.md) |
 | Local accounts (opt-in, e.g. before Entra is ready) | [docs/local-accounts.md](docs/local-accounts.md) |
+| Active Directory sign-in (opt-in: domain user name and password, by AD group) | [docs/active-directory-sign-in.md](docs/active-directory-sign-in.md) |
 | Security configuration | [docs/security.md](docs/security.md) |
 | Credential and key rotation | [docs/credential-rotation.md](docs/credential-rotation.md) |
 | Backup and restore | [docs/backup-restore.md](docs/backup-restore.md) |

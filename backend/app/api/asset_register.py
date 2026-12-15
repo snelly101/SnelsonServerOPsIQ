@@ -132,7 +132,7 @@ def comparison(page: Page = Depends(), q: str = "", missing: str = "", asset_typ
     if format == "csv":
         cols = COMPARISON_CSV + (["exempt_until", "exempt_reason", "exempt_by"] if exempt else [])
         return PlainTextResponse(reporting.rows_csv(rows, cols), media_type="text/csv",
-                                 headers={"Content-Disposition": 'attachment; filename="opsiq-assets-entra-intune.csv"'})
+                                 headers={"Content-Disposition": 'attachment; filename="sam-assets-entra-intune.csv"'})
     start = (page.page - 1) * page.page_size
     return {"items": asset_register.public(rows[start:start + page.page_size]), "total": len(rows), "page": page.page,
             "page_size": page.page_size, "summary": summary}
@@ -156,5 +156,5 @@ def stock_items(column: str = Query("", max_length=300), state: str = "", asset_
     if format == "csv":
         cols = ["name", "type", "sub_type", "location", "stock_state", "status", "compliance"]
         return PlainTextResponse(reporting.rows_csv(rows, cols), media_type="text/csv",
-                                 headers={"Content-Disposition": 'attachment; filename="opsiq-assets-in-store-and-transit.csv"'})
+                                 headers={"Content-Disposition": 'attachment; filename="sam-assets-in-store-and-transit.csv"'})
     return {"items": rows, "total": len(rows)}

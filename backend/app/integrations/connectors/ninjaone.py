@@ -4,7 +4,7 @@ Only GET endpoints are used after the token request. The ``management`` and ``co
 scopes are never requested, so the API application itself cannot change anything.
 
 NinjaOne's own alerts are collected as ``alert`` records and surface as *native* issues;
-everything else (offline, disk space, patch counts, pending reboot) is calculated by OpsIQ
+everything else (offline, disk space, patch counts, pending reboot) is calculated by S.A.M.
 from raw inventory, so the two are always distinguishable.
 
 NOT validated against a live NinjaOne tenant in this build - see docs/integrations/ninjaone.md.

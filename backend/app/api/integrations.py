@@ -460,7 +460,7 @@ def list_records(request: Request, page: Page = Depends(), integration_type: str
                  "last_seen_at": r.last_seen_at.isoformat(), "missing_since": r.missing_since.isoformat() if r.missing_since else "",
                  **{k: (r.attributes or {}).get(k) for k in attr_keys}} for r, n in rows]
         return PlainTextResponse(reporting.rows_csv(data, ["name", "instance", "kind", "source_id", "last_seen_at", "missing_since", *attr_keys]),
-                                 media_type="text/csv", headers={"Content-Disposition": 'attachment; filename="opsiq-records.csv"'})
+                                 media_type="text/csv", headers={"Content-Disposition": 'attachment; filename="sam-records.csv"'})
     return paginate(db, stmt, page, _rec)
 
 

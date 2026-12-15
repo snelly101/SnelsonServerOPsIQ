@@ -11,7 +11,7 @@ Status: built against, and run on, a real export of the asset list (sheet `Asset
 
 1. Administration → Integrations → **Add integration** → *Assets*. There are no credentials.
 2. On the integration's page, choose the exported `.xlsx` file and select **Upload and apply**.
-3. Upload a new export whenever you want OpsIQ to work from up-to-date information.
+3. Upload a new export whenever you want S.A.M. to work from up-to-date information.
 
 API: `POST /api/integrations/{id}/uploads` (multipart form, field `file`; needs
 `integrations.write`), `GET /api/integrations/{id}/uploads` (history - details only, never rows).

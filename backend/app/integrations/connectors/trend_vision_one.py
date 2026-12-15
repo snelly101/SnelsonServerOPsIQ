@@ -368,7 +368,7 @@ class TrendVisionOneConnector(Connector):
             "revision": 4,
             "name": "Security agent out of date beyond its allowance",
             "description": "Trend reports the agent as not on the latest version (update recommended, update "
-                           "failed, OS version not supported, or end of life) and OpsIQ has seen it that way "
+                           "failed, OS version not supported, or end of life) and S.A.M. has seen it that way "
                            "for longer than the allowance set in System Settings (default 7 days; servers and "
                            "workstations separately). Only devices that have been online in that period - in "
                            "Trend or NinjaOne - are assessed. An agent further behind the latest version than "
@@ -638,7 +638,7 @@ class TrendVisionOneConnector(Connector):
                     # True / False only on a definite verdict from Trend; anything else stays unknown
                     "agent_out_of_date": True if agent_status in AGENT_OUT_OF_DATE
                     else False if agent_status in AGENT_CURRENT else None,
-                    # out of date: when OpsIQ first saw it so. Up to date: cleared. No verdict from Trend (absent
+                    # out of date: when S.A.M. first saw it so. Up to date: cleared. No verdict from Trend (absent
                     # or 'unknownVersions'): the stored time is kept, so one empty reading cannot restart the allowance
                     "agent_out_of_date_since": FIRST_SEEN if agent_status in AGENT_OUT_OF_DATE
                     else None if agent_status in AGENT_CURRENT else KEEP_FIRST_SEEN,
@@ -815,7 +815,7 @@ class TrendVisionOneConnector(Connector):
                             "components_reported": reported,
                             "newest_update_at": max(times) if times else None,
                             "oldest_update_at": min(times) if times else None,
-                            # behind the newest version seen: when OpsIQ first saw it so. On the newest: cleared.
+                            # behind the newest version seen: when S.A.M. first saw it so. On the newest: cleared.
                             # A monitored component with no version: nothing is known, so the stored time stays.
                             "behind_since": FIRST_SEEN if is_behind else KEEP_FIRST_SEEN if comps and len(known) < len(comps) else None}))
         current = {g for _s2, g, _n in recent}

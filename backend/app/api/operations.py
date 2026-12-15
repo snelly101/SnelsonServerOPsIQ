@@ -534,7 +534,7 @@ def list_issues(page: Page = Depends(), state: str = "active", severity: str = "
                  "instance_name", "first_detected_at", "last_detected_at", "detection_count", "recurrence_count",
                  "assigned_to_name", "tickets", "ninjaone_last_contact_at", "resolved_at", "resolution_method"]
         return PlainTextResponse(reporting.rows_csv(data, cols_), media_type="text/csv",
-                                 headers={"Content-Disposition": 'attachment; filename="opsiq-issues.csv"'})
+                                 headers={"Content-Disposition": 'attachment; filename="sam-issues.csv"'})
     out = paginate(db, stmt, page, lambda i: _issue(i, now, names, users_))
     _add_ninjaone_contact(db, out["items"])
     return out
@@ -708,7 +708,7 @@ def report_pdf(sid: uuid.UUID, user: User = Depends(read), db: Session = Depends
     review = db.execute(select(DailyReview).where(DailyReview.operational_date == s.operational_date)).scalar_one_or_none()
     pdf = reporting.snapshot_pdf(s, row(review) if review and review.completed_at else None)
     return Response(pdf, media_type="application/pdf",
-                    headers={"Content-Disposition": f'attachment; filename="opsiq-daily-report-{s.operational_date}.pdf"'})
+                    headers={"Content-Disposition": f'attachment; filename="sam-daily-report-{s.operational_date}.pdf"'})
 
 
 @router.get("/reports/{sid}/csv", tags=["reports"])
@@ -716,7 +716,7 @@ def report_csv(sid: uuid.UUID, section: Literal["checks", "issues", "assurance",
                user: User = Depends(read), db: Session = Depends(get_db)):
     s = get_or_404(db, DailySnapshot, sid, "report")
     return PlainTextResponse(reporting.snapshot_csv(s, section), media_type="text/csv",
-                             headers={"Content-Disposition": f'attachment; filename="opsiq-{section}-{s.operational_date}.csv"'})
+                             headers={"Content-Disposition": f'attachment; filename="sam-{section}-{s.operational_date}.csv"'})
 
 
 class CorrectionIn(BaseModel):
@@ -1013,7 +1013,7 @@ def trend_agent_currency(page: Page = Depends(), q: str = "", state: str = "out_
                 "component_version", "trend_last_connected_at",
                 "ninjaone_last_contact_at", "last_live_at"]
         return PlainTextResponse(reporting.rows_csv(rows, cols), media_type="text/csv",
-                                 headers={"Content-Disposition": 'attachment; filename="opsiq-trend-agents.csv"'})
+                                 headers={"Content-Disposition": 'attachment; filename="sam-trend-agents.csv"'})
     start = (page.page - 1) * page.page_size
     return {"items": rows[start:start + page.page_size], "total": len(rows), "page": page.page,
             "page_size": page.page_size, "summary": summary}
@@ -1081,7 +1081,7 @@ def trend_vulnerabilities(page: Page = Depends(), q: str = "", endpoint_class: s
                 "open_devices", "statuses", "oldest_first_seen_at", "first_seen_at", "published_at", "component_types",
                 "components", "affected_software", "fix_kbs", "fix_packages"]
         return PlainTextResponse(reporting.rows_csv(rows, cols), media_type="text/csv",
-                                 headers={"Content-Disposition": 'attachment; filename="opsiq-trend-vulnerabilities.csv"'})
+                                 headers={"Content-Disposition": 'attachment; filename="sam-trend-vulnerabilities.csv"'})
     start = (page.page - 1) * page.page_size
     return {"items": rows[start:start + page.page_size], "total": len(rows), "page": page.page,
             "page_size": page.page_size, "summary": summary}
@@ -1106,7 +1106,7 @@ def trend_vulnerable_devices(page: Page = Depends(), q: str = "", endpoint_class
                 "actively_exploited", "unscored", "statuses", "oldest_first_seen_at", "top_cves", "criticality",
                 "device_risk_score", "exploitable_cve_count", "last_scanned_at"]
         return PlainTextResponse(reporting.rows_csv(rows, cols), media_type="text/csv",
-                                 headers={"Content-Disposition": 'attachment; filename="opsiq-trend-vulnerable-devices.csv"'})
+                                 headers={"Content-Disposition": 'attachment; filename="sam-trend-vulnerable-devices.csv"'})
     start = (page.page - 1) * page.page_size
     return {"items": rows[start:start + page.page_size], "total": len(rows), "page": page.page,
             "page_size": page.page_size, "summary": summary}
@@ -1131,7 +1131,7 @@ def trend_vulnerability_devices(page: Page = Depends(), q: str = "", endpoint_cl
                 "status", "first_seen_at", "component_type", "components", "fix_kbs", "criticality", "device_risk_score",
                 "last_scanned_at"]
         return PlainTextResponse(reporting.rows_csv(rows, cols), media_type="text/csv",
-                                 headers={"Content-Disposition": 'attachment; filename="opsiq-trend-device-vulnerabilities.csv"'})
+                                 headers={"Content-Disposition": 'attachment; filename="sam-trend-device-vulnerabilities.csv"'})
     start = (page.page - 1) * page.page_size
     return {"items": rows[start:start + page.page_size], "total": len(rows), "page": page.page,
             "page_size": page.page_size, "summary": summary}

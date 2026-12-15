@@ -99,7 +99,7 @@ const OP: Record<string, { icon: typeof CheckCircle2; cls: string; label: string
   error: { icon: CircleAlert, cls: "text-crit", label: "Error" },
   unknown: { icon: CircleHelp, cls: "text-unknown", label: "Unknown" },
 };
-/** Component status for OpsIQ's own services (icon + text, never colour alone). */
+/** Component status for S.A.M.'s own services (icon + text, never colour alone). */
 export function OpStatus({ status, label }: { status: string; label?: string }) {
   const d = OP[status] ?? OP.unknown;
   const Icon = d.icon;

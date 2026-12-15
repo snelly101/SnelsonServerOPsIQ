@@ -59,7 +59,7 @@ class Fake:
 def make(fake: Fake, **cfg):
     client = GuardedClient({HOST}, transport=httpx.MockTransport(fake), skip_dns_check=True,
                            readonly_post_paths=VeeamVBRConnector.readonly_post_paths, max_retries=2)
-    config = VeeamVBRConnector.config_model(base_url=BASE, username="CORP\\svc-opsiq-test", **cfg)
+    config = VeeamVBRConnector.config_model(base_url=BASE, username="CORP\\svc-sam-test", **cfg)
     return VeeamVBRConnector(config, {"password": "x"}, client)
 
 

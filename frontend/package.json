@@ -1,7 +1,7 @@
 {
   "name": "opsiq-frontend",
   "version": "0.1.0",
-  "description": "SnelsonServer OpsIQ web frontend",
+  "description": "SnelsonServer S.A.M. web frontend",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",

@@ -20,6 +20,7 @@ from typing import Any
 import httpx
 import jwt
 import redis
+import structlog
 from fastapi import Depends, HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -29,6 +30,7 @@ from app.core.config import get_settings
 from app.core.db import get_db, utcnow
 from app.models import ROLES, RoleMapping, User
 
+log = structlog.get_logger("auth")
 ROLE_RANK = {r: i for i, r in enumerate(reversed(ROLES))}  # viewer=0 … administrator=4
 
 PERMISSIONS: dict[str, set[str]] = {
@@ -97,6 +99,8 @@ def current_user(request: Request, db: Session = Depends(get_db)) -> User:
     user = db.get(User, uuid.UUID(data["user_id"]))
     if user is None or not user.is_active:
         raise HTTPException(401, "Account is disabled")
+    if user.auth_source == "ad" and not get_settings().ad_auth_enabled:
+        raise HTTPException(401, "Active Directory sign-in is disabled")
     if user.auth_source == "local":
         if not get_settings().local_auth_enabled:
             raise HTTPException(401, "Local accounts are disabled")
@@ -238,6 +242,90 @@ def local_login(db: Session, email: str, password: str) -> User:
     return user
 
 
+# ----------------------------------------------------------------------------- Active Directory
+def ad_group_roles(db: Session) -> dict[str, str]:
+    """AD group (name or distinguished name) -> role: the configured map, then the mappings administrators added."""
+    mapping = {g: r for g, r in get_settings().ad_role_map.items() if r in ROLES}
+    for m in db.execute(select(RoleMapping).where(RoleMapping.claim_type == "ad_group")).scalars():
+        if m.role in ROLES:
+            mapping[m.claim_value] = m.role
+    return mapping
+
+
+def ad_login(db: Session, username: str, password: str, address: str = "") -> User:
+    """Sign in with a domain user name and password. Only members of a mapped AD group get in, with the
+    role of the highest-ranking group they belong to. One uniform refusal whatever went wrong on the
+    person's side - a wrong password, an unknown name, a disabled account, no mapped group membership
+    is told apart only in the audit trail."""
+    from app.core import ad
+
+    cfg = get_settings()
+    if not cfg.ad_auth_enabled:
+        raise HTTPException(404, "Not found")
+    refused = HTTPException(401, "That user name and password were not accepted, or the account may not sign in here. "
+                                 "After several attempts, wait before trying again.")
+    anonymous = audit.Actor(None, "anonymous", "service")
+
+    def fail(reason: str, **detail: Any) -> None:
+        audit.record(db, anonymous, "auth.ad_sign_in_failed", "user", "", None, {"reason": reason, **detail})
+        db.commit()
+
+    mapping = ad_group_roles(db)
+    if not mapping:
+        fail("no AD group is mapped to a role: nobody can sign in, so Active Directory was not asked")
+        raise refused
+    if not ad.begin_attempt(rds(), username, address, cfg):
+        fail("too many refused attempts: Active Directory was not asked")
+        raise refused
+    try:
+        found = ad.authenticate(username, password, list(mapping), cfg)
+    except ad.AdError as e:
+        if e.kind == "credentials":  # stays counted
+            fail(e.detail, **({"username": e.account} if e.account else {}))
+            raise refused from e
+        # the directory, not the person: say so, and do not count it against them
+        ad.not_a_refusal(rds(), username, address)
+        log.warning("ad_sign_in_unavailable", kind=e.kind, detail=e.detail)
+        fail(f"directory {e.kind}", detail=e.detail[:300])
+        raise HTTPException(503, "Active Directory could not be reached to check your sign-in. Try again shortly; "
+                                 "if it continues, tell an administrator.") from e
+    except Exception:
+        ad.not_a_refusal(rds(), username, address)
+        raise
+    ad.accepted(rds(), username, address)
+    roles = [mapping[g] for g in found.groups]
+    oid = f"ad:{found.guid}"
+    user = db.execute(select(User).where(User.entra_oid == oid)).scalar_one_or_none()
+    who = audit.Actor(user.id if user else None, found.display_name or found.username, "user")
+    if not roles:
+        # the right password, but not in a group that grants access: the same answer as a wrong one
+        audit.record(db, who, "auth.sign_in_denied", "user", user.id if user else oid, None,
+                     {"reason": "not a member of an AD group that is mapped to a role", "username": found.username})
+        db.commit()
+        raise refused
+    role = max(roles, key=lambda r: ROLE_RANK[r])
+    email = (found.email or found.upn or f"{found.username}@{cfg.ad_domain}")[:320]
+    name = (found.display_name or found.username)[:256]
+    if user is None:
+        user = User(entra_oid=oid, email=email, display_name=name, role=role, role_source="entra", auth_source="ad")
+        db.add(user)
+        db.flush()
+    else:
+        if not user.is_active:
+            audit.record(db, actor(user), "auth.sign_in_denied", "user", user.id, None, {"reason": "account disabled in S.A.M."})
+            db.commit()
+            raise refused
+        user.email, user.display_name = email, name
+        # group membership always decides whether they get in; a role an administrator set by hand is kept
+        if user.role_source != "override" and role != user.role:
+            audit.record(db, audit.SYSTEM, "user.role_change", "user", user.id, {"role": user.role}, {"role": role, "source": "ad"})
+            user.role = role
+    user.last_login_at = utcnow()
+    audit.record(db, actor(user), "auth.sign_in", "user", user.id, None,
+                 {"role": user.role, "method": "ad", "groups": found.groups, "domain_controller": found.server})
+    return user
+
+
 # ----------------------------------------------------------------------------- OIDC
 def _authority() -> str:
     return f"https://login.microsoftonline.com/{get_settings().entra_tenant_id}"
@@ -299,9 +387,10 @@ def complete_login(db: Session, code: str, state: str) -> tuple[User, str]:
 def resolve_role(db: Session, claims: dict[str, Any]) -> str | None:
     cfg = get_settings()
     mapping: dict[str, str] = dict(cfg.entra_role_map)
-    for m in db.execute(select(RoleMapping)).scalars():
+    # an Active Directory group mapping is matched against AD membership only, never against Entra claims
+    for m in db.execute(select(RoleMapping).where(RoleMapping.claim_type != "ad_group")).scalars():
         mapping[m.claim_value] = m.role
-    candidates = [r for r in claims.get("roles", []) if r in ROLES]  # app role values equal to OpsIQ role names
+    candidates = [r for r in claims.get("roles", []) if r in ROLES]  # app role values equal to S.A.M. role names
     for v in [*claims.get("roles", []), *claims.get("groups", [])]:
         if v in mapping and mapping[v] in ROLES:
             candidates.append(mapping[v])
@@ -321,7 +410,7 @@ def upsert_user(db: Session, claims: dict[str, Any]) -> User:
             audit.record(db, audit.Actor(None, email, "user"), "auth.sign_in_denied", "user", oid, None,
                          {"reason": "no application role or mapped group"})
             db.commit()
-            raise HTTPException(403, "You have not been granted access to OpsIQ. Ask an administrator to assign a role.")
+            raise HTTPException(403, "You have not been granted access to S.A.M. Ask an administrator to assign a role.")
         user = User(entra_oid=oid, email=email, display_name=name, role=role)
         db.add(user)
         db.flush()
@@ -333,7 +422,7 @@ def upsert_user(db: Session, claims: dict[str, Any]) -> User:
             if role is None:
                 audit.record(db, actor(user), "auth.sign_in_denied", "user", user.id, None, {"reason": "role removed"})
                 db.commit()
-                raise HTTPException(403, "Your OpsIQ role has been removed.")
+                raise HTTPException(403, "Your S.A.M. role has been removed.")
             if role != user.role:
                 audit.record(db, audit.SYSTEM, "user.role_change", "user", user.id, {"role": user.role},
                              {"role": role, "source": "entra"})

@@ -1,7 +1,7 @@
 # Local accounts
 
-OpsIQ is designed to sign users in through Microsoft Entra ID. Local accounts (an e-mail
-address and a password held by OpsIQ) are an **opt-in alternative**, intended for getting a new
+S.A.M. is designed to sign users in through Microsoft Entra ID. Local accounts (an e-mail
+address and a password held by S.A.M.) are an **opt-in alternative**, intended for getting a new
 installation running before the Entra app registration exists, or as a deliberately kept
 break-glass account. They are **off by default**.
 

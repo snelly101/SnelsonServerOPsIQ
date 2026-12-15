@@ -75,7 +75,7 @@ def build_ssl_context(verify: bool, ca_bundle_path: str | None) -> ssl.SSLContex
         try:
             return ssl.create_default_context(cafile=bundle)
         except OSError as e:  # the bare OS error does not name the file
-            raise OSError(f"CA bundle {bundle} cannot be read by the OpsIQ service ({e.strerror or e}); "
+            raise OSError(f"CA bundle {bundle} cannot be read by the S.A.M. service ({e.strerror or e}); "
                           "check that the file exists and is world-readable (chmod 0644)") from e
     return True
 
@@ -110,7 +110,7 @@ class GuardedClient:
             verify=build_ssl_context(verify_tls, ca_bundle_path) if transport is None else True,
             follow_redirects=False,  # a redirect could leave the allowlist
             transport=transport,
-            headers={"User-Agent": "OpsIQ-Collector"},
+            headers={"User-Agent": "S.A.M.-Collector"},
         )
 
     # ------------------------------------------------------------------ public
@@ -125,7 +125,7 @@ class GuardedClient:
         path = urlsplit(url).path
         if not any(p.search(path) for p in self._post_ok):
             raise DestinationNotAllowed(
-                f"POST {path} is not declared read-only by the connector (OpsIQ integrations are read-only)"
+                f"POST {path} is not declared read-only by the connector (S.A.M. integrations are read-only)"
             )
         return await self._request("POST", url, **kw)
 

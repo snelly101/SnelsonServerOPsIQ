@@ -442,10 +442,19 @@ def reset_password(user_id: uuid.UUID, user: User = Depends(require("users.write
 
 
 class MappingIn(BaseModel):
-    claim_type: Literal["app_role", "group"]
-    claim_value: str = Field(min_length=1, max_length=128)
+    # group = Entra security group object id; ad_group = Active Directory group, by name or distinguished name
+    claim_type: Literal["app_role", "group", "ad_group"]
+    claim_value: str = Field(min_length=1, max_length=512)
     role: Literal["administrator", "it_manager", "engineer", "auditor", "viewer"]
     description: str = Field("", max_length=256)
+
+    @field_validator("claim_value")
+    @classmethod
+    def _one_line(cls, v: str) -> str:
+        v = v.strip()
+        if not v or any(ord(c) < 32 for c in v):
+            raise ValueError("must be one line of text")
+        return v
 
 
 @router.get("/role-mappings", tags=["users"])
@@ -564,7 +573,7 @@ def delete_channel(cid: uuid.UUID, user: User = Depends(require("notifications.w
 def test_channel(cid: uuid.UUID, user: User = Depends(require("notifications.write")), db: Session = Depends(get_db)):
     c = get_or_404(db, NotificationChannel, cid, "channel")
     d = NotificationDelivery(channel_id=c.id, channel_name=c.name, event_type="test", dedupe_key=f"test:{uuid.uuid4()}",
-                             subject="OpsIQ test notification",
+                             subject="S.A.M. test notification",
                              body={"requested_by": user.display_name, "url": get_settings().public_url},
                              status="pending", next_attempt_at=utcnow())
     db.add(d)
@@ -800,7 +809,7 @@ def list_exemptions(page: Page = Depends(), q: str = "", status: str = "", cover
     if format == "csv":
         cols = ["device", "covers", "source", "exempt_from_text", "reason", "added_by", "added_at", "expires_at", "status"]
         return PlainTextResponse(reporting.rows_csv(rows, cols), media_type="text/csv",
-                                 headers={"Content-Disposition": 'attachment; filename="opsiq-exemptions.csv"'})
+                                 headers={"Content-Disposition": 'attachment; filename="sam-exemptions.csv"'})
     start = (page.page - 1) * page.page_size
     return {"items": rows[start:start + page.page_size], "total": len(rows), "page": page.page, "page_size": page.page_size,
             "summary": summary}

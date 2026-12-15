@@ -1,6 +1,6 @@
 """Tintri Global Center connector (REST API v310, session cookie, read-only).
 
-One Global Center (TGC) instance reports every VMstore it manages, so a single OpsIQ
+One Global Center (TGC) instance reports every VMstore it manages, so a single S.A.M.
 integration covers the whole Tintri estate.
 
 Verification status: field names and response shapes were taken from real read-only output of
@@ -221,7 +221,7 @@ class TintriGlobalCenterConnector(Connector):
         Capability("licences", "Licence expiry", CapabilityStatus.UNSUPPORTED,
                    "Only licence counts are exposed in the summary; not collected."),
         Capability("performance_history", "Historic performance statistics", CapabilityStatus.UNSUPPORTED,
-                   "Deliberately not collected; OpsIQ stores the latest sample only."),
+                   "Deliberately not collected; S.A.M. stores the latest sample only."),
     )
     docs_verified = (
         "Built from real read-only output of Tintri Global Center 5.0.0.1 (API v310.101) and Tintri's REST "
@@ -233,7 +233,7 @@ class TintriGlobalCenterConnector(Connector):
         _chk("vmstore.tgc_connection", "VMstore not connected to Global Center", "vmstores", "vmstore", "state",
              {"field": "tgc_connected", "healthy": [True], "warning": [], "critical": [False], "missing": "unknown",
               "title": "{name} is not connected to Tintri Global Center"},
-             "Global Center reports that its session to the VMstore is down. While it is down, everything OpsIQ "
+             "Global Center reports that its session to the VMstore is down. While it is down, everything S.A.M. "
              "shows for that VMstore is the last data Global Center held.",
              "Check the VMstore is up and reachable from Global Center on its admin network.", capability="vmstores"),
         _chk("vmstore.controllers", "VMstore controller not healthy", "vmstores", "vmstore", "state",
@@ -391,7 +391,7 @@ class TintriGlobalCenterConnector(Connector):
         version = f"{_s(info.get('productName')) or 'Tintri'} API {_s(info.get('preferredVersion')) or 'v310'}"
         note = ""
         if self._roles and self._roles != ["READ_ONLY"]:
-            note = (f" The account holds the role {', '.join(self._roles)}; OpsIQ only reads, so a Tintri "
+            note = (f" The account holds the role {', '.join(self._roles)}; S.A.M. only reads, so a Tintri "
                     "'Read Only' account is recommended.")
         return ConnectionTestResult(True, True, True, product_version=version, message="Connected." + note)
 

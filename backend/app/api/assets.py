@@ -101,7 +101,7 @@ def list_assets(page: Page = Depends(), q: str = "", asset_type: str = "", statu
                  "sources": ", ".join(sorted({s["type"] for s in src.get(a.id, [])})), **{k: a.attributes.get(k) for k in keys}}
                 for a in rows_]
         return PlainTextResponse(reporting.rows_csv(data, ["ref", "name", "type", "sources", *keys]), media_type="text/csv",
-                                 headers={"Content-Disposition": 'attachment; filename="opsiq-assets.csv"'})
+                                 headers={"Content-Disposition": 'attachment; filename="sam-assets.csv"'})
     total = db.execute(select(func.count()).select_from(stmt.order_by(None).subquery())).scalar_one()
     rows_ = db.execute(stmt.limit(page.page_size).offset((page.page - 1) * page.page_size)).scalars().all()
     ids = [a.id for a in rows_]

@@ -1,6 +1,6 @@
 # Security configuration guide
 
-OpsIQ holds read credentials for most of the organisation's infrastructure and an inventory of
+S.A.M. holds read credentials for most of the organisation's infrastructure and an inventory of
 its weaknesses. Treat the host as a tier-0 management system.
 
 ## Threat model (summary)
@@ -9,7 +9,7 @@ its weaknesses. Treat the host as a tier-0 management system.
 |---|---|
 | Unauthorised access to the UI/API | Entra ID SSO only, tenant-restricted, default-deny roles, backend-enforced permissions, server-side sessions |
 | Theft of integration credentials | Encrypted at rest with a key outside the database, never returned by the API, redacted from logs and audit |
-| OpsIQ used to reach or change other systems (SSRF, write-back) | Per-instance host allowlist, CIDR policy, HTTPS only, no redirects, read-only HTTP client, collection only on workers |
+| S.A.M. used to reach or change other systems (SSRF, write-back) | Per-instance host allowlist, CIDR policy, HTTPS only, no redirects, read-only HTTP client, collection only on workers |
 | Tampering with evidence | Append-only triggers, hash chains, separate corrections, audit log |
 | Malicious internal network traffic | TLS everywhere outbound with certificate verification, TLS at the edge, internal Docker networks |
 | Browser attacks (XSS, CSRF, clickjacking) | CSP, CSRF token header, SameSite cookies, frame denial, JSON-only API |
@@ -21,17 +21,34 @@ its weaknesses. Treat the host as a tier-0 management system.
 * OpenID Connect authorisation-code flow with PKCE, `state` and `nonce`
   (`backend/app/core/security.py`). The ID token's RS256 signature (tenant JWKS), issuer,
   audience, `tid` and nonce are validated. Only `OPSIQ_ENTRA_TENANT_ID` is accepted.
-* MFA and Conditional Access are enforced by Entra, not OpsIQ.
+* MFA and Conditional Access are enforced by Entra, not S.A.M.
 * Local passwords are **off by default**. They can be enabled explicitly with
   `OPSIQ_LOCAL_AUTH_ENABLED=true` (scrypt hashes, forced change of one-time passwords, lockout
   after 5 failures, uniform failure responses, sessions ended on password change/reset); see
   [local-accounts.md](local-accounts.md). Local accounts are outside your tenant's MFA and
   Conditional Access - a residual risk to accept consciously.
+* Active Directory sign-in is **off by default** (`OPSIQ_AD_AUTH_ENABLED=true`); see
+  [active-directory-sign-in.md](active-directory-sign-in.md). The person's own user name and
+  password are used for one LDAPS bind to a domain controller (`backend/app/core/ad.py`):
+  LDAPS only, the certificate chain and host name always verified against `OPSIQ_CA_BUNDLE`,
+  TLS 1.2 or newer, no service account, read-only, referrals not followed. The password is
+  never stored, logged or audited, and an empty password is refused before the directory is
+  contacted (it would be an anonymous bind). Only members - nested membership included - of an
+  AD group mapped to a role get a session; everyone else receives the same refusal as a wrong
+  password, with the real reason in the audit trail only. Attempts are counted per user name
+  and per address *before* the directory is asked, atomically, so S.A.M. cannot by itself
+  lock a domain account (`OPSIQ_AD_MAX_FAILURES`, default 3 in 30 minutes - keep it below the
+  domain's lockout threshold). Like local accounts, this path is outside MFA and Conditional
+  Access, and the password passes through S.A.M. on its way to the directory - a residual
+  risk to accept consciously.
 * `POST /api/auth/dev-login` exists for development and tests only: it
   returns 404 unless `OPSIQ_DEV_AUTH_ENABLED=true` **and** the environment is not production,
   and the application refuses to start in production with it enabled.
 * Start-up validation (`Settings.validate_for_runtime`) also requires a ≥32-character session
-  secret, at least one credential key, Entra settings and an `https://` public URL.
+  secret, at least one credential key, a way to sign in (Entra settings, Active Directory
+  sign-in or local accounts) and an `https://` public URL. With Active Directory sign-in on it
+  also requires at least one `ldaps://` domain controller and the domain's DNS name, and
+  refuses any `ldap://` address.
 
 ## Authorisation
 
@@ -114,7 +131,7 @@ It calls the same destination check before connecting and only issues property-c
 query calls, but the read-only guarantee there rests on the connector's code and on the
 **read-only vCenter role** you assign, not on the HTTP client. Always use least-privilege,
 read-only service accounts for every integration (see each integration guide) - that is the
-control that still holds if OpsIQ itself is compromised.
+control that still holds if S.A.M. itself is compromised.
 
 The allowlist check resolves DNS before the request; the HTTP library resolves again when
 connecting. A hostile DNS server for an allowlisted name could exploit that gap (DNS
@@ -202,7 +219,7 @@ base-image fixes.
 * Any process holding the credential key and database access can decrypt integration
   credentials. Compromise of the host is compromise of those (read-only) accounts.
 * Existing sessions are not ended when a user is disabled in Entra (only at next sign-in);
-  deactivate the user in OpsIQ too.
+  deactivate the user in S.A.M. too.
 * The Entra "groups overage" case is not handled (see
   [entra-app-registration.md](entra-app-registration.md)).
 * The API trusts `X-Real-IP`/forwarded headers; it must only be reachable through nginx (it is

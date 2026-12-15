@@ -62,7 +62,7 @@ export function IssueDetail() {
         <div className="flex flex-wrap items-center gap-2 text-xs text-fg-muted">
           <span className="tabular font-medium">{i.ref}</span>
           <span>·</span><span>{names[i.integration_type] ?? i.integration_type}{i.instance_name ? ` / ${i.instance_name}` : ""}</span>
-          {i.origin === "native" ? <Badge tone="outline">Vendor-native alert</Badge> : <Badge tone="outline">Calculated by OpsIQ</Badge>}
+          {i.origin === "native" ? <Badge tone="outline">Vendor-native alert</Badge> : <Badge tone="outline">Calculated by S.A.M.</Badge>}
           {i.in_maintenance && <MaintenanceBadge />}
         </div>
         <h1 className="mt-1 text-lg font-semibold tracking-tight break-words">{i.title}</h1>

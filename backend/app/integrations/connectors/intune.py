@@ -61,7 +61,7 @@ _OVERVIEW_FIELDS = (
 class IntuneConfig(GraphConfig):
     windows_default_asset_type: str = "windows_laptop"  # used when nothing better is known
     desktop_model_patterns: list[str] = []  # case-insensitive substrings of ``model`` => windows_desktop
-    category_asset_type_map: dict[str, str] = {}  # Intune device category -> OpsIQ asset type
+    category_asset_type_map: dict[str, str] = {}  # Intune device category -> S.A.M. asset type
     collect_primary_user: bool = True  # store the primary user's UPN on device records
     reconcile_with_overview: bool = True  # use managedDeviceOverview.enrolledDeviceCount as source total
     enable_beta_dep_tokens: bool = False  # ADE/DEP token expiry exists only on the Graph beta endpoint
@@ -155,7 +155,7 @@ class IntuneConnector(GraphConnector):
             "applicability": [{"field": "platform", "op": "eq", "value": "windows"}],
             "freshness_minutes": 60,
             "remediation": "Confirm the device is still in use. If retired, retire/delete it in Intune or add "
-                           "an OpsIQ exclusion; otherwise ask the user to connect and sync.",
+                           "an S.A.M. exclusion; otherwise ask the user to connect and sync.",
         },
         {
             "key": "microsoft_intune.ios.last_sync",

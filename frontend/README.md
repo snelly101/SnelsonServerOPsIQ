@@ -1,9 +1,9 @@
-# OpsIQ frontend
+# S.A.M. frontend
 
 React 18 + TypeScript + Vite + Tailwind CSS, shadcn/ui-style components (Radix primitives,
 hand-authored in `src/components/ui`), lucide-react icons, Recharts, TanStack Query and React Router.
 
-The frontend only ever talks to the OpsIQ backend under `/api` (same origin, cookie session).
+The frontend only ever talks to the S.A.M. backend under `/api` (same origin, cookie session).
 It never calls infrastructure or vendor APIs and contains **no mock or fabricated data** - every
 figure on screen comes from the API, and every page has explicit loading / empty / error states.
 
@@ -140,7 +140,7 @@ System Settings). Their routes are registered in `src/pages/reportingAdminRoutes
 Helpers local to these sections live in `src/pages/admin/shared.tsx`: `useAct()` (mutation + toast +
 invalidate-by-endpoint), `SimpleTable` (small un-paged lists), `QueryBody` (loading/error switch),
 `ConfirmDialog`, `ReadOnlyNote` (explains disabled controls for the role), `OpStatus` / `RunStatus` /
-`YesNo` (icon + text status for OpsIQ's own components), `ChipSelect`, `TagInput`, `Toggle`,
+`YesNo` (icon + text status for S.A.M.'s own components), `ChipSelect`, `TagInput`, `Toggle`,
 `formatBytes` / `formatMs`, and the capability status vocabulary `CAPABILITY`.
 `src/pages/admin/SchemaForm.tsx` renders a form from a connector's config JSON schema (`/api/meta`).
 Stored credentials are never requested or displayed - secret inputs are write-only.
